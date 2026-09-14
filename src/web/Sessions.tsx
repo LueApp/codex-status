@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import type { Collector } from '../shared/events.js';
 import type { SessionRow, HistoryCursor, HistoryPage } from '../shared/sessions.js';
+import { ModelSettings, settingsSummary } from './ModelSettings.js';
 
 type Cursor = { created: string; collector: string; id: string };
 type CatalogPage = {
@@ -120,6 +121,7 @@ function SessionHistory({
         </header>
         <div className="detail-body">
           <section className="detail-summary">
+            <ModelSettings saved={session.modelSettings} />
             <p>
               Saved history is a snapshot. It does not establish whether another Codex terminal is
               active.
@@ -363,6 +365,7 @@ export function Sessions({
               </span>
             </div>
             <p>{s.preview || 'No preview provided'}</p>
+            <p className="model-summary">{settingsSummary(undefined, s.modelSettings)}</p>
             <div className="session-row-meta">
               <span>
                 {s.machine} / {s.project}

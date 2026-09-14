@@ -78,6 +78,30 @@ The service launches only the supplied exec wrapper, with a bounded prompt and f
 
 Execution happens on the machine hosting the connected service. A central monitoring-only backend can still receive other collectors, but it does not launch commands on those machines; connect directly to that machine’s service for remote execution.
 
+## Model and reasoning settings
+
+**New task**, **Follow up**, and **Resume from browser** include model and reasoning selectors. The form reads the connected machine's Codex model catalog and the configuration for the chosen project directory. Configured/saved models remain selectable even when absent from the catalog; **Custom model…** accepts another provider-supported ID. Known models show their advertised reasoning levels. Catalog entries can still be restricted by your Codex account: a real check here found an advertised model that the ChatGPT login rejected. Such failures remain visible; the service never silently changes your selection.
+
+**Codex defaults** sends no override. Follow-up forms prefill recorded settings when the selected task/session has them; you can change either value for the next prompt. Choosing a catalog model selects its advertised default reasoning level. These are per-run CLI overrides: global/project configuration is not written, and already-running turns are not changed.
+
+CLI equivalents (place wrapper options before `--`):
+
+```bash
+npm run collector -- new --cwd /absolute/project --prompt-file task.txt \
+  --model MODEL_ID --reasoning-effort high
+npm run collector -- resume SESSION_ID --prompt-file follow-up.txt \
+  --model MODEL_ID --reasoning-effort medium \
+  -- --dangerously-bypass-approvals-and-sandbox
+```
+
+Native flags after `--` also work, including `-m MODEL_ID` and `-c 'model_reasoning_effort="high"'`. The wrapper positions the model flag correctly for `codex exec resume`.
+
+Task cards/details distinguish **requested** overrides from **last recorded** model/reasoning. Saved-session entries show recorded values when available, including their timestamp/source in details. Unknown settings stay unknown; current machine defaults never stand in for an old session's configuration.
+
+On the verified CLI **0.128.0**, `model/list` and `config/read` provide picker/configuration data, but `thread/read` and exec JSON events omit effective model/reasoning. The collector therefore uses a **version-dependent metadata fallback**: a read-only, at-most-2-MiB tail of the saved session file supplied by Codex, selecting only `turn_context` model, effort, and timestamp. It uploads no prompts, reasoning, commands, or file paths through this reader. It caches unchanged files, rejects stale pre-run context for live tasks, and returns unknown for unsupported versions, unavailable files, or context outside the bound. This is not a live subscription to independent Codex terminals. Upgrade the backend and collectors together (backend first for a central installation), because this release adds normalized settings events. The website checks the service capability before offering model overrides; older services show an update instruction. Finish active runs before using the installer to update the local service.
+
+Use `npm run build && npm run test:models` for the opt-in isolated real new/resume model-and-reasoning check. It uses the existing Codex login; account/model availability applies.
+
 ## Saved sessions and live tasks
 
 **Sessions** lists all saved sessions returned by each collector’s Codex storage: CLI, IDE, exec, App Server, subagent and archived sessions. Pagination/search/machine/archive filters cover the full catalog, including more than 500 sessions. Metadata refreshes every minute; **Refresh list** reloads the uploaded catalog.

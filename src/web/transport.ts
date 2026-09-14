@@ -73,6 +73,7 @@ export interface AuthState {
   authenticated: boolean;
   mode: string;
   canExecute?: boolean;
+  canConfigureModels?: boolean;
   collectorId?: string;
   machine?: string;
 }

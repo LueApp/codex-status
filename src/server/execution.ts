@@ -5,6 +5,8 @@ import { createHash } from 'node:crypto';
 import type { Store } from './store.js';
 import type { ExecutionRecord, ExecutionRequest } from '../shared/execution.js';
 import { configuredRedactor } from '../collector/redact.js';
+import { modelOptions } from '../collector/models.js';
+import type { ModelOptions } from '../shared/models.js';
 
 export interface ExecutionConfig {
   enabled: boolean;
@@ -16,6 +18,16 @@ export interface ExecutionConfig {
 }
 export class Executions {
   private children = new Set<ChildProcess>();
+  private optionCache = new Map<string, { at: number; value: Promise<ModelOptions> }>();
+  options(input: { cwd?: string; sessionId?: string }) {
+    const key = JSON.stringify(input),
+      cached = this.optionCache.get(key);
+    if (cached && Date.now() - cached.at < 30000) return cached.value;
+    if (this.optionCache.size >= 16) this.optionCache.delete(this.optionCache.keys().next().value!);
+    const value = modelOptions(input);
+    this.optionCache.set(key, { at: Date.now(), value });
+    return value;
+  }
   constructor(
     private store: Store,
     readonly config: ExecutionConfig,
@@ -72,6 +84,8 @@ export class Executions {
       ...(input.cwd ? ['--cwd', input.cwd] : []),
       ...(input.title ? ['--title', input.title] : []),
       ...(input.objective ? ['--objective', input.objective] : []),
+      ...(input.model ? ['--model', input.model] : []),
+      ...(input.reasoningEffort ? ['--reasoning-effort', input.reasoningEffort] : []),
       '--',
       ...(input.bypass
         ? ['--dangerously-bypass-approvals-and-sandbox']

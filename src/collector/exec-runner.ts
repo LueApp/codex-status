@@ -6,6 +6,8 @@ import { CatalogRpc, codexEnvironment } from './app-server.js';
 import { sanitize } from './redact.js';
 import { Spool } from './spool.js';
 import { monitoredPrompt } from './progress-instructions.js';
+import { takeModelFlag, requestedModelSettings } from './model-flags.js';
+import { SessionSettingsReader } from './session-settings.js';
 import type { EventData } from '../shared/events.js';
 
 const bypassFlag = '--dangerously-bypass-approvals-and-sandbox';
@@ -22,19 +24,21 @@ export function execArguments(cwd: string, flags: string[], sessionId?: string) 
     );
   if (sessionId) z.string().uuid().parse(sessionId);
   const bypass = flags.includes(bypassFlag);
+  const { model, rest } = takeModelFlag(flags);
   const common = [
     'exec',
     '--color',
     'never',
     '-C',
     cwd,
-    ...flags.filter((flag) => flag !== bypassFlag),
+    ...rest.filter((flag) => flag !== bypassFlag),
   ];
   // Resume has its own --json and bypass options in the installed CLI. Parent-only
   // settings (such as --sandbox and --profile) stay before the resume subcommand.
   return [
     ...common,
     ...(sessionId ? ['resume'] : []),
+    ...(model ? ['--model', model] : []),
     '--json',
     ...(bypass ? [bypassFlag] : []),
     ...(sessionId ? [sessionId] : []),
@@ -75,12 +79,34 @@ export async function runExec(options: {
 }) {
   const { spool, cwd, flags, sessionId, prompt, data, redact } = options;
   const requestProgress = options.requestProgress ?? true;
+  const runAt = Date.now();
+  const settings = requestedModelSettings(flags);
   const argv = execArguments(cwd, flags, sessionId);
   const metadata = sanitize({ ...data, progressRequested: requestProgress }, redact);
   const id = sessionId ? spool.attach(sessionId, metadata) : spool.start(metadata);
   console.log(`Monitoring task ${id}`);
   if (process.send && process.connected) process.send({ type: 'task', id }, () => {});
   const emit = (event: EventData) => spool.enqueue(id, sanitize(event, redact));
+  emit({ kind: 'settings', settings });
+  const settingsRpc = new CatalogRpc(),
+    settingsReader = new SessionSettingsReader();
+  let threadId: string | null = null,
+    readingSettings: Promise<void> | null = null,
+    settingsReadAt = 0;
+  const readSettings = async () => {
+    if (!threadId) return;
+    try {
+      await settingsRpc.connect();
+      const result = await settingsRpc.request('thread/read', { threadId, includeTurns: false });
+      const observed = settingsReader.read(result?.thread, runAt);
+      if (observed && JSON.stringify(observed) !== JSON.stringify(settings.observed)) {
+        settings.observed = observed;
+        emit({ kind: 'settings', settings });
+      }
+    } catch {
+      /* Requested settings remain visible; unknown effective settings stay unknown. */
+    }
+  };
   emit({
     kind: 'notice',
     text: requestProgress
@@ -128,13 +154,22 @@ export async function runExec(options: {
             throw new Error('Codex resumed a different session than requested');
           }
           console.log(`Codex session ${event.threadId}`);
+          threadId = event.threadId;
         }
         if (event.kind === 'plan' && event.milestones.length) sawPlan = true;
         emit(event.kind === 'started' ? { ...event, progressRequested: requestProgress } : event);
+        if (threadId && !readingSettings && Date.now() - settingsReadAt > 3000) {
+          settingsReadAt = Date.now();
+          readingSettings = readSettings().finally(() => {
+            readingSettings = null;
+          });
+        }
         if (event.kind === 'progress') console.log(event.text);
       }
     }
     const code = await exit;
+    await readingSettings;
+    await readSettings();
     if (requestProgress && !sawPlan)
       emit({
         kind: 'notice',
@@ -143,6 +178,8 @@ export async function runExec(options: {
     emit({ kind: 'run-ended', exitCode: code, interrupted });
     process.exitCode = code ?? 1;
   } finally {
+    await readingSettings;
+    settingsRpc.close();
     clearInterval(lease);
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', interrupt);

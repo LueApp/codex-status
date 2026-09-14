@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, type AuthState } from './transport.js';
 import type { ExecutionRecord } from '../shared/execution.js';
+import { ModelControls } from './ModelControls.js';
 export interface ResumeTarget {
   sessionId?: string;
   title?: string;
+  model?: string;
+  reasoningEffort?: string;
 }
 export function RunForm({
   auth,
@@ -25,6 +28,8 @@ export function RunForm({
     [title, setTitle] = useState(target.title ?? ''),
     [bypass, setBypass] = useState(false),
     [sandbox, setSandbox] = useState('workspace-write');
+  const [model, setModel] = useState(target.model ?? ''),
+    [effort, setEffort] = useState(target.reasoningEffort ?? '');
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [record, setRecord] = useState<ExecutionRecord | null>(null);
@@ -153,6 +158,8 @@ export function RunForm({
                     title: title || undefined,
                     bypass,
                     sandbox,
+                    model: auth.canConfigureModels ? model || undefined : undefined,
+                    reasoningEffort: auth.canConfigureModels ? effort || undefined : undefined,
                   }),
                 });
                 setRecord(result);
@@ -172,6 +179,24 @@ export function RunForm({
             {!target.sessionId && identityFields}
             {promptField}
             <small>Codex is asked to maintain a plan and report progress by default.</small>
+            {auth.canConfigureModels ? (
+              <ModelControls
+                model={model}
+                effort={effort}
+                cwd={cwd}
+                sessionId={target.sessionId}
+                disabled={busy || !!record}
+                onChange={(nextModel, nextEffort) => {
+                  setModel(nextModel);
+                  setEffort(nextEffort);
+                  requestId.current = crypto.randomUUID();
+                }}
+              />
+            ) : (
+              <small>
+                Update this machine’s Codex Status service to choose model and reasoning settings.
+              </small>
+            )}
             {target.sessionId && (
               <details className="run-options">
                 <summary>Title and project options</summary>

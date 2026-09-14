@@ -78,6 +78,12 @@ catalog.ingest(
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       archived: false,
+      modelSettings: {
+        model: 'fixture-current',
+        reasoningEffort: 'high',
+        source: 'session-metadata',
+        at: new Date().toISOString(),
+      },
     },
   ],
   true,
@@ -101,6 +107,29 @@ try {
     page = await context.newPage(),
     errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  await page.route(`${service}/api/execution-options`, async (route) =>
+    route.fulfill({
+      headers: { 'access-control-allow-origin': siteOrigin, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        models: [
+          {
+            model: 'fixture-model',
+            displayName: 'Fixture model',
+            defaultReasoningEffort: 'medium',
+            supportedReasoningEfforts: ['medium', 'high'],
+          },
+        ],
+        configured: { model: 'fixture-current', reasoningEffort: 'high' },
+        saved: {
+          model: 'fixture-current',
+          reasoningEffort: 'high',
+          source: 'session-metadata',
+          at: new Date().toISOString(),
+        },
+        warning: null,
+      }),
+    }),
+  );
   await page.route('http://127.0.0.1:7878/**', async (route) => {
     const request = route.request(),
       path = new URL(request.url()).pathname;
@@ -202,6 +231,29 @@ try {
   const overviewTask = page.locator(`[data-task-id="${followUpTaskId}"]`);
   await expect(overviewTask.getByRole('button', { name: 'Follow up', exact: true })).toBeDisabled();
   const initialPosition = await overviewTask.boundingBox();
+  taskEvent({
+    kind: 'settings',
+    settings: {
+      requestedModel: 'fixture-current',
+      requestedReasoningEffort: 'high',
+      observed: null,
+    },
+  });
+  await expect(overviewTask.locator('.model-summary')).toContainText('Requested: fixture-current');
+  taskEvent({
+    kind: 'settings',
+    settings: {
+      requestedModel: 'fixture-current',
+      requestedReasoningEffort: 'high',
+      observed: {
+        model: 'fixture-current',
+        reasoningEffort: 'high',
+        source: 'session-metadata',
+        at: new Date().toISOString(),
+      },
+    },
+  });
+  await expect(overviewTask.locator('.model-summary')).toContainText('Recorded: fixture-current');
   taskEvent({ kind: 'started', progressRequested: true });
   await expect(
     overviewTask.getByText('Plan requested · waiting for Codex', { exact: true }),
@@ -245,12 +297,25 @@ try {
   ).toBeVisible();
   await expect(page.getByLabel('Project directory', { exact: true })).not.toBeVisible();
   await page.getByLabel('Your prompt', { exact: true }).fill('Continue directly from Overview');
+  await expect(page.getByLabel('Model', { exact: true })).toHaveValue('fixture-current');
+  await expect(page.getByLabel('Reasoning level', { exact: true })).toHaveValue('high');
+  await expect(
+    page.getByText('Configured here: fixture-current · reasoning high.', { exact: true }),
+  ).toBeVisible();
+  await page.getByLabel('Model', { exact: true }).selectOption('fixture-model');
+  await expect(page.getByLabel('Reasoning level', { exact: true })).toHaveValue('medium');
+  expect(
+    await page.getByLabel('Reasoning level', { exact: true }).locator('option').allTextContents(),
+  ).not.toContain('xhigh');
+  await page.getByLabel('Reasoning level', { exact: true }).selectOption('high');
   await page.keyboard.press('Control+Enter');
   await expect(page.getByText('Run accepted', { exact: true })).toBeVisible();
   expect(launches.at(-1).mode).toBe('resume');
   expect(launches.at(-1).sessionId).toBe(sessionId);
   expect(launches.at(-1).cwd).toBeUndefined();
   expect(launches.at(-1).prompt).toBe('Continue directly from Overview');
+  expect(launches.at(-1).model).toBe('fixture-model');
+  expect(launches.at(-1).reasoningEffort).toBe('high');
   await page.getByRole('button', { name: 'Close run form', exact: true }).click();
   await overviewTask.getByRole('button', { name: 'View details', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Follow up', exact: true }).click();
@@ -262,21 +327,30 @@ try {
   await expect(page.getByLabel('Your prompt', { exact: true })).toBeFocused();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: 'artifacts/overview-follow-up-mobile.png' });
+  await page.getByLabel('Model', { exact: true }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'artifacts/model-controls-mobile.png' });
   await page.getByRole('button', { name: 'Close run form', exact: true }).click();
   await page.setViewportSize({ width: 1440, height: 1050 });
   await page.getByRole('button', { name: '+ New task', exact: true }).click();
   await page.getByLabel('Task title', { exact: true }).fill('A remote task');
   await page.getByLabel('Project directory', { exact: true }).fill('/tmp/project');
   await page.getByLabel('Your prompt', { exact: true }).fill('Check the project');
+  await page.getByLabel('Model', { exact: true }).selectOption('__custom');
+  await page.getByLabel('Custom model ID', { exact: true }).fill('provider/custom-model');
+  await page.getByLabel('Reasoning level', { exact: true }).selectOption('low');
   await page.getByRole('checkbox', { name: 'Bypass approvals and sandbox' }).check();
   await page.getByRole('button', { name: 'Run task', exact: true }).click();
   await expect(page.getByText('Run accepted', { exact: true })).toBeVisible();
   expect(launches.at(-1).mode).toBe('new');
   expect(launches.at(-1).bypass).toBe(true);
+  expect(launches.at(-1).model).toBe('provider/custom-model');
+  expect(launches.at(-1).reasoningEffort).toBe('low');
   await page.getByRole('button', { name: 'Close run form', exact: true }).click();
   await page.getByRole('button', { name: 'Sessions', exact: true }).click();
   await page.getByRole('button', { name: 'Saved session for remote resume', exact: true }).click();
   await page.getByRole('button', { name: 'Resume from browser', exact: true }).click();
+  await expect(page.getByLabel('Model', { exact: true })).toHaveValue('fixture-current');
+  await expect(page.getByLabel('Reasoning level', { exact: true })).toHaveValue('high');
   await page.getByLabel('Your prompt', { exact: true }).fill('Continue the previous work');
   await page.getByRole('button', { name: 'Send follow-up', exact: true }).click();
   await expect(page.getByText('Run accepted', { exact: true })).toBeVisible();
@@ -284,11 +358,32 @@ try {
   expect(launches.at(-1).sessionId).toBe(sessionId);
   await page.getByRole('button', { name: 'Close run form', exact: true }).click();
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  // An older machine service must not silently ignore overrides from a newer site.
+  await page.route(`${service}/api/auth`, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    delete body.canConfigureModels;
+    await route.fulfill({ response, body: JSON.stringify(body) });
+  });
   await expect(page.getByLabel('Dashboard password', { exact: true })).toBeVisible();
   await page.getByLabel('Service address', { exact: true }).fill(service);
   await page.getByLabel('Dashboard password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Open dashboard', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
+  await page.getByRole('button', { name: /^Overview/ }).click();
+  await overviewTask.getByRole('button', { name: 'Follow up', exact: true }).click();
+  await expect(
+    page.getByText(
+      'Update this machine’s Codex Status service to choose model and reasoning settings.',
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(page.getByLabel('Model', { exact: true })).toHaveCount(0);
+  await page.getByLabel('Your prompt', { exact: true }).fill('Follow up on an older service');
+  await page.getByRole('button', { name: 'Send follow-up', exact: true }).click();
+  await expect(page.getByText('Run accepted', { exact: true })).toBeVisible();
+  expect(launches.at(-1).model).toBeUndefined();
+  expect(launches.at(-1).reasoningEffort).toBeUndefined();
   expect(errors).toEqual([]);
   console.log(
     'Public-site browser PASS: no-bridge guidance, denied installation, approved hash-checked deployment contract, one-use pairing, cross-origin SSE/password connection, new/resume forms, mobile layout and no credentials in persistent storage. Native deployment and Codex execution were mocked in this browser check.',

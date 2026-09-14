@@ -2,6 +2,18 @@
 
 Executed locally on 2026-09-13–14. The original workspace was empty; no existing application or Nextcloud installation was modified.
 
+## Model and reasoning controls (version 0.4.0, 2026-09-14)
+
+Added model/reasoning controls for new tasks and follow-ups, configured/custom model IDs, per-model reasoning choices, and separate requested/recorded settings in task details. Saved-session catalog entries include the last recorded model/reasoning when available. The read-only App Server client now permits `model/list` and `config/read`; write/control RPCs remain rejected. Only selected model metadata leaves those responses.
+
+The installed 0.128.0 API omits model/reasoning from `thread/read` and exec JSON. Its local `turn_context` records were inspected on isolated smoke sessions and verified to contain `model`, `effort`, and `timestamp`. The adapter reads at most a 2 MiB tail, accepts only the verified session version, caches unchanged files, and excludes pre-run context when recording live task settings. Unknown/unavailable metadata stays unknown. Raw prompts, reasoning, config secrets and log paths are not uploaded by this adapter. This fallback does not subscribe to independently running sessions.
+
+**Real checks:** Codex's catalog omitted the configured `gpt-6-astra` model and advertised `gpt-5.4-mini`, which the current ChatGPT account rejected with HTTP 400. This established why configured/custom choices and visible availability failures are necessary. A successful isolated new/resume smoke then ran `gpt-6-astra` with `low` reasoning and switched the same session/task to `gpt-5.5` with `medium` reasoning. Both requested and recorded values matched. The remembered token, test result and explicit bypass writes were verified; the temporary repository/databases were removed. The successful check took 69.7 seconds and persisted 34 normalized events in `artifacts/real-model-settings.json`. The rejected choice is recorded separately in `artifacts/failed-model-check.json`.
+
+**Automated checks:** 32 tests cover CLI model placement on resume, reasoning/bypass forwarding, operator-only picker access, unsupported known model/effort rejection, config-secret omission, selective/version-gated/bounded metadata reads, stale context rejection, and separate requested/recorded state. Desktop/mobile browser checks verify live settings display without card movement, follow-up prefill, model-specific reasoning options, custom model submission, saved-session resume, older-service capability gating and layout. The installer/archive and packaged production-runtime check passed. Real Codex runs are separate opt-in checks (`npm run test:models`), not fixture or CI claims.
+
+The local service upgrade waited for an active user run to finish, then installed 0.4.0 with a runtime backup. Authentication, model-picker capability, fresh collector heartbeat, saved-session model metadata, persisted tasks and unchanged private configuration were verified. No global Codex settings or Cloudflare deployment were changed.
+
 ## Automatic milestone reporting (version 0.3.1, 2026-09-14)
 
 The launcher now adds shared plan/progress instructions to every new/resume prompt by default, including browser launches. This is scoped to the run's stdin prompt; global/project instructions and prompt files are not edited. The instructions request native `update_plan` use before substantive work and updates as milestones finish. An explicit opt-out preserves the original prompt alone. A follow-up clears old plan/outcome/validation from the current card while retaining the timeline. Missing or malformed plans never become invented milestone completion.

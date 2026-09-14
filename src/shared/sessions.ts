@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { usedSettingsSchema } from './models.js';
 
 export const sessionIdSchema = z
   .string()
@@ -15,6 +16,7 @@ export const sessionSchema = z.object({
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
   archived: z.boolean(),
+  modelSettings: usedSettingsSchema.nullable().optional(),
 });
 export type SavedSession = z.infer<typeof sessionSchema>;
 export interface SessionRow extends SavedSession {

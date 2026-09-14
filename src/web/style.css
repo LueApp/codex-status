@@ -453,7 +453,7 @@ p {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  height: 440px;
+  height: 466px;
 }
 .attention-card {
   border-color: #e6d9bc;
@@ -1580,7 +1580,7 @@ pre.command {
     font-size: 8px;
   }
   .task-card {
-    height: 440px;
+    height: 466px;
     padding: 20px 19px 0;
   }
   .card-top {
@@ -1665,5 +1665,59 @@ pre.command {
   }
   .event-meta time {
     font-size: 8px;
+  }
+}
+
+.model-summary {
+  margin: 0 0 9px;
+  min-height: 17px;
+  flex-shrink: 0;
+  font-size: 10px;
+  color: #64776d;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-details {
+  overflow-wrap: anywhere;
+}
+.model-controls {
+  margin: 8px 0;
+  padding: 12px;
+  border: 1px solid #dce5df;
+  border-radius: 7px;
+  min-width: 0;
+}
+.model-controls legend {
+  font-size: 12px;
+  padding: 0 5px;
+  color: #496556;
+}
+.model-controls .model-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.model-controls label {
+  min-width: 0;
+}
+.model-controls select,
+.model-controls input {
+  width: 100%;
+  min-width: 0;
+}
+.model-controls p {
+  font-size: 11px;
+  line-height: 1.5;
+  margin: 9px 0;
+}
+.model-controls small {
+  font-size: 10px;
+  line-height: 1.5;
+  display: block;
+}
+@media (max-width: 480px) {
+  .model-controls .model-inputs {
+    grid-template-columns: 1fr;
   }
 }

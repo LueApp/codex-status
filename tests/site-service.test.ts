@@ -167,6 +167,8 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
       cwd: dir,
       prompt: 'A private fixture prompt',
       bypass: true,
+      model: 'fixture-model',
+      reasoningEffort: 'high',
     };
     assert.equal(
       (
@@ -190,6 +192,38 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
       'x-codex-status': '1',
       authorization: `Bearer ${login.json().session}`,
     };
+    const options = await app.inject({
+      method: 'POST',
+      url: '/api/execution-options',
+      headers,
+      payload: { cwd: dir },
+    });
+    assert.equal(options.statusCode, 200);
+    assert.equal((await app.inject({ url: '/api/auth', headers })).json().canConfigureModels, true);
+    assert.equal(options.json().configured.model, 'fixture-custom');
+    assert.ok(!options.body.includes('must-not-leak'));
+    assert.equal(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/execution-options',
+          headers: { authorization: `Bearer ${viewer}` },
+          payload: {},
+        })
+      ).statusCode,
+      403,
+    );
+    assert.equal(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/executions',
+          headers,
+          payload: { ...body, id: randomUUID(), reasoningEffort: 'low' },
+        })
+      ).statusCode,
+      400,
+    );
     const first = await app.inject({
       method: 'POST',
       url: '/api/executions',
@@ -227,6 +261,8 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
       .map((v) => JSON.parse(v));
     assert.equal(calls.length, 1);
     assert.ok(calls[0].args.includes('--dangerously-bypass-approvals-and-sandbox'));
+    assert.equal(calls[0].args[calls[0].args.indexOf('--model') + 1], 'fixture-model');
+    assert.ok(calls[0].args.includes('model_reasoning_effort="high"'));
     assert.equal(
       calls[0].progressRequested,
       true,

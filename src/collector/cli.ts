@@ -9,6 +9,7 @@ import { configuredRedactor, sanitize } from './redact.js';
 import { runExec, resumeMetadata } from './exec-runner.js';
 import { SessionCatalog } from './catalog.js';
 import { historyJobSchema } from '../shared/sessions.js';
+import { modelIdSchema, effortSchema } from '../shared/models.js';
 
 async function main() {
   process.umask(0o077);
@@ -31,6 +32,8 @@ async function main() {
       project: { type: 'string' },
       cwd: { type: 'string', short: 'C' },
       prompt: { type: 'string' },
+      model: { type: 'string', short: 'm' },
+      'reasoning-effort': { type: 'string' },
       'dangerously-bypass-approvals-and-sandbox': { type: 'boolean' },
       'prompt-file': { type: 'string' },
       'no-progress-instructions': { type: 'boolean' },
@@ -47,6 +50,12 @@ async function main() {
     );
   if (values['dangerously-bypass-approvals-and-sandbox'])
     codexFlags.push('--dangerously-bypass-approvals-and-sandbox');
+  if (values.model) codexFlags.push('--model', modelIdSchema.parse(values.model));
+  if (values['reasoning-effort'])
+    codexFlags.push(
+      '-c',
+      `model_reasoning_effort=${JSON.stringify(effortSchema.parse(values['reasoning-effort']))}`,
+    );
   const redact = configuredRedactor();
   const spool = new Spool(resolve(process.env.SPOOL_PATH ?? './data/collector.sqlite'));
   const machine = redact(process.env.MACHINE_NAME ?? hostname()).slice(0, 500);

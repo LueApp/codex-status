@@ -75,12 +75,10 @@ export async function buildApp(config: AppConfig) {
       origins.add(origin);
     const self = `${req.protocol}://${req.headers.host}`;
     if (origin && origin !== self && !origins.has(origin))
-      return reply
-        .code(403)
-        .send({
-          error:
-            'Website origin is not authorized. Connect with web2local on the service machine first.',
-        });
+      return reply.code(403).send({
+        error:
+          'Website origin is not authorized. Connect with web2local on the service machine first.',
+      });
     if (origin) {
       reply
         .header('Access-Control-Allow-Origin', origin)
@@ -122,11 +120,12 @@ export async function buildApp(config: AppConfig) {
     store.revision();
     return { ok: true };
   });
-  app.get('/api/health', async () => ({ service: 'codex-status', version: '0.3.1' }));
+  app.get('/api/health', async () => ({ service: 'codex-status', version: '0.4.0' }));
   app.get('/api/auth', async (req) => ({
     authenticated: await auth.viewer(req),
     mode: config.mode,
     canExecute: !!config.execution?.enabled && (await auth.operator(req)),
+    canConfigureModels: !!config.execution?.enabled && (await auth.operator(req)),
     collectorId: (await auth.viewer(req)) ? config.execution?.collectorId : undefined,
     machine: (await auth.viewer(req)) ? config.execution?.machine : undefined,
   }));
@@ -154,30 +153,47 @@ export async function buildApp(config: AppConfig) {
   app.post('/api/pair', async (req, reply) => {
     const { secret } = z.object({ secret: z.string().max(128) }).parse(req.body);
     if (config.mode !== 'local' || !consumePairing(config.pairingPath, req.headers.origin, secret))
-      return reply
-        .code(401)
-        .send({
-          error:
-            'Pairing unavailable or expired. Start/connect with web2local again, or use the service password.',
-        });
+      return reply.code(401).send({
+        error:
+          'Pairing unavailable or expired. Start/connect with web2local again, or use the service password.',
+      });
     const token = await auth.issue(req.headers.origin);
     return { ok: true, session: token };
   });
   app.get('/api/executions', async () => ({ executions: executions?.list() ?? [] }));
+  app.post('/api/execution-options', async (req, reply) => {
+    if (!executions || !config.execution?.enabled || !(await auth.operator(req)))
+      return reply
+        .code(403)
+        .send({ error: 'Operator access on an execution-enabled machine is required' });
+    const body = z
+      .object({ cwd: z.string().max(4000).optional(), sessionId: z.string().uuid().optional() })
+      .parse(req.body);
+    return executions.options(body);
+  });
   app.post('/api/executions', async (req, reply) => {
     if (!executions || !config.execution?.enabled)
       return reply.code(403).send({ error: 'Execution is disabled on this service' });
     if (!(await auth.operator(req)))
       return reply.code(403).send({ error: 'Operator access is required to run Codex' });
     const body = executionSchema.parse(req.body);
+    if (body.model && body.reasoningEffort) {
+      const choices = await executions.options({ cwd: body.cwd, sessionId: body.sessionId });
+      const model = choices.models.find((m) => m.model === body.model);
+      if (model && !model.supportedReasoningEfforts.includes(body.reasoningEffort))
+        return reply
+          .code(400)
+          .send({
+            error:
+              'This reasoning level is not supported by the selected model. Choose another level.',
+          });
+    }
     try {
       return executions.launch(body);
     } catch {
-      return reply
-        .code(409)
-        .send({
-          error: 'Launch conflict or two active runs. Check existing runs before retrying.',
-        });
+      return reply.code(409).send({
+        error: 'Launch conflict or two active runs. Check existing runs before retrying.',
+      });
     }
   });
   app.post('/api/logout', async (_req, reply) => {

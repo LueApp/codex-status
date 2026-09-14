@@ -16,6 +16,7 @@ import { Landing } from './Landing.js';
 import { RunForm, type ResumeTarget } from './RunForm.js';
 import { Sessions } from './Sessions.js';
 import { followUpAction, isOpenTask } from './task-actions.js';
+import { ModelSettings, settingsSummary } from './ModelSettings.js';
 
 const labels: Record<Status, string> = {
   running: 'In progress',
@@ -178,6 +179,9 @@ function TaskCard({
       <p className="objective" title={t.objective}>
         {t.objective}
       </p>
+      <p className="model-summary" title={settingsSummary(t.modelSettings)}>
+        {settingsSummary(t.modelSettings)}
+      </p>
       <div className="stage">
         <span className="eyebrow">CURRENT STAGE</span>
         <strong title={t.stage}>{t.stage}</strong>
@@ -284,6 +288,8 @@ function EventContent({ e }: { e: TaskEvent }) {
   switch (d.kind) {
     case 'created':
       return <p>Monitoring started for {d.title}.</p>;
+    case 'settings':
+      return <ModelSettings settings={d.settings} />;
     case 'thread':
       return <p className="mono">Thread {d.threadId}</p>;
     case 'started':
@@ -438,6 +444,7 @@ function TaskDetail({
             <span className="eyebrow">WHERE THINGS STAND</span>
             <h3>{task.stage}</h3>
             <p className="preserve-text">{task.latestProgress ?? 'No progress update provided.'}</p>
+            <ModelSettings settings={task.modelSettings} />
             <dl>
               <dt>Input requested</dt>
               <dd>
@@ -664,7 +671,15 @@ function App() {
     const action = followUpAction(task, auth);
     if (!action || action.reason || !task.threadId) return;
     setSelected(null);
-    setLaunch({ sessionId: task.threadId, title: task.title });
+    setLaunch({
+      sessionId: task.threadId,
+      title: task.title,
+      model: task.modelSettings?.observed?.model ?? task.modelSettings?.requestedModel ?? undefined,
+      reasoningEffort:
+        task.modelSettings?.observed?.reasoningEffort ??
+        task.modelSettings?.requestedReasoningEffort ??
+        undefined,
+    });
   };
   return (
     <div className="app-shell">
@@ -943,7 +958,13 @@ function App() {
               executionCollectorId={auth.canExecute ? auth.collectorId : undefined}
               onResume={
                 auth.canExecute
-                  ? (session) => setLaunch({ sessionId: session.id, title: session.title })
+                  ? (session) =>
+                      setLaunch({
+                        sessionId: session.id,
+                        title: session.title,
+                        model: session.modelSettings?.model ?? undefined,
+                        reasoningEffort: session.modelSettings?.reasoningEffort ?? undefined,
+                      })
                   : undefined
               }
               onTask={(id) => {

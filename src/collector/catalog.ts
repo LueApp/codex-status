@@ -1,6 +1,8 @@
 import { basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { CatalogRpc } from './app-server.js';
+import { SessionSettingsReader } from './session-settings.js';
+import { sanitize } from './redact.js';
 import {
   sessionSchema,
   type SavedSession,
@@ -161,6 +163,7 @@ export function historyPage(
 
 export class SessionCatalog {
   readonly rpc: CatalogRpc;
+  private settings = new SessionSettingsReader();
   constructor(
     private machine: string,
     private redact: (text: string) => string,
@@ -186,9 +189,10 @@ export class SessionCatalog {
         });
         if (!Array.isArray(result?.data))
           throw new Error('Unsupported Codex session list response');
-        const sessions: SavedSession[] = result.data.map((raw: unknown) =>
-          sessionSummary(raw, archived, this.machine, this.redact),
-        );
+        const sessions: SavedSession[] = result.data.map((raw: unknown) => ({
+          ...sessionSummary(raw, archived, this.machine, this.redact),
+          modelSettings: sanitize(this.settings.read(raw), this.redact),
+        }));
         for (let offset = 0; offset < sessions.length; offset += 50)
           yield { scanId, sessions: sessions.slice(offset, offset + 50), final: false };
         cursor = typeof result.nextCursor === 'string' ? result.nextCursor : null;

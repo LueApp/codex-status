@@ -11,16 +11,39 @@ if (args[0] === 'app-server') {
     const result =
       request.method === 'initialize'
         ? {}
-        : request.method === 'thread/read'
+        : request.method === 'model/list'
           ? {
-              thread: {
-                id: request.params.threadId,
-                cwd: process.env.CODEX_STATUS_FIXTURE_CWD,
-                name: 'Fixture saved session',
-                turns: [],
-              },
+              data: [
+                {
+                  model: 'fixture-model',
+                  displayName: 'Fixture model',
+                  defaultReasoningEffort: 'medium',
+                  supportedReasoningEfforts: [
+                    { reasoningEffort: 'medium' },
+                    { reasoningEffort: 'high' },
+                  ],
+                },
+              ],
+              nextCursor: null,
             }
-          : { data: [], nextCursor: null };
+          : request.method === 'config/read'
+            ? {
+                config: {
+                  model: 'fixture-custom',
+                  model_reasoning_effort: 'high',
+                  api_key: 'must-not-leak',
+                },
+              }
+            : request.method === 'thread/read'
+              ? {
+                  thread: {
+                    id: request.params.threadId,
+                    cwd: process.env.CODEX_STATUS_FIXTURE_CWD,
+                    name: 'Fixture saved session',
+                    turns: [],
+                  },
+                }
+              : { data: [], nextCursor: null };
     process.stdout.write(JSON.stringify({ id: request.id, result }) + '\n');
   });
 } else if (args[0] === 'exec') {

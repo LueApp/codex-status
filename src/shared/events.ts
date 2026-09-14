@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { runSettingsSchema, type RunSettings } from './models.js';
 
 const short = z.string().max(500);
 const message = z.string().max(8000);
@@ -17,6 +18,7 @@ export const eventDataSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('started'), progressRequested: z.boolean().optional() }),
   z.object({ kind: z.literal('progress'), text: message }),
   z.object({ kind: z.literal('plan'), milestones: z.array(milestoneSchema).max(50) }),
+  z.object({ kind: z.literal('settings'), settings: runSettingsSchema }),
   z.object({
     kind: z.literal('command'),
     itemId: short,
@@ -72,6 +74,7 @@ export interface Task {
   latestProgress: string | null;
   milestones: z.infer<typeof milestoneSchema>[] | null;
   progressRequested?: boolean;
+  modelSettings?: RunSettings;
   input: string | null;
   startedAt: string;
   activityAt: string;
@@ -152,6 +155,9 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
     missingEvents: task.missingEvents + Math.max(0, event.seq - task.lastSeq - 1),
   };
   switch (d.kind) {
+    case 'settings':
+      t.modelSettings = d.settings;
+      break;
     case 'thread':
       t.threadId = d.threadId;
       break;

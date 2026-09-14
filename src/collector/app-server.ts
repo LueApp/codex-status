@@ -9,7 +9,7 @@ export function codexEnvironment(env: NodeJS.ProcessEnv = process.env) {
   return result;
 }
 
-// The catalog client permits only stored-history reads. It cannot start or resume work.
+// Only read methods are permitted. This client cannot start/resume work or write config.
 export class CatalogRpc {
   private process: ChildProcessWithoutNullStreams | null = null;
   private nextId = 0;
@@ -74,10 +74,25 @@ export class CatalogRpc {
     child.stdin.write(JSON.stringify({ method: 'initialized' }) + '\n');
   }
   request(
-    method: 'initialize' | 'thread/list' | 'thread/read' | 'thread/turns/list',
+    method:
+      | 'initialize'
+      | 'thread/list'
+      | 'thread/read'
+      | 'thread/turns/list'
+      | 'model/list'
+      | 'config/read',
     params: unknown,
   ): Promise<any> {
-    if (!['initialize', 'thread/list', 'thread/read', 'thread/turns/list'].includes(method))
+    if (
+      ![
+        'initialize',
+        'thread/list',
+        'thread/read',
+        'thread/turns/list',
+        'model/list',
+        'config/read',
+      ].includes(method)
+    )
       return Promise.reject(new Error('Read-only catalog method required'));
     if (!this.process) return Promise.reject(new Error('Catalog is disconnected'));
     const id = ++this.nextId;

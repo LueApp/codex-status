@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { modelIdSchema, effortSchema } from './models.js';
 export const executionSchema = z
   .object({
     id: z.string().uuid(),
@@ -12,6 +13,8 @@ export const executionSchema = z
     cwd: z.string().max(4000).optional(),
     title: z.string().max(500).optional(),
     objective: z.string().max(8000).optional(),
+    model: modelIdSchema.optional(),
+    reasoningEffort: effortSchema.optional(),
     bypass: z.boolean().default(false),
     sandbox: z.enum(['read-only', 'workspace-write']).default('workspace-write'),
   })
