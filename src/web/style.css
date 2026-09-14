@@ -1724,6 +1724,7 @@ pre.command {
 
 .directory-field {
   min-width: 0;
+  margin-bottom: 16px;
 }
 .directory-field small {
   display: block;

@@ -345,7 +345,7 @@
   padding: 28px;
 }
 .connect-form label,
-.run-form > label {
+.run-form label {
   display: block;
   font-size: 11px;
   color: #788f80;
@@ -399,10 +399,17 @@
 .run-form {
   padding: 25px 30px;
 }
-.run-form > label > input,
-.run-form > label > textarea,
-.run-form > label > select {
+.run-form label > input:not([type='checkbox']),
+.run-form label > textarea,
+.run-form label > select {
+  display: block;
   margin-top: 8px;
+}
+.run-form input:not([type='checkbox']):focus-visible,
+.run-form textarea:focus-visible,
+.run-form select:focus-visible {
+  outline: 2px solid #397b60;
+  outline-offset: -2px;
 }
 .run-form > label > small,
 .run-form > small {
