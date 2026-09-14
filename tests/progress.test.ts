@@ -174,7 +174,9 @@ test('actual CLI new/resume transport requests progress by default and honors ex
       assert.equal(call.progressRequested, enabled);
       assert.equal(
         call.promptHash,
-        createHash('sha256').update(monitoredPrompt(original, enabled)).digest('hex'),
+        createHash('sha256')
+          .update(monitoredPrompt(original, enabled, call.planRunId))
+          .digest('hex'),
       );
       assert.ok(!JSON.stringify(call).includes(original));
       assert.ok(call.args.includes('--dangerously-bypass-approvals-and-sandbox'));

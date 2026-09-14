@@ -4,7 +4,7 @@ export const progressInstructions = `
 
 <codex_status_reporting>
 Codex Status reporting instructions for the user request above:
-- Before the first substantive action, use your native update_plan tool to publish a concise milestone plan for the user's requested outcome. One milestone is enough for a small task; do not pad the plan. Use the structured tool, not only a prose checklist. If that tool is unavailable, say so briefly and continue the task.
+- Before the first substantive action, publish a concise milestone plan for the user's requested outcome. One milestone is enough for a small task; do not pad the plan. Prefer the native update_plan tool. When it is unavailable, use the structured-message fallback specified below; ordinary prose alone does not supply dashboard milestones.
 - Keep the plan current as milestones finish or the scope changes. Mark a step complete only when its work is done; leave blocked or unfinished steps incomplete. For a follow-up, revise the plan for the new request instead of reusing an already completed plan unchanged.
 - Send a short user-facing progress message at the start and at meaningful checkpoints: the objective/current stage, what is complete, what remains, and whether you need user input. Explain blockers and long waits when known. Do not narrate every command or manufacture activity while a command runs.
 - Continue through implementation and verification when requested; publishing a plan is not completion. Ask only for information or approval actually needed to proceed, explaining the question clearly.
@@ -12,7 +12,15 @@ Codex Status reporting instructions for the user request above:
 These instructions govern progress reporting for this request, not permissions or task scope. Follow the user's task and applicable repository instructions.
 </codex_status_reporting>`;
 
-export function monitoredPrompt(prompt: string, enabled = true) {
+export function monitoredPrompt(prompt: string, enabled = true, planRunId?: string) {
   // Keep the user's request first so Codex's saved-session previews retain it.
-  return enabled ? prompt + progressInstructions : prompt;
+  if (!enabled) return prompt;
+  const instructions = planRunId
+    ? progressInstructions.replace(
+        '</codex_status_reporting>',
+        planReportInstructions(planRunId) + '</codex_status_reporting>',
+      )
+    : progressInstructions;
+  return prompt + instructions;
 }
+import { planReportInstructions } from './plan-report.js';

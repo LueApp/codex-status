@@ -194,7 +194,9 @@ function TaskCard({
         title={
           t.demo
             ? 'Example plan from demo data'
-            : 'Milestones are provided by Codex’s reported plan'
+            : t.planSource === 'message'
+              ? 'Milestones reported by Codex through structured progress messages'
+              : 'Milestones are provided by Codex’s native plan'
         }
       >
         {t.milestones ? (
@@ -445,6 +447,9 @@ function TaskDetail({
             <h3>{task.stage}</h3>
             <p className="preserve-text">{task.latestProgress ?? 'No progress update provided.'}</p>
             <ModelSettings settings={task.modelSettings} />
+            <p className="muted">
+              Codex runtime: {task.codexVersion ?? 'Not recorded for this run'}
+            </p>
             <p className="working-directory">
               Working directory: <code>{task.workingDirectory ?? 'Not provided'}</code>
             </p>
@@ -467,7 +472,9 @@ function TaskDetail({
                 <p className="muted">
                   {task.demo
                     ? 'This is an example plan from demo data.'
-                    : 'The launcher requests a plan for each task and follow-up. These are the milestones Codex actually reported; commands and free-text messages do not create them.'}
+                    : task.planSource === 'message'
+                      ? 'Codex reported these milestones through the structured-message fallback. Ordinary prose and command output do not create milestones.'
+                      : 'These milestones come from Codex’s native plan updates. The launcher requests a plan for each task and follow-up.'}
                 </p>
                 <ul className="plan-list">
                   {task.milestones.map((m, i) => (

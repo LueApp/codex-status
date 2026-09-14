@@ -10,6 +10,11 @@ import assert from 'node:assert/strict';
 import { buildApp } from '../src/server/app.js';
 import { Store } from '../src/server/store.js';
 import type { TaskEvent } from '../src/shared/events.js';
+import { smokeEnvironment, smokeRuntime } from './codex-smoke-env.js';
+
+const selectedRuntime = smokeEnvironment();
+const runtime = smokeRuntime(selectedRuntime.env, selectedRuntime.source);
+console.log(`Progress smoke runtime: ${runtime.version} (${runtime.source}; ${runtime.binary})`);
 
 const dir = mkdtempSync(join(tmpdir(), 'codex-status-progress-'));
 const repo = join(dir, 'repo');
@@ -31,7 +36,7 @@ const { app, store } = await buildApp({
 });
 await app.listen({ host: '127.0.0.1', port: 0 });
 const env: NodeJS.ProcessEnv = {
-  ...process.env,
+  ...selectedRuntime.env,
   DASHBOARD_URL: `http://127.0.0.1:${(app.server.address() as { port: number }).port}`,
   COLLECTOR_ID: 'smoke',
   COLLECTOR_TOKEN: token,
@@ -49,7 +54,8 @@ const daemon = spawn(process.execPath, ['dist/collector/cli.js', 'daemon'], {
 });
 let child: ChildProcess | null = null;
 const evidence: Record<string, unknown> = {
-  version: execFileSync('codex', ['--version'], { encoding: 'utf8' }).trim(),
+  version: runtime.version,
+  runtime,
   reportingRequestedOnlyByWrapper: true,
 };
 const started = Date.now();
@@ -58,7 +64,7 @@ try {
     const previous = store.snapshot(35000).tasks[0];
     const seq = previous?.lastSeq ?? 0;
     // No request for a plan/progress here: the shared launcher instructions must
-    // cause native todo_list events without a specially crafted user task.
+    // cause native or fallback plan reports without a specially crafted task.
     const prompt =
       mode === 'new'
         ? 'Inspect add.cjs and add.test.cjs, fix the arithmetic bug, run the tests and report the observed result. Remember IRIS-29 for the next request. Stay in this temporary repository; do not inspect unrelated files, use network, skills, plugins or other agents.'
@@ -115,17 +121,18 @@ try {
     const finalPlan = plans.at(-1)!.data;
     assert.ok(finalPlan.kind === 'plan' && finalPlan.milestones.every((m) => m.completed));
     const command = events.find((e) => e.data.kind === 'command');
-    assert.ok(command && plans[0].seq < command.seq, 'native plan must arrive before commands');
+    assert.ok(command && plans[0].seq < command.seq, 'reported plan must arrive before commands');
     assert.ok(
       events.some((e) => e.data.kind === 'progress' && e.seq < command.seq),
       'initial progress must arrive before commands',
     );
     assert.ok(events.filter((e) => e.data.kind === 'progress').length >= 2);
     assert.ok(task.progressRequested);
+    assert.equal(task.codexVersion, runtime.version);
     assert.equal(
       task.status,
       'review',
-      'native plan completion does not imply confirmed overall task completion',
+      'reported plan completion does not imply confirmed overall task completion',
     );
     assert.equal(task.validation, null);
     assert.ok(task.milestones!.every((m) => m.completed));
@@ -155,12 +162,17 @@ try {
       threadId: task.threadId,
       plans: plans.length,
       finalMilestones: task.milestones,
+      planSources: [
+        ...new Set(
+          plans.map((e) => (e.data.kind === 'plan' ? (e.data.source ?? 'native') : 'unknown')),
+        ),
+      ],
       status: task.status,
       tests: checks,
       events,
     };
     console.log(
-      `Real ${mode} PASS: native plan before commands, live updates, authenticated delivery, verified arithmetic tests.`,
+      `Real ${mode} PASS: ${task.planSource ?? 'native'} plan before commands, live updates, authenticated delivery, verified arithmetic tests.`,
     );
   }
   const before = store.snapshot(35000).tasks[0];
@@ -173,7 +185,13 @@ try {
   evidence.reloadedFromDatabase = true;
   evidence.elapsedMs = Date.now() - started;
   mkdirSync('artifacts', { recursive: true });
-  writeFileSync('artifacts/real-progress.json', JSON.stringify(evidence, null, 2), { mode: 0o600 });
+  writeFileSync(
+    runtime.source === 'running-service'
+      ? 'artifacts/real-progress-service.json'
+      : 'artifacts/real-progress.json',
+    JSON.stringify(evidence, null, 2),
+    { mode: 0o600 },
+  );
 } finally {
   child?.kill('SIGTERM');
   daemon.kill('SIGTERM');

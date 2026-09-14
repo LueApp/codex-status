@@ -68,6 +68,7 @@ if (args[0] === 'app-server') {
           cwd: process.cwd(),
           promptHash: createHash('sha256').update(prompt).digest('hex'),
           progressRequested: prompt.endsWith('</codex_status_reporting>'),
+          planRunId: /<codex_status_plan run="([a-f0-9-]+)">/.exec(prompt)?.[1],
         }) + '\n',
       );
     const send = (value) => process.stdout.write(JSON.stringify(value) + '\n');

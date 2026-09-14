@@ -2,6 +2,22 @@
 
 Executed locally on 2026-09-13–14. The original workspace was empty; no existing application or Nextcloud installation was modified.
 
+## Planning without a native plan tool (version 0.4.2, 2026-09-14)
+
+The reported `usage-board` session (created at 09:49 UTC) received the reporting instructions and delivered all 32 events without gaps. Its first progress message explicitly said `update_plan` was unavailable, and it never emitted a plan. The previous instruction allowed prose-only continuation in this case. The completed session was not resumed or replayed for monitoring and no historical milestones were fabricated.
+
+The investigation also found an environment mismatch: the shell resolved `/home/lue/.local/bin/codex` (0.128.0), while the installed user service resolved `/home/lue/.npm/bin/codex` (0.154.0). Earlier native-plan smoke tests established behavior only for the shell runtime, not the installed service. New task events record the actual CLI version, and `npm run test:progress -- --service-env` explicitly uses the running Linux service environment and prints the executable/version without exposing its credentials.
+
+The same Codex model now reports milestones through a strict JSON envelope in assistant progress messages when native planning is unavailable. A fresh run ID scopes each report; only actual assistant messages are eligible. Malformed, oversized, quoted, previous-run, reasoning and command-output packets cannot create plans. Contents are redacted before truncation/upload. The dashboard identifies message-based plans separately from native ones; neither source confirms overall task completion.
+
+**Real service-runtime check:** New and resumed tasks both emitted initial and completed fallback plans on Codex 0.154.0, before commands and after independently checked arithmetic tests. No planning instruction was added to the smoke task itself; only the production wrapper supplied it. Both sources were `message`, the session/task ID was preserved, and state reloaded from SQLite. The check took 86.8 seconds. Evidence: `artifacts/real-progress-service.json`. It used an isolated repository/backend/spool, existing service Codex authentication, and no extra model/key or reporting skill.
+
+A separate read-only research check used the same 0.154.0 service environment and asked Codex to consult its official non-interactive documentation, closer to the reported session's task type. It emitted an initial and completed fallback plan in 49.2 seconds (`artifacts/real-service-research-plan.json`). The user's existing session and project were not replayed or modified.
+
+The 39-test suite covers fallback parsing, provenance, duplicate handling, malformed/oversized reports, old run IDs, quoted examples, reasoning/command exclusion, redaction before truncation and wrapper opt-out. Browser checks cover the fallback source and actual CLI-version display alongside the existing dashboard/reply flows. Real service-runtime checks remain separate from fixtures and CI.
+
+The local service and collector were upgraded to 0.4.2 while idle. Both existing task records and private configuration were preserved exactly; the affected completed task was not backfilled or resumed. All browser and distribution checks passed.
+
 ## Compact replies and starting folders (version 0.4.1, 2026-09-14)
 
 Replies now open a compact prompt/Send form with optional Session settings, directly from a Sessions row or an Overview task. Once the launcher registers the task, the form returns to Overview and confirms submission. Validation and early startup failures retain the draft for correction. New tasks focus the visible Start in field and can browse folders on the connected machine. Folder endpoints require operator access and return only bounded directory names/paths; no file contents are read. Missing paths, files and ambiguous relative browser paths are rejected before a launch record is created. Concurrent duplicate submissions remain idempotent across asynchronous folder validation.

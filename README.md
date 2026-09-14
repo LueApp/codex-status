@@ -133,17 +133,17 @@ Active includes running, input-requested work, and turns awaiting outcome review
 
 ### Automatic plans and progress
 
-Every new task and follow-up launched through this service/wrapper **includes a shared reporting instruction by default**. It asks Codex to publish a short plan with its native `update_plan` tool before substantive work, update milestones as work finishes, and give concise progress, blocker/input, and final validation messages. Small tasks can use one milestone. The full instruction is in [progress-instructions.ts](src/collector/progress-instructions.ts).
+Every new task and follow-up launched through this service/wrapper **includes a shared reporting instruction by default**. It asks Codex to publish a short plan before substantive work, update milestones as work finishes, and give concise progress, blocker/input, and final validation messages. Native `update_plan` is preferred; when unavailable, the same Codex model emits a strict JSON plan envelope in its assistant progress messages. Small tasks can use one milestone. The full instruction is in [progress-instructions.ts](src/collector/progress-instructions.ts).
 
 The instruction is added to the prompt sent over stdin for that run. It does **not** edit global/project `AGENTS.md`, Codex configuration, or your prompt file. Your original task text is preserved. It applies to both browser and CLI new/resume, including existing sessions when you intentionally send a follow-up; it cannot change an already-running turn. There is no extra model, API key, custom skill, or log-summary service.
 
-Codex’s actual structured `todo_list` events supply milestone text and completion flags. The dashboard never fabricates a plan or turns a prose checklist into completion. While waiting it shows **Plan requested · waiting for Codex**. If Codex omits the plan or its planning tool is unavailable, it shows **Milestones not provided**, with an explicit timeline notice. Native tool availability and model instruction-following still apply. Demo milestones are synthetic.
+Codex’s native `todo_list` events or the explicitly requested structured-message fallback supply milestone text and completion flags. Fallback envelopes carry a fresh run ID and must match a strict, bounded schema. Old run IDs, quoted examples, reasoning, command/tool output, and malformed packets cannot become milestones. Task details label the plan source and record the CLI version actually used. The dashboard never fabricates a plan or turns a prose checklist into completion. While waiting it shows **Plan requested · waiting for Codex**. If neither a native nor fallback report arrives, it shows **Milestones not provided**, with an explicit timeline notice. Model instruction-following still applies; unavailable tools no longer require dropping the plan. Demo milestones are synthetic.
 
 On a follow-up, the previous run’s plan and validation remain in the timeline while the card waits for the new run’s reports. An all-complete plan or a successful model turn still leaves the task in **Review outcome**. Validation prose appears in Codex’s messages; the separate validation field requires an explicit local report.
 
 For a task that must receive only the original prompt, pass `--no-progress-instructions` **before** the `--` separator. To disable the reporting instructions for all launches on a machine, set `CODEX_STATUS_PROGRESS=0` in its `service.env` (browser launches) and `collector.env` (CLI launches). Defaults require no configuration change. Restart the relevant service only after active runs finish. Direct Codex sessions listed through stored history do not receive these instructions automatically.
 
-Run `npm run build && npm run test:progress` for the opt-in real new/resume milestone check, using the existing Codex login in a temporary repository. Automated fixture checks are part of `npm test`.
+Run `npm run build && npm run test:progress -- --service-env` for the opt-in real new/resume milestone check against the running Linux user service’s Codex environment. It prints the selected executable/version and uses an isolated repository/backend/spool. Omitting `--service-env` tests the shell environment instead; these can be different installations. Automated fixture checks are part of `npm test`.
 
 Collector heartbeats are independent of task activity: normally every ten seconds, with a 35-second freshness threshold. Browser SSE connectivity is shown independently and reconnects with a persisted snapshot. Elapsed time is wall time from first monitored start to last recorded end; resumed tasks include intervening pauses. No progress percentages, estimates or success are inferred.
 
@@ -195,6 +195,7 @@ Redaction runs locally before uploading and before output truncation. It handles
 | --- | --- |
 | Exec JSONL line | 1 MiB; larger events get an omission notice |
 | Command output | Off; opt-in 4,000 characters, configurable up to 8,000 |
+| Fallback plan report | 32 KiB JSON / 50 explicit milestones |
 | Normalized event | 64 KiB |
 | Upload batch | 50 events / 768 KiB |
 | Durable spool | 10,000 events / 32 MiB queued JSON; up to 100 undelivered runs |
@@ -208,7 +209,7 @@ The spool reserves pending creation/latest events and evicts oldest intermediate
 
 ## Integration and verification
 
-Verified against **Codex CLI 0.128.0**. `new`/`run` use `codex exec --json`; `resume` uses `codex exec resume --json`. Catalog/history use a separate read-only App Server client. The installed turn-pagination API can omit items, so history uses the supported `thread/read` response with a 16 MiB bound; oversized histories show an explicit error while remaining listed. Local rollout logs are not parsed. API changes remain behind adapters. [Exec documentation](https://learn.chatgpt.com/docs/non-interactive-mode) · [App Server documentation](https://learn.chatgpt.com/docs/app-server)
+Verified against the installed service’s **Codex CLI 0.154.0**, including fallback plans on new/resumed tasks. Earlier checks used a separate **0.128.0** executable in the interactive shell; they did not verify the service’s tool availability. `new`/`run` use `codex exec --json`; `resume` uses `codex exec resume --json`. Catalog/history use a separate read-only App Server client. The installed turn-pagination API can omit items, so history uses the supported `thread/read` response with a 16 MiB bound; oversized histories show an explicit error while remaining listed. Task events come from exec JSONL; only the version-gated metadata fallback described above reads bounded rollout metadata. API changes remain behind adapters. [Exec documentation](https://learn.chatgpt.com/docs/non-interactive-mode) · [App Server documentation](https://learn.chatgpt.com/docs/app-server)
 
 ```bash
 npm run site:build

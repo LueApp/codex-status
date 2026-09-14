@@ -315,18 +315,37 @@ try {
     },
   });
   await expect(overviewTask.locator('.model-summary')).toContainText('Recorded: fixture-current');
-  taskEvent({ kind: 'started', progressRequested: true });
+  taskEvent({ kind: 'started', progressRequested: true, codexVersion: 'codex-cli 0.154.0' });
   await expect(
     overviewTask.getByText('Plan requested · waiting for Codex', { exact: true }),
   ).toBeVisible();
   taskEvent({
     kind: 'plan',
+    source: 'message',
     milestones: [
       { text: 'Inspect the request', completed: false },
       { text: 'Verify the change', completed: false },
     ],
   });
   await expect(overviewTask.getByText('0 completed · 2 remaining', { exact: true })).toBeVisible();
+  const scrollBeforeDetails = await page.evaluate(() => window.scrollY);
+  await overviewTask.getByRole('button', { name: 'View details', exact: true }).click();
+  await expect(
+    page.getByRole('dialog').getByText('Codex runtime: codex-cli 0.154.0', { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page
+      .getByRole('dialog')
+      .getByText(
+        'Codex reported these milestones through the structured-message fallback. Ordinary prose and command output do not create milestones.',
+        { exact: true },
+      ),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Close details', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  // Opening details scrolls the task into view. Restore the viewport before
+  // checking layout stability during subsequent streamed updates.
+  await page.evaluate((y) => window.scrollTo(0, y), scrollBeforeDetails);
   taskEvent({
     kind: 'plan',
     milestones: [

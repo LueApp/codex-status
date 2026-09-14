@@ -14,6 +14,7 @@ export const eventDataSchema = z.discriminatedUnion('kind', [
     demo: z.boolean().default(false),
     progressRequested: z.boolean().optional(),
     workingDirectory: z.string().max(4000).optional(),
+    codexVersion: z.string().max(100).optional(),
   }),
   z.object({ kind: z.literal('thread'), threadId: short }),
   z.object({
@@ -21,9 +22,14 @@ export const eventDataSchema = z.discriminatedUnion('kind', [
     progressRequested: z.boolean().optional(),
     workingDirectory: z.string().max(4000).optional(),
     project: short.optional(),
+    codexVersion: z.string().max(100).optional(),
   }),
   z.object({ kind: z.literal('progress'), text: message }),
-  z.object({ kind: z.literal('plan'), milestones: z.array(milestoneSchema).max(50) }),
+  z.object({
+    kind: z.literal('plan'),
+    milestones: z.array(milestoneSchema).max(50),
+    source: z.enum(['native', 'message']).optional(),
+  }),
   z.object({ kind: z.literal('settings'), settings: runSettingsSchema }),
   z.object({
     kind: z.literal('command'),
@@ -74,12 +80,14 @@ export interface Task {
   objective: string;
   project: string;
   workingDirectory?: string;
+  codexVersion?: string;
   machine: string;
   demo: boolean;
   status: Status;
   stage: string;
   latestProgress: string | null;
   milestones: z.infer<typeof milestoneSchema>[] | null;
+  planSource?: 'native' | 'message' | null;
   progressRequested?: boolean;
   modelSettings?: RunSettings;
   input: string | null;
@@ -137,6 +145,7 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
       objective: d.objective,
       project: d.project,
       workingDirectory: d.workingDirectory,
+      codexVersion: d.codexVersion,
       machine: d.machine,
       demo: d.demo,
       status: 'running',
@@ -170,6 +179,7 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
       t.threadId = d.threadId;
       break;
     case 'started':
+      if (d.codexVersion !== undefined) t.codexVersion = d.codexVersion;
       if (d.workingDirectory !== undefined) t.workingDirectory = d.workingDirectory;
       if (d.project !== undefined) t.project = d.project;
       t.status = 'running';
@@ -178,6 +188,7 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
       // A follow-up must not show the previous run's completed plan or validation
       // as evidence for the new request. Those remain in the persisted timeline.
       t.milestones = null;
+      t.planSource = null;
       t.latestProgress = null;
       t.outcome = null;
       t.validation = null;
@@ -190,6 +201,7 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
       break;
     case 'plan':
       t.milestones = d.milestones;
+      t.planSource = d.source ?? 'native';
       t.stage = d.milestones.some((m) => !m.completed)
         ? `Next milestone: ${d.milestones.find((m) => !m.completed)!.text}`
         : 'Reported milestones complete';

@@ -1,17 +1,54 @@
 import type { EventData } from '../shared/events.js';
+import { sanitize } from './redact.js';
+import { parsePlanReport } from './plan-report.js';
 
 // Only this file knows the codex exec JSONL item/event vocabulary.
 export interface EventAdapter {
-  parse(raw: unknown): EventData[];
+  parse(raw: unknown, redact?: (text: string) => string): EventData[];
 }
 export class ExecAdapter implements EventAdapter {
   constructor(
     private captureOutput = false,
     private maxOutput = 4000,
+    private planRunId?: string,
   ) {}
-  parse(raw: unknown): EventData[] {
+  parse(raw: unknown, redact = (text: string) => text): EventData[] {
     if (!raw || typeof raw !== 'object') return [];
-    const e = raw as Record<string, any>;
+    const original = raw as Record<string, any>;
+    // Read protocol framing before redaction; report contents are redacted before
+    // truncation/upload. Other event types can never become message-based plans.
+    if (
+      this.planRunId &&
+      original.type === 'item.completed' &&
+      original.item?.type === 'agent_message' &&
+      typeof original.item.text === 'string'
+    ) {
+      const report = parsePlanReport(original.item.text, this.planRunId);
+      if (report && !report.invalid) {
+        const events: EventData[] = [
+          {
+            kind: 'plan',
+            source: 'message',
+            milestones: report.milestones.map((m) => ({
+              text: redact(m.text).slice(0, 500),
+              completed: m.completed,
+            })),
+          },
+        ];
+        if (report.remainingText)
+          events.push({ kind: 'progress', text: redact(report.remainingText).slice(0, 8000) });
+        return events;
+      }
+      if (report?.invalid)
+        return [
+          {
+            kind: 'notice',
+            text: 'Codex emitted an invalid structured plan report. Its text was kept, but no milestones were inferred.',
+          },
+          { kind: 'progress', text: redact(original.item.text).slice(0, 8000) },
+        ];
+    }
+    const e = sanitize(raw, redact) as Record<string, any>;
     const str = (v: unknown, max = 8000) => (typeof v === 'string' ? v.slice(0, max) : '');
     if (e.type === 'thread.started') return [{ kind: 'thread', threadId: str(e.thread_id, 500) }];
     if (e.type === 'turn.started') return [{ kind: 'started' }];

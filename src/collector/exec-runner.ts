@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { z } from 'zod';
 import { ExecAdapter, boundedLines } from './adapter.js';
@@ -86,11 +87,26 @@ export async function runExec(options: {
 }) {
   const { spool, cwd, flags, sessionId, prompt, data, redact } = options;
   const requestProgress = options.requestProgress ?? true;
+  const planRunId = requestProgress ? randomUUID() : undefined;
+  let codexVersion: string | undefined;
+  try {
+    const version = execFileSync('codex', ['--version'], {
+      env: codexEnvironment(),
+      encoding: 'utf8',
+      timeout: 5000,
+      maxBuffer: 4096,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (/^codex-cli \d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(version))
+      codexVersion = version.slice(0, 100);
+  } catch {
+    /* Missing version information does not invent an interface version. */
+  }
   const runAt = Date.now();
   const settings = requestedModelSettings(flags);
   const argv = execArguments(cwd, flags, sessionId);
   const metadata = sanitize(
-    { ...data, progressRequested: requestProgress, workingDirectory: cwd },
+    { ...data, progressRequested: requestProgress, workingDirectory: cwd, codexVersion },
     redact,
   );
   const id = sessionId ? spool.attach(sessionId, metadata) : spool.start(metadata);
@@ -120,10 +136,10 @@ export async function runExec(options: {
   emit({
     kind: 'notice',
     text: requestProgress
-      ? 'Codex Status requested a structured plan and progress updates for this run.'
+      ? 'Codex Status requested a native plan or structured-message fallback, plus progress updates.'
       : 'Automatic plan and progress instructions are disabled for this run.',
   });
-  const adapter = new ExecAdapter(options.captureOutput, options.maxOutput);
+  const adapter = new ExecAdapter(options.captureOutput, options.maxOutput, planRunId);
   const child = spawn('codex', argv, {
     cwd,
     env: codexEnvironment(),
@@ -143,7 +159,7 @@ export async function runExec(options: {
     child.once('close', resolveExit);
   });
   child.stdin.on('error', () => {});
-  child.stdin.end(monitoredPrompt(prompt, requestProgress));
+  child.stdin.end(monitoredPrompt(prompt, requestProgress, planRunId));
   try {
     for await (const line of boundedLines(child.stdout)) {
       if (line === null) {
@@ -157,7 +173,7 @@ export async function runExec(options: {
         emit({ kind: 'notice', text: 'An invalid JSONL event was omitted.' });
         continue;
       }
-      for (const event of adapter.parse(sanitize(raw, redact))) {
+      for (const event of adapter.parse(raw, redact)) {
         if (event.kind === 'thread') {
           if (sessionId && event.threadId !== sessionId) {
             child.kill('SIGTERM');
@@ -175,6 +191,7 @@ export async function runExec(options: {
                 progressRequested: requestProgress,
                 workingDirectory: cwd,
                 project: data.project,
+                codexVersion,
               }
             : event,
         );
