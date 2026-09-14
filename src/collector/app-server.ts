@@ -4,7 +4,7 @@ import { boundedLines } from './adapter.js';
 export function codexEnvironment(env: NodeJS.ProcessEnv = process.env) {
   const result = { ...env };
   for (const key of Object.keys(result))
-    if (/^(COLLECTOR_|CF_|DASHBOARD_|VIEWER_|SESSION_SECRET|SPOOL_PATH|REDACTION_FILE)/.test(key))
+    if (/^(COLLECTOR_|CF_|DASHBOARD_|VIEWER_|REMOTE_|RELAY_|SESSION_SECRET|SPOOL_PATH|REDACTION_FILE)/.test(key))
       delete result[key];
   return result;
 }

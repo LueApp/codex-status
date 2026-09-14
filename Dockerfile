@@ -6,6 +6,7 @@ COPY tsconfig*.json vite.config.ts ./
 COPY src ./src
 COPY scripts ./scripts
 COPY tests ./tests
+COPY worker ./worker
 RUN npm run build && npm prune --omit=dev
 
 FROM node:24.15.0-bookworm-slim AS runtime

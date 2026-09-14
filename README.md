@@ -8,10 +8,10 @@ Target website: **https://codex-status.lue-app.com**. Cloudflare deployment is c
 
 1. Open the website. With web2local running on the Codex machine, click **Install with web2local** or **Start / connect existing service** and approve the native dialogs.
 2. Without web2local, use **Download installer** and the displayed terminal instructions. Keep the tab open for one-use pairing.
-3. For an existing remote machine, enter its private HTTPS service address and dashboard password, or use an SSH-forwarded loopback address.
+3. For phone access from another network, enable **Machines → Remote access** on the PC once. On your phone choose **Remote control** and enter its connection code. The website owner first enables the [Cloudflare relay](docs/remote-control.md).
 4. The connected dashboard shows tasks and all saved sessions. **New task** and **Resume from browser** submit a single prompt to Codex on that machine.
 
-The public host serves static files and checksummed downloads. Prompts, credentials, SQLite data and Codex execution stay on the connected machine. web2local is used only for approved installation/start/pairing, never to relay task data. This follows the existing `usage-board`/`codex-usage-watch` and web2local patterns in this workspace.
+The public host serves the interface and checksummed downloads. An optional Cloudflare Worker relays authenticated remote dashboard traffic through an outbound connection from the PC. Task databases and Codex execution stay on the PC; the relay can read traffic in transit. web2local handles local installation/start/pairing. [Remote setup, privacy and limits](docs/remote-control.md)
 
 ## Local development
 
@@ -76,7 +76,7 @@ A paired browser or local password login has operator access. When `EXECUTION_EN
 
 The service launches only the supplied exec wrapper, with a bounded prompt and fixed new/resume options. It exposes no arbitrary shell or Codex RPC proxy. Authentication, exact-origin checks and a custom request header protect execution requests. Request UUIDs make retry delivery idempotent. A service restart marks unfinished launch records **unknown** and never automatically replays them. At most two remote runs start concurrently in a service process. Inspect task/session history before intentionally resubmitting an uncertain run.
 
-Execution happens on the machine hosting the connected service. A central monitoring-only backend can still receive other collectors, but it does not launch commands on those machines; connect directly to that machine’s service for remote execution.
+Execution happens on the machine hosting the connected service. A central monitoring-only backend can still receive other collectors, but it does not launch commands on those machines; connect to the machine’s service directly or through its remote connection code.
 
 ### Choose the starting folder
 
@@ -173,7 +173,9 @@ The Linux installer requires Node 24.15+ (24.x), Codex CLI, curl, and a systemd 
 
 Network proxy/custom-CA environment settings can be preserved in private `network.env`; OpenAI/dashboard credentials are not copied into it. For custom working directories use an absolute `SPOOL_PATH`. Manual Node runtime startup is documented in the public guide; macOS/Windows installation has not been verified. Windows users can connect through SSH to a Linux service.
 
-For remote access, use a private HTTPS service address or an SSH tunnel such as:
+For phone access without a shared LAN, use [Remote control with a connection code](docs/remote-control.md). The Cloudflare dashboard deploy command is `npx wrangler deploy --config wrangler.remote.jsonc`, and the owner sets the runtime secret `RELAY_ENROLLMENT_KEY` there. After one-time PC enrollment, phone users need only their PC’s code. The existing static-only deployment configuration remains available.
+
+Direct connections remain available through a private HTTPS service address or an SSH tunnel such as:
 
 ```bash
 ssh -N -L 14310:127.0.0.1:4310 USER@YOUR_MACHINE

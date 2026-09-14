@@ -10,5 +10,7 @@ artifacts
 site-dist
 .wrangler
 secrets
+.dev.vars
+.dev.vars.*
 *.sqlite*
 *.log

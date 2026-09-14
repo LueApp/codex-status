@@ -2,6 +2,17 @@
 
 Executed locally on 2026-09-13–14. The original workspace was empty; no existing application or Nextcloud installation was modified.
 
+## Phone remote control (version 0.5.0, 2026-09-14)
+
+- `npm run site:build`, all **42 automated tests**, `test:distribution`, `test:browser`, `test:site`, and the new `test:remote` pass.
+- The remote checks run the actual Cloudflare Worker/Durable Object in local Miniflare, a real PC backend, outbound WebSocket, and HTTP/SSE transport. They cover incorrect codes/agent credentials, CSRF/origin checks, route isolation, independent machine grants, changed-machine tab protection, oversized requests, duplicate launches, disconnection without command replay, PC/relay restarts, logout and revocation of an open stream.
+- The mobile browser can access only the relay origin; direct PC and local-bridge requests are blocked. It enables access through the PC UI, pairs with a code, refreshes, receives live progress, submits a new task and a session reply, chooses a directory/model/reasoning/bypass, survives a disconnection, and loses access when disabled. The code/cookie is absent from JavaScript-accessible persistent storage. Screenshots: `artifacts/remote-phone-connect.png`, `artifacts/remote-phone-dashboard.png`, `artifacts/remote-pc-setup.png`.
+- Codex execution in these new remote tests is a **fixture executable**. The transport is real local software; this is not a production cellular/Cloudflare test or a new model integration smoke test. The earlier real installed-Codex checks below remain applicable to the unchanged execution adapter.
+- Wrangler's **dry run** validates the relay bundle, static asset binding, and Durable Object binding. No production Worker deployment, tunnel installation, Cloudflare Access change, or Nextcloud change was made. The existing static configuration stays the default until the owner switches the Cloudflare deploy command.
+- The installed local service and collector were upgraded while idle to 0.5.0. Their existing task records and private configurations were compared before/after and preserved. Health and authenticated remote-management checks pass; remote access remains disabled. A private runtime backup was saved under `~/.local/share/codex-status/backups/`.
+
+Remaining production checks: owner configures `wrangler.remote.jsonc` and the runtime enrollment secret in Cloudflare, enrolls the PC, and tests from a phone on mobile data. Optional Access login and real edge behavior/account limits require that deployment. Full Docker image validation remains unverified here (base image is not locally cached); the build stage includes the new Worker type-check sources, and the production Node archive passes its separate installation test. See [the exact setup](remote-control.md).
+
 ## Planning without a native plan tool (version 0.4.2, 2026-09-14)
 
 The reported `usage-board` session (created at 09:49 UTC) received the reporting instructions and delivered all 32 events without gaps. Its first progress message explicitly said `update_plan` was unavailable, and it never emitted a plan. The previous instruction allowed prose-only continuation in this case. The completed session was not resumed or replayed for monitoring and no historical milestones were fabricated.

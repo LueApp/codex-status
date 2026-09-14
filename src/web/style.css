@@ -1830,3 +1830,52 @@ pre.command {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+/* Remote controls retain their own spacing at narrow phone widths. */
+.remote-panel {
+  grid-column: 1 / -1;
+  max-width: 760px;
+}
+.remote-panel p,
+.remote-panel small {
+  overflow-wrap: anywhere;
+}
+.remote-panel label {
+  display: block;
+  margin: 16px 0 8px;
+}
+.remote-panel input {
+  width: 100%;
+  min-height: 44px;
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+  color: inherit;
+  background: #fafcfa;
+}
+.remote-panel input:focus-visible {
+  outline-offset: -3px;
+}
+.remote-actions button {
+  min-height: 44px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.remote-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 16px 0;
+}
+.remote-setup {
+  display: grid;
+  gap: 12px;
+}
+.remote-connect {
+  scroll-margin-top: 24px;
+}
+.remote-button {
+  display: inline-block;
+  margin: 12px 0 0 16px;
+}

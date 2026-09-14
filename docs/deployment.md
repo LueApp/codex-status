@@ -1,8 +1,10 @@
 # Cloudflare dashboard settings
 
-The intended public address is **https://codex-status.lue-app.com**. The public deployment serves only the introduction, browser UI, setup guide and checksummed downloads. Each connected machine runs its own authenticated Node service and collector. No Cloudflare account action, tunnel deployment or Nextcloud change is performed by the build.
+The intended public address is **https://codex-status.lue-app.com**. For the new **Remote control → enter a PC code** flow, follow [the relay setup](remote-control.md): use `npx wrangler deploy --config wrangler.remote.jsonc` and set the runtime secret `RELAY_ENROLLMENT_KEY` in Cloudflare. It serves the introduction/downloads and relays dashboard traffic over each PC’s outbound connection. Task databases and Codex remain on the PC.
 
-## Recommended: Worker with static assets
+The static-only and direct Tunnel/Access alternatives below remain available. No Cloudflare account action, tunnel deployment or Nextcloud change is performed by the build.
+
+## Static-only alternative: Worker with static assets
 
 In **Cloudflare dashboard → Workers & Pages**, create a Worker connected to **LueApp/codex-status**. Give the Cloudflare GitHub integration access to that private repository.
 
@@ -49,7 +51,7 @@ The installer supports Linux user services, Node 24.15+ (24.x), an existing Code
 
 ## Remote machine connection
 
-For the current `lue-PC` installation, the service listens on **127.0.0.1:4310** in local password mode. `codex-status.lue-app.com` serves the public interface; it does not itself relay traffic into the PC.
+The `lue-PC` service listens on **127.0.0.1:4310** in local password mode. When deployed using the static-only configuration, `codex-status.lue-app.com` does not relay traffic. Use the [remote relay configuration](remote-control.md) for code-based phone access, or one of these direct connection methods.
 
 ### Immediate access from another computer: SSH
 

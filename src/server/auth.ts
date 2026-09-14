@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createRemoteJWKSet, jwtVerify, SignJWT, type JWTPayload } from 'jose';
 import type { FastifyRequest } from 'fastify';
+import { allowedRemoteRequest } from '../shared/remote.js';
 
 export interface AuthConfig {
   mode: 'local' | 'cloudflare';
@@ -19,7 +20,13 @@ export function equalSecret(a: string, b: string) {
     createHash('sha256').update(b).digest(),
   );
 }
-export function createAuth(config: AuthConfig) {
+export function createAuth(config: AuthConfig, remoteSecret?: string) {
+  const isRemote = (req: FastifyRequest) =>
+    !!remoteSecret &&
+    ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.ip) &&
+    typeof req.headers['x-codex-remote-internal'] === 'string' &&
+    equalSecret(req.headers['x-codex-remote-internal'], remoteSecret) &&
+    allowedRemoteRequest(req.method, req.url);
   if (
     !Object.keys(config.collectors).length ||
     Object.values(config.collectors).some((t) => typeof t !== 'string' || t.length < 32)
@@ -82,12 +89,14 @@ export function createAuth(config: AuthConfig) {
       .setExpirationTime('12h')
       .sign(key);
   return {
+    isRemote,
     issue,
     async login(password: string, origin?: string) {
       if (config.mode !== 'local' || !equalSecret(password, config.viewerPassword)) return null;
       return issue(origin);
     },
     async viewer(req: FastifyRequest) {
+      if (isRemote(req)) return true;
       try {
         if (config.mode === 'cloudflare') {
           const token = req.headers['cf-access-jwt-assertion'];
@@ -102,6 +111,7 @@ export function createAuth(config: AuthConfig) {
       }
     },
     async operator(req: FastifyRequest) {
+      if (isRemote(req)) return true;
       if (config.mode === 'local') return (await localSession(req))?.role === 'operator';
       try {
         const token = req.headers['cf-access-jwt-assertion'];

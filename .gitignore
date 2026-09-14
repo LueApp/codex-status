@@ -11,3 +11,5 @@ site-dist/
 *.sqlite*
 *.log
 secrets/
+.dev.vars
+.dev.vars.*

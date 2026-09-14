@@ -13,6 +13,7 @@ import './style.css';
 import './landing.css';
 import { api, subscribe, clearSession, target, setTarget, type AuthState } from './transport.js';
 import { Landing } from './Landing.js';
+import { RemotePanel } from './RemoteControl.js';
 import { RunForm, type ResumeTarget } from './RunForm.js';
 import { Sessions } from './Sessions.js';
 import { followUpAction, isOpenTask } from './task-actions.js';
@@ -627,7 +628,7 @@ function App() {
           setConnectionVersion((v) => v + 1);
         }}
         onBack={
-          auth?.authenticated
+          auth?.authenticated && !auth.remote
             ? () => {
                 setTarget(previousTarget.current);
                 setSetup(false);
@@ -990,6 +991,16 @@ function App() {
             />
           ) : section === 'machines' ? (
             <div className="machine-grid">
+              {auth.canManageRemote && <RemotePanel />}
+              {auth.remote && (
+                <article className="info-card">
+                  <h2>Connected remotely</h2>
+                  <p>
+                    You are controlling {auth.machine ?? 'this PC'} through the website relay. Keep
+                    the PC awake and its service running.
+                  </p>
+                </article>
+              )}
               {collectors.map((c) => (
                 <article className="info-card" key={c.id}>
                   <Icon name="machine" size={28} />
@@ -1071,7 +1082,8 @@ function App() {
           <span>Built for a little more clarity.</span>
           <button
             onClick={async () => {
-              if (auth.mode === 'cloudflare') location.href = '/cdn-cgi/access/logout';
+              if (auth.mode === 'cloudflare' && !auth.remote)
+                location.href = '/cdn-cgi/access/logout';
               else {
                 await api('/api/logout', { method: 'POST' });
                 clearSession();

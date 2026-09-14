@@ -1,6 +1,8 @@
 import Fastify from 'fastify';
 import staticPlugin from '@fastify/static';
 import { existsSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { RemoteManager, RemoteError } from './remote.js';
 import { z } from 'zod';
 import type { ServerResponse, OutgoingHttpHeaders } from 'node:http';
 import { eventSchema } from '../shared/events.js';
@@ -35,7 +37,21 @@ export async function buildApp(config: AppConfig) {
   const store = new Store(config.dbPath);
   const sessions = new SessionStore(store);
   const historyCleanup = setInterval(() => sessions.pruneHistory(), 60000);
-  const auth = createAuth(config);
+  const remoteSecret = randomBytes(32).toString('base64url');
+  const auth = createAuth(config, remoteSecret);
+  const remote = new RemoteManager(
+    store,
+    () => {
+      const address = app.server.address();
+      if (!address || typeof address === 'string') throw new Error('TCP listener required');
+      return `http://127.0.0.1:${address.port}`;
+    },
+    remoteSecret,
+    config.execution?.machine ?? 'Codex machine',
+  );
+  app.addHook('onListen', async () => {
+    remote.start();
+  });
   const origins = new Set((config.allowedOrigins ?? []).map(serviceOrigin));
   const hosts = new Set(['localhost', '127.0.0.1', '[::1]', ...(config.allowedHosts ?? [])]);
   const executions = config.execution ? new Executions(store, config.execution) : null;
@@ -114,29 +130,57 @@ export async function buildApp(config: AppConfig) {
       return reply.code(401).send({ error: 'Viewer authentication required' });
   });
   app.setErrorHandler((error, _req, reply) => {
-    reply.code(error instanceof z.ZodError || error instanceof DirectoryError ? 400 : 500).send({
-      error:
-        error instanceof DirectoryError
-          ? error.message
-          : error instanceof z.ZodError
-            ? 'Invalid request'
-            : 'Request failed',
-    });
+    reply
+      .code(
+        error instanceof z.ZodError ||
+          error instanceof DirectoryError ||
+          error instanceof RemoteError
+          ? 400
+          : 500,
+      )
+      .send({
+        error:
+          error instanceof DirectoryError || error instanceof RemoteError
+            ? error.message
+            : error instanceof z.ZodError
+              ? 'Invalid request'
+              : 'Request failed',
+      });
   });
   app.get('/healthz', async () => {
     store.revision();
     return { ok: true };
   });
-  app.get('/api/health', async () => ({ service: 'codex-status', version: '0.4.2' }));
+  app.get('/api/health', async () => ({ service: 'codex-status', version: '0.5.0' }));
   app.get('/api/auth', async (req) => ({
     authenticated: await auth.viewer(req),
     mode: config.mode,
     canExecute: !!config.execution?.enabled && (await auth.operator(req)),
     canConfigureModels: !!config.execution?.enabled && (await auth.operator(req)),
     canBrowseDirectories: !!config.execution?.enabled && (await auth.operator(req)),
+    canManageRemote: !auth.isRemote(req) && (await auth.operator(req)),
+    remote: auth.isRemote(req),
     collectorId: (await auth.viewer(req)) ? config.execution?.collectorId : undefined,
     machine: (await auth.viewer(req)) ? config.execution?.machine : undefined,
   }));
+  app.get('/api/remote-control', async (req, reply) => {
+    if (!(await auth.operator(req)))
+      return reply.code(403).send({ error: 'Local operator access required' });
+    return remote.status();
+  });
+  app.post('/api/remote-control/enable', async (req, reply) => {
+    if (!(await auth.operator(req)))
+      return reply.code(403).send({ error: 'Local operator access required' });
+    const body = z
+      .object({ relayUrl: z.string().max(2000), enrollmentKey: z.string().min(32).max(512) })
+      .parse(req.body);
+    return remote.enable(body.relayUrl, body.enrollmentKey);
+  });
+  app.post('/api/remote-control/disable', async (req, reply) => {
+    if (!(await auth.operator(req)))
+      return reply.code(403).send({ error: 'Local operator access required' });
+    return remote.disable();
+  });
   let attempts = 0,
     resetAt = 0;
   app.post('/api/login', async (req, reply) => {
@@ -404,6 +448,7 @@ export async function buildApp(config: AppConfig) {
     await app.register(staticPlugin, { root: config.webRoot });
   }
   app.addHook('preClose', async () => {
+    remote.stop();
     for (const c of clients) c.end();
   });
   app.addHook('onClose', async () => {
@@ -413,5 +458,5 @@ export async function buildApp(config: AppConfig) {
     executions?.detach();
     store.close();
   });
-  return { app, store };
+  return { app, store, remote };
 }

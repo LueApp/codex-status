@@ -1,0 +1,16 @@
+{
+  // Opt-in replacement for the static-only wrangler.jsonc. Set the secret
+  // RELAY_ENROLLMENT_KEY in Cloudflare before enabling a PC. Do not commit it.
+  "name": "codex-status",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-09-13",
+  "assets": {
+    "directory": "./site-dist",
+    "binding": "ASSETS",
+    "run_worker_first": ["/remote/*", "/api/*"],
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "REMOTE_RELAY", "class_name": "RemoteRelay" }],
+  },
+  "migrations": [{ "tag": "remote-v1", "new_sqlite_classes": ["RemoteRelay"] }],
+}

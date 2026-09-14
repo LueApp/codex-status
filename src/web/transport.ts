@@ -2,6 +2,10 @@ import { serviceOrigin } from '../shared/connection.js';
 let base = location.origin,
   token = '';
 const tokens = new Map<string, string>();
+const remoteDevices = new Map<string, string>();
+export function clearRemoteBinding() {
+  remoteDevices.delete(base);
+}
 export const target = () => base;
 export function setTarget(value: string) {
   base = serviceOrigin(value);
@@ -44,16 +48,24 @@ export function savedConnections(): { address: string; label: string }[] {
   }
 }
 export async function request(path: string, options: RequestInit = {}) {
+  const requestBase = base;
   const headers = new Headers(options.headers);
+  const remoteDevice = remoteDevices.get(base);
+  if (remoteDevice) headers.set('X-Codex-Remote-Device', remoteDevice);
   if (token) headers.set('Authorization', `Bearer ${token}`);
   if (options.method && options.method !== 'GET') headers.set('X-Codex-Status', '1');
-  return fetch(new URL(path, base), {
+  const response = await fetch(new URL(path, base), {
     ...options,
     headers,
     credentials: base === location.origin ? 'same-origin' : 'omit',
     cache: 'no-store',
     signal: options.signal ?? AbortSignal.timeout(10000),
   });
+  if (path === '/api/auth' && response.ok) {
+    const device = response.headers.get('X-Codex-Remote-Device');
+    if (device) remoteDevices.set(requestBase, device);
+  }
+  return response;
 }
 export async function api<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await request(path, options);
@@ -75,6 +87,8 @@ export interface AuthState {
   canExecute?: boolean;
   canConfigureModels?: boolean;
   canBrowseDirectories?: boolean;
+  canManageRemote?: boolean;
+  remote?: boolean;
   collectorId?: string;
   machine?: string;
 }

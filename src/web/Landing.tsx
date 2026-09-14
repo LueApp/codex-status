@@ -9,6 +9,7 @@ import {
   type AuthState,
 } from './transport.js';
 import { beginSetup, bridgeRequest, shellQuote } from './web2local.js';
+import { RemoteConnect } from './RemoteControl.js';
 
 export function Landing({
   initialAddress,
@@ -82,6 +83,7 @@ export function Landing({
         </a>
         <nav>
           <a href="#setup">Get started</a>
+          <a href="#remote">Remote control</a>
           <a href="#connect">Connect a machine</a>
           {onBack && <button onClick={onBack}>Back to dashboard</button>}
         </nav>
@@ -101,6 +103,9 @@ export function Landing({
             </p>
             <a className="primary-button hero-button" href="#setup">
               Connect your Codex →
+            </a>
+            <a className="hero-button remote-button" href="#remote">
+              Remote control →
             </a>
             <div className="hero-notes">
               <span>Runs on your machine</span>
@@ -140,6 +145,7 @@ export function Landing({
             </div>
           </div>
         </section>
+        <RemoteConnect onConnected={onConnected} />
         <section className="landing-values">
           <article>
             <span>01</span>
