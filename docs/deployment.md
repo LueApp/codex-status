@@ -49,6 +49,78 @@ The installer supports Linux user services, Node 24.15+ (24.x), an existing Code
 
 ## Remote machine connection
 
+For the current `lue-PC` installation, the service listens on **127.0.0.1:4310** in local password mode. `codex-status.lue-app.com` serves the public interface; it does not itself relay traffic into the PC.
+
+### Immediate access from another computer: SSH
+
+If the other computer can already reach this PC over SSH (directly or through your VPN), run there:
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes -L 14310:127.0.0.1:4310 lue@YOUR_PC_SSH_ADDRESS
+```
+
+Keep SSH open and visit **http://127.0.0.1:14310** on that computer. Sign in with the existing `VIEWER_PASSWORD` from `~/.config/codex-status/service.env` on `lue-PC`. No app configuration change is needed. `YOUR_PC_SSH_ADDRESS` must actually be reachable; the PC's local hostname is not automatically reachable over the Internet. The collector continues using local loopback delivery. Keep the PC awake and its services running.
+
+### Phone/browser access: Cloudflare Tunnel + Access
+
+Use **codex-pc.lue-app.com** as the private machine hostname. Configure the following in your Cloudflare dashboard; none of these steps is executed by this repository.
+
+1. Create a named tunnel under **Networking → Tunnels**. Follow the dashboard's connector installation instructions on **lue-PC**, and wait for a healthy connector. The connector must run on the PC to reach its loopback service. A tunnel on a separate Nextcloud server cannot reach this PC's `127.0.0.1` without an additional private connection. [Tunnel setup](https://developers.cloudflare.com/tunnel/get-started/)
+2. Before adding the published route, create the Access applications below under **Zero Trust → Access controls → Applications**. Copy each application's **Application Audience (AUD)**. Create a service token for the collector and store its ID/secret privately. [Access applications](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) · [Service tokens](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)
+
+| Access application | Domain/path | Policy |
+| --- | --- | --- |
+| Codex PC viewer | `codex-pc.lue-app.com` | Allow only your login email, using your configured identity provider or one-time PIN |
+| Codex PC collector | `codex-pc.lue-app.com/api/ingest/*` | **Service Auth**, including only the collector's service token |
+
+The more specific ingestion application has its own policy and audience; it does not inherit the viewer policy. [Application path precedence](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/)
+
+3. In the tunnel's **Routes → Add route → Published application**, use:
+
+```text
+Hostname:     codex-pc.lue-app.com
+Service URL:  http://127.0.0.1:4310
+```
+
+Leave the origin Host header unchanged. Use a named tunnel: Cloudflare Quick Tunnels do not support the SSE updates this app uses. [Published routes and Quick Tunnel limits](https://developers.cloudflare.com/tunnel/get-started/)
+
+4. On `lue-PC`, merge these settings into **~/.config/codex-status/service.env**, replacing every placeholder and preserving the existing generated secrets/database settings:
+
+```dotenv
+HOST='127.0.0.1'
+PORT='4310'
+AUTH_MODE='cloudflare'
+ALLOWED_HOSTS='["codex-pc.lue-app.com"]'
+ALLOWED_ORIGINS='["https://codex-status.lue-app.com","https://codex-pc.lue-app.com"]'
+CF_ACCESS_ISSUER='https://YOUR_TEAM_SLUG.cloudflareaccess.com'
+CF_VIEWER_AUD='VIEWER_APPLICATION_AUD'
+CF_INGEST_AUD='COLLECTOR_APPLICATION_AUD'
+OPERATOR_EMAILS='["YOUR_LOGIN_EMAIL"]'
+EXECUTION_ENABLED='1'
+```
+
+Add these to **~/.config/codex-status/collector.env**, preserving `COLLECTOR_ID`, `COLLECTOR_TOKEN`, `SPOOL_PATH` and other existing values:
+
+```dotenv
+DASHBOARD_URL='https://codex-pc.lue-app.com'
+CF_ACCESS_CLIENT_ID='COLLECTOR_SERVICE_TOKEN_CLIENT_ID'
+CF_ACCESS_CLIENT_SECRET='COLLECTOR_SERVICE_TOKEN_SECRET'
+```
+
+The tunnel connector token, Access service token, and app `COLLECTOR_TOKEN` are different credentials. Keep them out of browser fields, URLs and Git. In Cloudflare auth mode, the collector must use the HTTPS route: its local loopback requests would lack the Access JWT required by the backend.
+
+5. When active Codex runs have finished, apply both files together:
+
+```bash
+systemctl --user restart codex-status.service codex-status-collector.service
+```
+
+6. On the remote computer or phone, open **https://codex-pc.lue-app.com directly** and sign in through Access. The same dashboard is served there. Your email must match `OPERATOR_EMAILS` to create/resume tasks. This configuration uses Access SSO, so the app's password login is not used. The loopback password URL from the SSH option will no longer authenticate in this mode; use the protected hostname.
+
+The public page's **Connect a machine** password form is for password-authenticated endpoints. Its cross-origin requests intentionally omit cookies, so it cannot carry an Access login cookie to another hostname. For this Access setup, open the private hostname directly; do not enter service-token secrets in the public page. Verify live updates, collector heartbeat, and a small test task after your actual tunnel is configured. This production Cloudflare route has not been provisioned or verified here.
+
+### Other existing private routes
+
 A running loopback service is not automatically reachable from another computer. Choose one of:
 
 1. A private HTTPS route/VPN/reverse proxy that can reach the machine’s service.
@@ -73,7 +145,7 @@ That origin refers to the **connector’s machine**. If the connector runs elsew
 
 ## Optional Cloudflare Access
 
-The primary public-site workflow uses the service’s own password/pairing authentication over a private/encrypted connection. You can additionally protect a private service hostname with Access. Cross-origin Access login depends on browser cookie and Access CORS settings; the reliable fallback is to open that private service’s own page and sign in there.
+The primary public-site workflow uses the service’s own password/pairing authentication over a private/encrypted connection. For Access, use the explicit SSO configuration above and open the protected machine page directly. The public site's cross-origin password connection does not forward Access cookies. Do not assume that opening a separate Access login tab makes that password workflow compatible.
 
 The retained backend `AUTH_MODE=cloudflare` verifies Access JWT signatures/issuer/audiences. For central monitoring, configure a viewer application and a more-specific `/api/ingest/*` Service Auth application with distinct audiences. Collectors send the two Cloudflare service-token headers plus their own application ingestion token. Viewer identities can execute only if `EXECUTION_ENABLED=1` and their email is explicitly present in `OPERATOR_EMAILS`. Never use a bypass Access policy for a private data API. [Service tokens](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/) · [JWT validation](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)
 
