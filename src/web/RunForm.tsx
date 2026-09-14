@@ -16,6 +16,8 @@ export function RunForm({
   onClose: () => void;
   onTask: (id: string) => void;
 }) {
+  const form = useRef<HTMLFormElement>(null),
+    promptInput = useRef<HTMLTextAreaElement>(null);
   const dialog = useRef<HTMLDialogElement>(null),
     requestId = useRef(crypto.randomUUID());
   const [prompt, setPrompt] = useState(''),
@@ -28,6 +30,7 @@ export function RunForm({
     [record, setRecord] = useState<ExecutionRecord | null>(null);
   useEffect(() => {
     dialog.current?.showModal();
+    promptInput.current?.focus();
   }, []);
   useEffect(() => {
     if (!record || !['starting', 'running'].includes(record.status) || record.taskId) return;
@@ -41,6 +44,64 @@ export function RunForm({
     }, 1000);
     return () => clearInterval(timer);
   }, [record]);
+  const identityFields = (
+    <>
+      <label>
+        Task title
+        <input
+          disabled={busy || !!record}
+          aria-label="Task title"
+          value={title}
+          onChange={(e) => {
+            setTitle(e.target.value);
+            requestId.current = crypto.randomUUID();
+          }}
+          placeholder="A short, useful name"
+          maxLength={500}
+        />
+      </label>
+      <label>
+        Project directory
+        {target.sessionId && <small>Optional; defaults to the saved session’s directory.</small>}
+        <input
+          disabled={busy || !!record}
+          aria-label="Project directory"
+          required={!target.sessionId}
+          value={cwd}
+          onChange={(e) => {
+            setCwd(e.target.value);
+            requestId.current = crypto.randomUUID();
+          }}
+          placeholder="/absolute/path/on/the/connected/machine"
+        />
+      </label>
+    </>
+  );
+  const promptField = (
+    <>
+      <label>
+        Your prompt
+        <textarea
+          disabled={busy || !!record}
+          ref={promptInput}
+          aria-label="Your prompt"
+          required
+          maxLength={64000}
+          rows={7}
+          value={prompt}
+          onChange={(e) => {
+            setPrompt(e.target.value);
+            requestId.current = crypto.randomUUID();
+          }}
+          placeholder={
+            target.sessionId
+              ? 'What should Codex do next?'
+              : 'Describe the task and intended outcome.'
+          }
+        />
+      </label>
+    </>
+  );
   return (
     <dialog
       ref={dialog}
@@ -59,11 +120,22 @@ export function RunForm({
           <h2 id="run-title">
             {target.sessionId ? 'Continue this session' : 'Start a Codex task'}
           </h2>
-          <p>Runs one prompt through codex exec on the connected machine.</p>
+          <p>Sends one prompt to Codex on the connected machine.</p>
         </header>
         <div className="detail-body">
           <form
             className="run-form"
+            ref={form}
+            onKeyDown={(event) => {
+              if (
+                (event.ctrlKey || event.metaKey) &&
+                event.key === 'Enter' &&
+                !event.nativeEvent.isComposing
+              ) {
+                event.preventDefault();
+                if (!busy && !record) form.current?.requestSubmit();
+              }
+            }}
             onSubmit={async (e) => {
               e.preventDefault();
               setBusy(true);
@@ -92,61 +164,23 @@ export function RunForm({
             }}
           >
             {target.sessionId && (
-              <p className="muted">
-                Codex session <code>{target.sessionId}</code>
+              <p className="follow-up-context">
+                <strong>{target.title ?? 'Saved Codex session'}</strong>
+                <span>Continues this session and reuses its saved project directory.</span>
               </p>
             )}
-            <label>
-              Task title
-              <input
-                aria-label="Task title"
-                value={title}
-                onChange={(e) => {
-                  setTitle(e.target.value);
-                  requestId.current = crypto.randomUUID();
-                }}
-                placeholder="A short, useful name"
-                maxLength={500}
-              />
-            </label>
-            <label>
-              Project directory
-              {target.sessionId && (
-                <small>Optional; defaults to the saved session’s directory.</small>
-              )}
-              <input
-                aria-label="Project directory"
-                required={!target.sessionId}
-                value={cwd}
-                onChange={(e) => {
-                  setCwd(e.target.value);
-                  requestId.current = crypto.randomUUID();
-                }}
-                placeholder="/absolute/path/on/the/connected/machine"
-              />
-            </label>
-            <label>
-              Your prompt
-              <textarea
-                aria-label="Your prompt"
-                required
-                maxLength={64000}
-                rows={7}
-                value={prompt}
-                onChange={(e) => {
-                  setPrompt(e.target.value);
-                  requestId.current = crypto.randomUUID();
-                }}
-                placeholder={
-                  target.sessionId
-                    ? 'What should Codex do next?'
-                    : 'Describe the task and intended outcome.'
-                }
-              />
-            </label>
+            {!target.sessionId && identityFields}
+            {promptField}
+            {target.sessionId && (
+              <details className="run-options">
+                <summary>Title and project options</summary>
+                {identityFields}
+              </details>
+            )}
             <label className="bypass-choice">
               <input
                 type="checkbox"
+                disabled={busy || !!record}
                 checked={bypass}
                 onChange={(e) => {
                   setBypass(e.target.checked);
@@ -161,6 +195,7 @@ export function RunForm({
                 Sandbox
                 <select
                   aria-label="Sandbox"
+                  disabled={busy || !!record}
                   value={sandbox}
                   onChange={(e) => {
                     setSandbox(e.target.value);
@@ -210,9 +245,12 @@ export function RunForm({
                 )}
               </div>
             ) : (
-              <button className="primary-button" disabled={busy}>
-                {busy ? 'Submitting…' : target.sessionId ? 'Resume session' : 'Run task'}
-              </button>
+              <div className="run-submit">
+                <button className="primary-button" disabled={busy}>
+                  {busy ? 'Submitting…' : target.sessionId ? 'Send follow-up' : 'Run task'}
+                </button>
+                <small>Ctrl / ⌘ + Enter to send</small>
+              </div>
             )}
           </form>
         </div>

@@ -2,6 +2,12 @@
 
 Executed locally on 2026-09-13–14. The original workspace was empty; no existing application or Nextcloud installation was modified.
 
+## Overview follow-up (2026-09-14)
+
+Added direct Follow up actions to Overview task cards and task details. Turns awaiting outcome review remain in Active, so a finished turn does not remove the task from the working view. Follow-up focuses the prompt, reuses the session/directory, and supports Ctrl/Command + Enter; optional title/directory changes are collapsed. Running or foreign-machine tasks cannot be resumed from the action.
+
+Verified with 26 automated tests and desktop/mobile browser checks, including the running-to-review transition without card movement, correct session ID in the submitted request, automatic prompt focus, keyboard submission, and a single dialog when continuing from task details. Browser execution remains mocked in these UI checks.
+
 ## Native systemd installation fix (2026-09-14)
 
 A real web2local installation exposed a unit-generation bug: `EnvironmentFile` paths were wrapped in quotes. systemd treated those quotes as part of the path, ignored the files as non-absolute, and restarted both processes without their credentials. The earlier isolated runtime check used Node's `--env-file` option and did not exercise systemd's directive parsing.

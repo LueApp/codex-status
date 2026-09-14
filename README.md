@@ -70,6 +70,8 @@ Close another active terminal for that session before resuming. The spool reject
 
 ## Browser execution
 
+On **Overview**, use **Follow up** on a task card (or in its details) to send the next prompt without finding the session again. The prompt is focused automatically, the saved session/directory are reused, and title/directory overrides are under **Title and project options**. Press **Ctrl/⌘ + Enter** or **Send follow-up**. A running task must finish before another exec run can resume that session. **New task** continues to create a separate session.
+
 A paired browser or local password login has operator access. When `EXECUTION_ENABLED=1`, use **New task** to specify a directory on the connected machine and a prompt. Open a saved session and choose **Resume from browser** to continue it. The bypass checkbox is **off by default** and explicitly passes `--dangerously-bypass-approvals-and-sandbox` when selected.
 
 The service launches only the supplied exec wrapper, with a bounded prompt and fixed new/resume options. It exposes no arbitrary shell or Codex RPC proxy. Authentication, exact-origin checks and a custom request header protect execution requests. Request UUIDs make retry delivery idempotent. A service restart marks unfinished launch records **unknown** and never automatically replays them. At most two remote runs start concurrently in a service process. Inspect task/session history before intentionally resubmitting an uncertain run.
@@ -95,7 +97,9 @@ Wrapped exec runs provide live structured events. Sessions started directly in C
 | Monitoring interrupted | The launcher was interrupted or its local lease expired; execution may be unknown. |
 | Completed | Completion was explicitly recorded with a local report. |
 
-Active includes running and input-requested work. Needs attention includes input, review, errors/interruption and active tasks without a recent collector heartbeat. Finished distinguishes ended runs from reported completions. Task cards remain stable while bounded command details update separately.
+Active includes running, input-requested work, and turns awaiting outcome review, so they remain available for follow-up. Needs attention includes input, review, errors/interruption and active tasks without a recent collector heartbeat. Finished distinguishes ended runs from reported completions. Task cards remain stable while bounded command details update separately.
+
+Milestones are populated only from Codex’s structured `todo_list` events: item text and completed flags become the reported plan. Free-text plans and command output do not automatically create milestones, and there is no extra summarization model. If no plan event arrives, the UI shows “Milestones not provided.” Demo milestones are synthetic. The parser has fixture coverage; the short real smoke checks did not emit a plan.
 
 Collector heartbeats are independent of task activity: normally every ten seconds, with a 35-second freshness threshold. Browser SSE connectivity is shown independently and reconnects with a persisted snapshot. Elapsed time is wall time from first monitored start to last recorded end; resumed tasks include intervening pauses. No progress percentages, estimates or success are inferred.
 

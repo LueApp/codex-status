@@ -76,7 +76,7 @@ try {
   await page.getByLabel('Dashboard password').fill(password);
   await page.getByRole('button', { name: 'Open dashboard' }).click();
   await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
-  await expect(page.locator('.task-card')).toHaveCount(3);
+  await expect(page.locator('.task-card')).toHaveCount(4);
   await page.screenshot({ path: 'artifacts/dashboard-desktop.png', fullPage: true });
   const card = page.locator('[data-task-id="d0000000-0000-4000-8000-000000000001"]');
   const initial = await card.boundingBox();

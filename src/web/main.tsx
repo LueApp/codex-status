@@ -15,6 +15,7 @@ import { api, subscribe, clearSession, target, setTarget, type AuthState } from 
 import { Landing } from './Landing.js';
 import { RunForm, type ResumeTarget } from './RunForm.js';
 import { Sessions } from './Sessions.js';
+import { followUpAction, isOpenTask } from './task-actions.js';
 
 const labels: Record<Status, string> = {
   running: 'In progress',
@@ -143,12 +144,16 @@ function TaskCard({
   now,
   timeout,
   onOpen,
+  onFollowUp,
+  followUpReason,
 }: {
   task: Task;
   collector?: Collector;
   now: number;
   timeout: number;
   onOpen: () => void;
+  onFollowUp?: () => void;
+  followUpReason?: string;
 }) {
   const completed = t.milestones?.filter((m) => m.completed) ?? [];
   const remaining = t.milestones?.filter((m) => !m.completed) ?? [];
@@ -180,7 +185,14 @@ function TaskCard({
       <p className="progress-text" title={t.latestProgress ?? undefined}>
         {t.latestProgress ?? 'Waiting for a meaningful progress update.'}
       </p>
-      <div className="milestones">
+      <div
+        className="milestones"
+        title={
+          t.demo
+            ? 'Example plan from demo data'
+            : 'Milestones are provided by Codex’s reported plan'
+        }
+      >
         {t.milestones ? (
           <>
             <span className="milestone-count">
@@ -239,9 +251,21 @@ function TaskCard({
       </div>
       <footer className="card-footer">
         <Connection task={t} collector={collector} now={now} timeout={timeout} />
-        <button onClick={onOpen}>
-          View details <Icon name="chevron" size={14} />
-        </button>
+        <div className="card-actions">
+          <button onClick={onOpen}>
+            View details <Icon name="chevron" size={14} />
+          </button>
+          {onFollowUp && (
+            <button
+              className="follow-up-button"
+              onClick={onFollowUp}
+              disabled={!!followUpReason}
+              title={followUpReason ?? 'Send another prompt in this session'}
+            >
+              Follow up
+            </button>
+          )}
+        </div>
       </footer>
     </article>
   );
@@ -324,7 +348,17 @@ function EventContent({ e }: { e: TaskEvent }) {
       );
   }
 }
-function TaskDetail({ task, close }: { task: Task; close: () => void }) {
+function TaskDetail({
+  task,
+  close,
+  onFollowUp,
+  followUpReason,
+}: {
+  task: Task;
+  close: () => void;
+  onFollowUp?: () => void;
+  followUpReason?: string;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState('timeline');
   const [before, setBefore] = useState<number | null>(null);
@@ -380,6 +414,16 @@ function TaskDetail({ task, close }: { task: Task; close: () => void }) {
           <h2 id="detail-title">{task.title}</h2>
           <Badge status={task.status} />
           <p>{task.objective}</p>
+          {onFollowUp && (
+            <div className="detail-follow-up">
+              <button className="follow-up-button" onClick={onFollowUp} disabled={!!followUpReason}>
+                Follow up
+              </button>
+              <small>
+                {followUpReason ?? 'Continue this task with another prompt in the same session.'}
+              </small>
+            </div>
+          )}
         </header>
         <div className="detail-body">
           <section className="detail-summary">
@@ -402,6 +446,11 @@ function TaskDetail({ task, close }: { task: Task; close: () => void }) {
             {task.milestones && (
               <>
                 <h4>Reported milestones</h4>
+                <p className="muted">
+                  {task.demo
+                    ? 'This is an example plan from demo data.'
+                    : 'These come from Codex’s plan updates. Commands and free-text messages do not automatically create milestones.'}
+                </p>
                 <ul className="plan-list">
                   {task.milestones.map((m, i) => (
                     <li key={i}>
@@ -465,7 +514,10 @@ function TaskDetail({ task, close }: { task: Task; close: () => void }) {
           <p className="detail-footnote">
             Task ID <code>{task.id}</code>
             <br />
-            Monitoring only. Continue execution and respond to Codex on {task.machine}.
+            Codex runs on {task.machine}.{' '}
+            {onFollowUp
+              ? 'Use Follow up to continue this session.'
+              : 'Connect to its service to send another prompt.'}
           </p>
         </div>
       </div>
@@ -577,7 +629,7 @@ function App() {
     collectors = snapshot?.collectors ?? [],
     timeout = snapshot?.heartbeatTimeoutMs ?? 35000;
   const collectorFor = (t: Task) => collectors.find((c) => c.id === t.collectorId);
-  const active = tasks.filter((t) => t.status === 'running' || t.status === 'needs_input');
+  const active = tasks.filter(isOpenTask);
   const needs = tasks.filter((t) => attention(t, collectorFor(t), now, timeout));
   const finished = tasks.filter((t) => ['completed', 'failed', 'interrupted'].includes(t.status));
   const list = (
@@ -599,6 +651,13 @@ function App() {
     .sort((a, b) => a.startedAt.localeCompare(b.startedAt) || a.id.localeCompare(b.id));
   const selectedTask =
     tasks.find((t) => t.id === selected) ?? (openedTask?.id === selected ? openedTask : undefined);
+  const selectedFollowUp = selectedTask ? followUpAction(selectedTask, auth) : null;
+  const followUp = (task: Task) => {
+    const action = followUpAction(task, auth);
+    if (!action || action.reason || !task.threadId) return;
+    setSelected(null);
+    setLaunch({ sessionId: task.threadId, title: task.title });
+  };
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -818,7 +877,7 @@ function App() {
               <div className="list-caption">
                 <span>
                   {view === 'active'
-                    ? 'Work in progress'
+                    ? 'Open tasks'
                     : view === 'attention'
                       ? 'Ready for your attention'
                       : view === 'finished'
@@ -843,6 +902,8 @@ function App() {
                     now={now}
                     timeout={timeout}
                     onOpen={() => setSelected(t.id)}
+                    onFollowUp={followUpAction(t, auth) ? () => followUp(t) : undefined}
+                    followUpReason={followUpAction(t, auth)?.reason}
                   />
                 ))}
               </div>
@@ -855,7 +916,7 @@ function App() {
                   <p>
                     {query
                       ? 'Try another search or machine filter.'
-                      : 'Tasks launched through the collector appear here. Turn-ended tasks await review in Needs attention.'}
+                      : 'Tasks launched through the collector appear here. Tasks awaiting review stay open for a follow-up.'}
                   </p>
                   <button onClick={() => (query ? setQuery('') : setSection('guide'))}>
                     {query ? 'Clear search' : 'Open connection guide'}
@@ -984,10 +1045,21 @@ function App() {
           auth={auth}
           target={launch}
           onClose={() => setLaunch(null)}
-          onTask={(id) => setSelected(id)}
+          onTask={(id) => {
+            setSection('tasks');
+            setView('active');
+            setSelected(id);
+          }}
         />
       )}
-      {selectedTask && <TaskDetail task={selectedTask} close={() => setSelected(null)} />}
+      {selectedTask && (
+        <TaskDetail
+          task={selectedTask}
+          close={() => setSelected(null)}
+          onFollowUp={selectedFollowUp ? () => followUp(selectedTask) : undefined}
+          followUpReason={selectedFollowUp?.reason}
+        />
+      )}
     </div>
   );
 }

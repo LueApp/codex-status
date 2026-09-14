@@ -433,6 +433,45 @@
 .launch-result p {
   font-size: 11px;
 }
+.follow-up-context {
+  margin: 0 0 18px;
+}
+.follow-up-context strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 550;
+  color: #53735e;
+}
+.follow-up-context span {
+  display: block;
+  font-size: 11px;
+  color: #81998a;
+  margin-top: 4px;
+}
+.run-options {
+  margin: 0 0 18px;
+  font-size: 11px;
+  color: #81998a;
+}
+.run-options summary {
+  cursor: pointer;
+  padding: 3px 0 12px;
+}
+.run-options label {
+  display: block;
+  color: #788f80;
+  font-size: 11px;
+}
+.run-options label > input {
+  margin-top: 8px;
+}
+.run-submit > small {
+  display: block;
+  text-align: center;
+  font-size: 10px;
+  margin-top: 9px;
+  color: #91a498;
+}
 @media (max-width: 900px) {
   .landing-hero {
     gap: 35px;

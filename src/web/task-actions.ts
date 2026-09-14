@@ -1,0 +1,15 @@
+import type { Task } from '../shared/events.js';
+
+export function isOpenTask(task: Task) {
+  return ['running', 'needs_input', 'review'].includes(task.status);
+}
+
+export function followUpAction(task: Task, auth: { canExecute?: boolean; collectorId?: string }) {
+  if (!auth.canExecute || task.demo) return null;
+  if (task.collectorId !== auth.collectorId)
+    return { reason: `Connect to ${task.machine} to continue this task.` };
+  if (!task.threadId) return { reason: 'Waiting for Codex to provide a session ID.' };
+  if (task.status === 'running' || (task.status === 'needs_input' && !task.endedAt))
+    return { reason: 'Wait for the current run to finish before sending a follow-up.' };
+  return { reason: undefined };
+}

@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { buildApp } from '../src/server/app.js';
 import { SessionStore } from '../src/server/sessions.js';
 import { seedDemo } from '../src/server/demo-data.js';
+import type { EventData } from '../src/shared/events.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'codex-public-site-')),
   pairingPath = join(dir, 'pairing.json');
@@ -39,6 +40,30 @@ const servicePort = (app.server.address() as { port: number }).port,
   service = `http://127.0.0.1:${servicePort}`;
 const sessionId = randomUUID(),
   catalog = new SessionStore(store);
+const followUpTaskId = randomUUID();
+let taskSeq = 0;
+const taskEvent = (data: EventData) =>
+  store.ingest('local', [
+    {
+      version: 1,
+      id: randomUUID(),
+      taskId: followUpTaskId,
+      seq: ++taskSeq,
+      at: new Date().toISOString(),
+      data,
+    },
+  ]);
+taskEvent({
+  kind: 'created',
+  title: 'Overview follow-up task',
+  objective: 'Keep the original session',
+  project: 'fixture-project',
+  machine: 'demo-laptop',
+  demo: false,
+});
+taskEvent({ kind: 'thread', threadId: sessionId });
+taskEvent({ kind: 'started' });
+taskEvent({ kind: 'progress', text: 'Working on the first prompt.' });
 catalog.ingest(
   'local',
   randomUUID(),
@@ -174,6 +199,37 @@ try {
       }),
     });
   });
+  const overviewTask = page.locator(`[data-task-id="${followUpTaskId}"]`);
+  await expect(overviewTask.getByRole('button', { name: 'Follow up', exact: true })).toBeDisabled();
+  const initialPosition = await overviewTask.boundingBox();
+  taskEvent({ kind: 'turn-ended', failed: false });
+  taskEvent({ kind: 'run-ended', exitCode: 0, interrupted: false });
+  await expect(overviewTask.getByRole('button', { name: 'Follow up', exact: true })).toBeEnabled();
+  expect((await overviewTask.boundingBox())?.height).toBe(initialPosition?.height);
+  expect((await overviewTask.boundingBox())?.y).toBe(initialPosition?.y);
+  await overviewTask.getByRole('button', { name: 'Follow up', exact: true }).click();
+  await expect(page.getByLabel('Your prompt', { exact: true })).toBeFocused();
+  await expect(page.getByLabel('Project directory', { exact: true })).not.toBeVisible();
+  await page.getByLabel('Your prompt', { exact: true }).fill('Continue directly from Overview');
+  await page.keyboard.press('Control+Enter');
+  await expect(page.getByText('Run accepted', { exact: true })).toBeVisible();
+  expect(launches.at(-1).mode).toBe('resume');
+  expect(launches.at(-1).sessionId).toBe(sessionId);
+  expect(launches.at(-1).cwd).toBeUndefined();
+  expect(launches.at(-1).prompt).toBe('Continue directly from Overview');
+  await page.getByRole('button', { name: 'Close run form', exact: true }).click();
+  await overviewTask.getByRole('button', { name: 'View details', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Follow up', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(1);
+  await expect(page.getByLabel('Your prompt', { exact: true })).toBeFocused();
+  await page.getByRole('button', { name: 'Close run form', exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await overviewTask.getByRole('button', { name: 'Follow up', exact: true }).click();
+  await expect(page.getByLabel('Your prompt', { exact: true })).toBeFocused();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: 'artifacts/overview-follow-up-mobile.png' });
+  await page.getByRole('button', { name: 'Close run form', exact: true }).click();
+  await page.setViewportSize({ width: 1440, height: 1050 });
   await page.getByRole('button', { name: '+ New task', exact: true }).click();
   await page.getByLabel('Task title', { exact: true }).fill('A remote task');
   await page.getByLabel('Project directory', { exact: true }).fill('/tmp/project');
@@ -181,17 +237,17 @@ try {
   await page.getByRole('checkbox', { name: 'Bypass approvals and sandbox' }).check();
   await page.getByRole('button', { name: 'Run task', exact: true }).click();
   await expect(page.getByText('Run accepted', { exact: true })).toBeVisible();
-  expect(launches[0].mode).toBe('new');
-  expect(launches[0].bypass).toBe(true);
+  expect(launches.at(-1).mode).toBe('new');
+  expect(launches.at(-1).bypass).toBe(true);
   await page.getByRole('button', { name: 'Close run form', exact: true }).click();
   await page.getByRole('button', { name: 'Sessions', exact: true }).click();
   await page.getByRole('button', { name: 'Saved session for remote resume', exact: true }).click();
   await page.getByRole('button', { name: 'Resume from browser', exact: true }).click();
   await page.getByLabel('Your prompt', { exact: true }).fill('Continue the previous work');
-  await page.getByRole('button', { name: 'Resume session', exact: true }).click();
+  await page.getByRole('button', { name: 'Send follow-up', exact: true }).click();
   await expect(page.getByText('Run accepted', { exact: true })).toBeVisible();
-  expect(launches[1].mode).toBe('resume');
-  expect(launches[1].sessionId).toBe(sessionId);
+  expect(launches.at(-1).mode).toBe('resume');
+  expect(launches.at(-1).sessionId).toBe(sessionId);
   await page.getByRole('button', { name: 'Close run form', exact: true }).click();
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(page.getByLabel('Dashboard password', { exact: true })).toBeVisible();
