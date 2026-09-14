@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 const fs = require('node:fs');
 const readline = require('node:readline');
+const { createHash } = require('node:crypto');
 const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const args = process.argv.slice(2);
 if (args[0] === 'app-server') {
@@ -27,7 +28,7 @@ if (args[0] === 'app-server') {
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (data) => (prompt += data));
   process.stdin.on('end', () => {
-    if (prompt === 'FAIL_SPLIT') {
+    if (prompt.split('\n\n<codex_status_reporting>')[0] === 'FAIL_SPLIT') {
       const secret = process.env.CODEX_STATUS_FIXTURE_SECRET;
       process.stderr.write(secret.slice(0, 8));
       setTimeout(() => {
@@ -39,7 +40,12 @@ if (args[0] === 'app-server') {
     if (process.env.CODEX_STATUS_FIXTURE_RECORD)
       fs.appendFileSync(
         process.env.CODEX_STATUS_FIXTURE_RECORD,
-        JSON.stringify({ args, cwd: process.cwd() }) + '\n',
+        JSON.stringify({
+          args,
+          cwd: process.cwd(),
+          promptHash: createHash('sha256').update(prompt).digest('hex'),
+          progressRequested: prompt.endsWith('</codex_status_reporting>'),
+        }) + '\n',
       );
     const send = (value) => process.stdout.write(JSON.stringify(value) + '\n');
     send({ type: 'thread.started', thread_id: id });

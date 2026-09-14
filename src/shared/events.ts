@@ -11,9 +11,10 @@ export const eventDataSchema = z.discriminatedUnion('kind', [
     project: short,
     machine: short,
     demo: z.boolean().default(false),
+    progressRequested: z.boolean().optional(),
   }),
   z.object({ kind: z.literal('thread'), threadId: short }),
-  z.object({ kind: z.literal('started') }),
+  z.object({ kind: z.literal('started'), progressRequested: z.boolean().optional() }),
   z.object({ kind: z.literal('progress'), text: message }),
   z.object({ kind: z.literal('plan'), milestones: z.array(milestoneSchema).max(50) }),
   z.object({
@@ -70,6 +71,7 @@ export interface Task {
   stage: string;
   latestProgress: string | null;
   milestones: z.infer<typeof milestoneSchema>[] | null;
+  progressRequested?: boolean;
   input: string | null;
   startedAt: string;
   activityAt: string;
@@ -127,9 +129,10 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
       machine: d.machine,
       demo: d.demo,
       status: 'running',
-      stage: 'Starting Codex',
+      stage: d.progressRequested ? 'Starting Codex · plan requested' : 'Starting Codex',
       latestProgress: null,
       milestones: null,
+      progressRequested: d.progressRequested,
       input: null,
       startedAt: event.at,
       activityAt: event.at,
@@ -154,7 +157,14 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
       break;
     case 'started':
       t.status = 'running';
-      t.stage = 'Working';
+      t.progressRequested = d.progressRequested ?? t.progressRequested;
+      t.stage = t.progressRequested ? 'Working · waiting for Codex’s plan' : 'Working';
+      // A follow-up must not show the previous run's completed plan or validation
+      // as evidence for the new request. Those remain in the persisted timeline.
+      t.milestones = null;
+      t.latestProgress = null;
+      t.outcome = null;
+      t.validation = null;
       t.input = null;
       t.endedAt = null;
       break;

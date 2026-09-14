@@ -215,8 +215,16 @@ function TaskCard({
           </>
         ) : (
           <>
-            <span className="muted">Milestones not provided</span>
-            <p>No progress estimate available.</p>
+            <span className="muted">
+              {t.progressRequested && t.status === 'running'
+                ? 'Plan requested · waiting for Codex'
+                : 'Milestones not provided'}
+            </span>
+            <p>
+              {t.progressRequested && t.status !== 'running'
+                ? 'Codex did not provide a structured plan.'
+                : 'No progress estimate available.'}
+            </p>
           </>
         )}
       </div>
@@ -449,7 +457,7 @@ function TaskDetail({
                 <p className="muted">
                   {task.demo
                     ? 'This is an example plan from demo data.'
-                    : 'These come from Codex’s plan updates. Commands and free-text messages do not automatically create milestones.'}
+                    : 'The launcher requests a plan for each task and follow-up. These are the milestones Codex actually reported; commands and free-text messages do not create them.'}
                 </p>
                 <ul className="plan-list">
                   {task.milestones.map((m, i) => (

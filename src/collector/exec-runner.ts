@@ -5,6 +5,7 @@ import { ExecAdapter, boundedLines } from './adapter.js';
 import { CatalogRpc, codexEnvironment } from './app-server.js';
 import { sanitize } from './redact.js';
 import { Spool } from './spool.js';
+import { monitoredPrompt } from './progress-instructions.js';
 import type { EventData } from '../shared/events.js';
 
 const bypassFlag = '--dangerously-bypass-approvals-and-sandbox';
@@ -70,21 +71,30 @@ export async function runExec(options: {
   redact: (s: string) => string;
   captureOutput: boolean;
   maxOutput: number;
+  requestProgress?: boolean;
 }) {
   const { spool, cwd, flags, sessionId, prompt, data, redact } = options;
+  const requestProgress = options.requestProgress ?? true;
   const argv = execArguments(cwd, flags, sessionId);
-  const metadata = sanitize(data, redact);
+  const metadata = sanitize({ ...data, progressRequested: requestProgress }, redact);
   const id = sessionId ? spool.attach(sessionId, metadata) : spool.start(metadata);
   console.log(`Monitoring task ${id}`);
   if (process.send && process.connected) process.send({ type: 'task', id }, () => {});
   const emit = (event: EventData) => spool.enqueue(id, sanitize(event, redact));
+  emit({
+    kind: 'notice',
+    text: requestProgress
+      ? 'Codex Status requested a structured plan and progress updates for this run.'
+      : 'Automatic plan and progress instructions are disabled for this run.',
+  });
   const adapter = new ExecAdapter(options.captureOutput, options.maxOutput);
   const child = spawn('codex', argv, {
     cwd,
     env: codexEnvironment(),
     stdio: ['pipe', 'pipe', 'inherit'],
   });
-  let interrupted = false;
+  let interrupted = false,
+    sawPlan = false;
   const interrupt = () => {
     interrupted = true;
     child.kill('SIGTERM');
@@ -97,7 +107,7 @@ export async function runExec(options: {
     child.once('close', resolveExit);
   });
   child.stdin.on('error', () => {});
-  child.stdin.end(prompt);
+  child.stdin.end(monitoredPrompt(prompt, requestProgress));
   try {
     for await (const line of boundedLines(child.stdout)) {
       if (line === null) {
@@ -119,11 +129,17 @@ export async function runExec(options: {
           }
           console.log(`Codex session ${event.threadId}`);
         }
-        emit(event);
+        if (event.kind === 'plan' && event.milestones.length) sawPlan = true;
+        emit(event.kind === 'started' ? { ...event, progressRequested: requestProgress } : event);
         if (event.kind === 'progress') console.log(event.text);
       }
     }
     const code = await exit;
+    if (requestProgress && !sawPlan)
+      emit({
+        kind: 'notice',
+        text: 'A structured plan was requested, but Codex did not emit one. Milestones are unavailable for this run.',
+      });
     emit({ kind: 'run-ended', exitCode: code, interrupted });
     process.exitCode = code ?? 1;
   } finally {

@@ -59,14 +59,21 @@ export class ExecAdapter implements EventAdapter {
           },
         ];
       case 'todo_list':
+        if (
+          !Array.isArray(i.items) ||
+          i.items.length === 0 ||
+          !i.items.every(
+            (m: any) =>
+              typeof m?.text === 'string' && m.text.trim() && typeof m.completed === 'boolean',
+          )
+        )
+          return [];
         return [
           {
             kind: 'plan',
-            milestones: Array.isArray(i.items)
-              ? i.items
-                  .slice(0, 50)
-                  .map((m: any) => ({ text: str(m?.text, 500), completed: m?.completed === true }))
-              : [],
+            milestones: i.items
+              .slice(0, 50)
+              .map((m: any) => ({ text: str(m.text, 500), completed: m.completed })),
           },
         ];
       case 'error':

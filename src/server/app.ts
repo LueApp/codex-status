@@ -122,7 +122,7 @@ export async function buildApp(config: AppConfig) {
     store.revision();
     return { ok: true };
   });
-  app.get('/api/health', async () => ({ service: 'codex-status', version: '0.3.0' }));
+  app.get('/api/health', async () => ({ service: 'codex-status', version: '0.3.1' }));
   app.get('/api/auth', async (req) => ({
     authenticated: await auth.viewer(req),
     mode: config.mode,

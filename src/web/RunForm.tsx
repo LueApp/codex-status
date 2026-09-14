@@ -171,6 +171,7 @@ export function RunForm({
             )}
             {!target.sessionId && identityFields}
             {promptField}
+            <small>Codex is asked to maintain a plan and report progress by default.</small>
             {target.sessionId && (
               <details className="run-options">
                 <summary>Title and project options</summary>

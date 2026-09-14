@@ -2,6 +2,16 @@
 
 Executed locally on 2026-09-13–14. The original workspace was empty; no existing application or Nextcloud installation was modified.
 
+## Automatic milestone reporting (version 0.3.1, 2026-09-14)
+
+The launcher now adds shared plan/progress instructions to every new/resume prompt by default, including browser launches. This is scoped to the run's stdin prompt; global/project instructions and prompt files are not edited. The instructions request native `update_plan` use before substantive work and updates as milestones finish. An explicit opt-out preserves the original prompt alone. A follow-up clears old plan/outcome/validation from the current card while retaining the timeline. Missing or malformed plans never become invented milestone completion.
+
+**Real integration:** `npm run test:progress` completed with installed Codex 0.128.0 in 78.7 seconds, using a new temporary repository, backend database, collector spool and saved Codex session. The user task prompts did not request planning; only the shared wrapper instruction did. The new task fixed an arithmetic bug and emitted 3 native plan events across 1 milestone. A resume added negative/zero tests in the same session/task and emitted 3 plan events for its new milestone. Both delivered an initial plan and progress before commands, then milestone updates via the authenticated collector into SQLite. The smoke runner independently executed the resulting tests, confirmed the remembered token, and reloaded the persisted task from SQLite. Both tasks remained **Review outcome**, not automatic success. Evidence: `artifacts/real-progress.json` (29 normalized events). Temporary repository/databases were removed; the smoke conversation remains in Codex's local saved history.
+
+**Automated checks:** 29 tests passed, including native plan transitions, duplicate delivery, persisted plan recovery, clearing stale follow-up summaries, malformed/empty plan rejection, missing-plan notices, and actual wrapper new/resume stdin transport against a fixture Codex executable. Browser execution tests also verify that the reporting instruction reaches the launcher. Existing authentication, reconnect, bypass and session-identity checks remain covered. Desktop/mobile browser checks passed live milestone transitions, stable card placement, missing-plan messaging, and follow-up submission. The packaged installer and production runtime check passed. Native planning is verified for the installed CLI; future tool availability and model instruction-following can still affect whether a plan is emitted.
+
+The installed local service and collector were upgraded to 0.3.1 after confirming no active/uncertain runs. Authentication, a fresh collector heartbeat, persisted task data, and unchanged private configuration were verified; both services remained active with zero restarts. The prior runtime was backed up locally. Cloudflare deployment was not run locally.
+
 ## Overview follow-up (2026-09-14)
 
 Added direct Follow up actions to Overview task cards and task details. Turns awaiting outcome review remain in Active, so a finished turn does not remove the task from the working view. Follow-up focuses the prompt, reuses the session/directory, and supports Ctrl/Command + Enter; optional title/directory changes are collapsed. Running or foreign-machine tasks cannot be resumed from the action.

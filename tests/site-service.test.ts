@@ -227,6 +227,11 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
       .map((v) => JSON.parse(v));
     assert.equal(calls.length, 1);
     assert.ok(calls[0].args.includes('--dangerously-bypass-approvals-and-sandbox'));
+    assert.equal(
+      calls[0].progressRequested,
+      true,
+      'browser execution must include the reporting instructions',
+    );
     assert.ok(!JSON.stringify(calls).includes(body.prompt));
     assert.ok(!JSON.stringify(execution).includes(body.prompt));
     const failure = { ...body, id: randomUUID(), prompt: 'FAIL_SPLIT' };

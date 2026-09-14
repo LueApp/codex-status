@@ -202,13 +202,47 @@ try {
   const overviewTask = page.locator(`[data-task-id="${followUpTaskId}"]`);
   await expect(overviewTask.getByRole('button', { name: 'Follow up', exact: true })).toBeDisabled();
   const initialPosition = await overviewTask.boundingBox();
+  taskEvent({ kind: 'started', progressRequested: true });
+  await expect(
+    overviewTask.getByText('Plan requested · waiting for Codex', { exact: true }),
+  ).toBeVisible();
+  taskEvent({
+    kind: 'plan',
+    milestones: [
+      { text: 'Inspect the request', completed: false },
+      { text: 'Verify the change', completed: false },
+    ],
+  });
+  await expect(overviewTask.getByText('0 completed · 2 remaining', { exact: true })).toBeVisible();
+  taskEvent({
+    kind: 'plan',
+    milestones: [
+      { text: 'Inspect the request', completed: true },
+      { text: 'Verify the change', completed: false },
+    ],
+  });
+  await expect(overviewTask.getByText('1 completed · 1 remaining', { exact: true })).toBeVisible();
+  expect((await overviewTask.boundingBox())?.height).toBe(initialPosition?.height);
+  expect((await overviewTask.boundingBox())?.y).toBe(initialPosition?.y);
+  taskEvent({ kind: 'started', progressRequested: true });
+  await expect(
+    overviewTask.getByText('Plan requested · waiting for Codex', { exact: true }),
+  ).toBeVisible();
   taskEvent({ kind: 'turn-ended', failed: false });
   taskEvent({ kind: 'run-ended', exitCode: 0, interrupted: false });
+  await expect(
+    overviewTask.getByText('Codex did not provide a structured plan.', { exact: true }),
+  ).toBeVisible();
   await expect(overviewTask.getByRole('button', { name: 'Follow up', exact: true })).toBeEnabled();
   expect((await overviewTask.boundingBox())?.height).toBe(initialPosition?.height);
   expect((await overviewTask.boundingBox())?.y).toBe(initialPosition?.y);
   await overviewTask.getByRole('button', { name: 'Follow up', exact: true }).click();
   await expect(page.getByLabel('Your prompt', { exact: true })).toBeFocused();
+  await expect(
+    page.getByText('Codex is asked to maintain a plan and report progress by default.', {
+      exact: true,
+    }),
+  ).toBeVisible();
   await expect(page.getByLabel('Project directory', { exact: true })).not.toBeVisible();
   await page.getByLabel('Your prompt', { exact: true }).fill('Continue directly from Overview');
   await page.keyboard.press('Control+Enter');

@@ -15,7 +15,7 @@ async function main() {
   const command = process.argv[2];
   if (!['daemon', 'new', 'resume', 'run', 'report', 'status'].includes(command)) {
     console.log(
-      'Usage: npm run collector -- new --prompt-file FILE [--title TITLE] -- [exec flags] | resume SESSION_ID --prompt-file FILE -- [exec flags] | daemon | status | report --task ID --text TEXT. run is an alias for new; --prompt TEXT or piped stdin can replace --prompt-file.',
+      'Usage: npm run collector -- new --prompt-file FILE [--title TITLE] -- [exec flags] | resume SESSION_ID --prompt-file FILE -- [exec flags] | daemon | status | report --task ID --text TEXT. run is an alias for new; --prompt TEXT or piped stdin can replace --prompt-file. Plan/progress instructions are included by default; --no-progress-instructions disables them for a run.',
     );
     return;
   }
@@ -33,6 +33,7 @@ async function main() {
       prompt: { type: 'string' },
       'dangerously-bypass-approvals-and-sandbox': { type: 'boolean' },
       'prompt-file': { type: 'string' },
+      'no-progress-instructions': { type: 'boolean' },
       task: { type: 'string' },
       text: { type: 'string' },
       status: { type: 'string' },
@@ -195,6 +196,8 @@ async function main() {
       flags: codexFlags,
       sessionId: session?.id,
       prompt,
+      requestProgress:
+        !values['no-progress-instructions'] && process.env.CODEX_STATUS_PROGRESS !== '0',
       redact,
       data: {
         kind: 'created',

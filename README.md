@@ -99,7 +99,19 @@ Wrapped exec runs provide live structured events. Sessions started directly in C
 
 Active includes running, input-requested work, and turns awaiting outcome review, so they remain available for follow-up. Needs attention includes input, review, errors/interruption and active tasks without a recent collector heartbeat. Finished distinguishes ended runs from reported completions. Task cards remain stable while bounded command details update separately.
 
-Milestones are populated only from Codex’s structured `todo_list` events: item text and completed flags become the reported plan. Free-text plans and command output do not automatically create milestones, and there is no extra summarization model. If no plan event arrives, the UI shows “Milestones not provided.” Demo milestones are synthetic. The parser has fixture coverage; the short real smoke checks did not emit a plan.
+### Automatic plans and progress
+
+Every new task and follow-up launched through this service/wrapper **includes a shared reporting instruction by default**. It asks Codex to publish a short plan with its native `update_plan` tool before substantive work, update milestones as work finishes, and give concise progress, blocker/input, and final validation messages. Small tasks can use one milestone. The full instruction is in [progress-instructions.ts](src/collector/progress-instructions.ts).
+
+The instruction is added to the prompt sent over stdin for that run. It does **not** edit global/project `AGENTS.md`, Codex configuration, or your prompt file. Your original task text is preserved. It applies to both browser and CLI new/resume, including existing sessions when you intentionally send a follow-up; it cannot change an already-running turn. There is no extra model, API key, custom skill, or log-summary service.
+
+Codex’s actual structured `todo_list` events supply milestone text and completion flags. The dashboard never fabricates a plan or turns a prose checklist into completion. While waiting it shows **Plan requested · waiting for Codex**. If Codex omits the plan or its planning tool is unavailable, it shows **Milestones not provided**, with an explicit timeline notice. Native tool availability and model instruction-following still apply. Demo milestones are synthetic.
+
+On a follow-up, the previous run’s plan and validation remain in the timeline while the card waits for the new run’s reports. An all-complete plan or a successful model turn still leaves the task in **Review outcome**. Validation prose appears in Codex’s messages; the separate validation field requires an explicit local report.
+
+For a task that must receive only the original prompt, pass `--no-progress-instructions` **before** the `--` separator. To disable the reporting instructions for all launches on a machine, set `CODEX_STATUS_PROGRESS=0` in its `service.env` (browser launches) and `collector.env` (CLI launches). Defaults require no configuration change. Restart the relevant service only after active runs finish. Direct Codex sessions listed through stored history do not receive these instructions automatically.
+
+Run `npm run build && npm run test:progress` for the opt-in real new/resume milestone check, using the existing Codex login in a temporary repository. Automated fixture checks are part of `npm test`.
 
 Collector heartbeats are independent of task activity: normally every ten seconds, with a 35-second freshness threshold. Browser SSE connectivity is shown independently and reconnects with a persisted snapshot. Elapsed time is wall time from first monitored start to last recorded end; resumed tasks include intervening pauses. No progress percentages, estimates or success are inferred.
 
