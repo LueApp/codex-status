@@ -11,6 +11,7 @@ export const sessionSchema = z.object({
   title: z.string().max(500),
   preview: z.string().max(1000),
   project: z.string().max(500),
+  cwd: z.string().max(4000).nullable().optional(),
   machine: z.string().max(500),
   source: z.string().max(100),
   createdAt: z.string().datetime(),

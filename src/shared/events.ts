@@ -13,9 +13,15 @@ export const eventDataSchema = z.discriminatedUnion('kind', [
     machine: short,
     demo: z.boolean().default(false),
     progressRequested: z.boolean().optional(),
+    workingDirectory: z.string().max(4000).optional(),
   }),
   z.object({ kind: z.literal('thread'), threadId: short }),
-  z.object({ kind: z.literal('started'), progressRequested: z.boolean().optional() }),
+  z.object({
+    kind: z.literal('started'),
+    progressRequested: z.boolean().optional(),
+    workingDirectory: z.string().max(4000).optional(),
+    project: short.optional(),
+  }),
   z.object({ kind: z.literal('progress'), text: message }),
   z.object({ kind: z.literal('plan'), milestones: z.array(milestoneSchema).max(50) }),
   z.object({ kind: z.literal('settings'), settings: runSettingsSchema }),
@@ -67,6 +73,7 @@ export interface Task {
   title: string;
   objective: string;
   project: string;
+  workingDirectory?: string;
   machine: string;
   demo: boolean;
   status: Status;
@@ -129,6 +136,7 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
       title: d.title,
       objective: d.objective,
       project: d.project,
+      workingDirectory: d.workingDirectory,
       machine: d.machine,
       demo: d.demo,
       status: 'running',
@@ -162,6 +170,8 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
       t.threadId = d.threadId;
       break;
     case 'started':
+      if (d.workingDirectory !== undefined) t.workingDirectory = d.workingDirectory;
+      if (d.project !== undefined) t.project = d.project;
       t.status = 'running';
       t.progressRequested = d.progressRequested ?? t.progressRequested;
       t.stage = t.progressRequested ? 'Working · waiting for Codex’s plan' : 'Working';

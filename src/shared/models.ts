@@ -15,6 +15,7 @@ export const usedSettingsSchema = z.object({
   reasoningEffort: z.string().max(32).nullable(),
   source: z.enum(['app-server', 'session-metadata']),
   at: z.string().datetime().nullable(),
+  workingDirectory: z.string().max(4000).nullable().optional(),
 });
 export type UsedSettings = z.infer<typeof usedSettingsSchema>;
 export const runSettingsSchema = z.object({

@@ -58,6 +58,7 @@ taskEvent({
   title: 'Overview follow-up task',
   objective: 'Keep the original session',
   project: 'fixture-project',
+  workingDirectory: '/work/saved project',
   machine: 'demo-laptop',
   demo: false,
 });
@@ -78,6 +79,7 @@ catalog.ingest(
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       archived: false,
+      cwd: '/work/saved project',
       modelSettings: {
         model: 'fixture-current',
         reasoningEffort: 'high',
@@ -102,11 +104,34 @@ mkdirSync('artifacts', { recursive: true });
 let bridgeMode: 'missing' | 'deny' | 'ready' = 'missing';
 let deployedSource = '',
   launches: any[] = [];
+let rejectNextLaunch = false;
+let failNextLaunch = false;
 try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1050 } }),
     page = await context.newPage(),
     errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  await page.route(`${service}/api/session-location`, async (route) =>
+    route.fulfill({
+      headers: { 'access-control-allow-origin': siteOrigin, 'content-type': 'application/json' },
+      body: JSON.stringify({ path: '/work/saved project' }),
+    }),
+  );
+  await page.route(`${service}/api/directories`, async (route) => {
+    const path = route.request().postDataJSON().path || '/work';
+    expect(route.request().headers()['authorization']).toMatch(/^Bearer /);
+    const folders =
+      path === '/work' ? [{ name: 'project with spaces', path: '/work/project with spaces' }] : [];
+    await route.fulfill({
+      headers: { 'access-control-allow-origin': siteOrigin, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        path,
+        parent: path === '/work' ? null : '/work',
+        folders,
+        truncated: false,
+      }),
+    });
+  });
   await page.route(`${service}/api/execution-options`, async (route) =>
     route.fulfill({
       headers: { 'access-control-allow-origin': siteOrigin, 'content-type': 'application/json' },
@@ -204,6 +229,19 @@ try {
     timeout: 15000,
   });
   await expect(page.getByRole('status')).toHaveText('Live updates');
+  await page.getByRole('button', { name: 'Sessions', exact: true }).click();
+  await expect(
+    page
+      .locator('.session-row')
+      .filter({
+        has: page.getByRole('button', { name: 'Saved session for remote resume', exact: true }),
+      })
+      .getByRole('button', { name: 'Reply', exact: true }),
+  ).toBeDisabled();
+  await page
+    .getByRole('navigation')
+    .getByRole('button', { name: /^Overview/ })
+    .click();
   const storage = await page.evaluate(() => JSON.stringify(localStorage));
   expect(storage).not.toContain(password);
   expect(storage).not.toContain('eyJ');
@@ -213,6 +251,29 @@ try {
   await page.route(`${service}/api/executions`, async (route) => {
     if (route.request().method() !== 'POST') return route.continue();
     const body = route.request().postDataJSON();
+    if (failNextLaunch) {
+      failNextLaunch = false;
+      return route.fulfill({
+        headers: { 'access-control-allow-origin': siteOrigin, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: body.id,
+          mode: body.mode,
+          status: 'failed',
+          taskId: null,
+          exitCode: 1,
+          error: 'Codex could not start on this machine.',
+          createdAt: new Date().toISOString(),
+        }),
+      });
+    }
+    if (rejectNextLaunch) {
+      rejectNextLaunch = false;
+      return route.fulfill({
+        status: 400,
+        headers: { 'access-control-allow-origin': siteOrigin, 'content-type': 'application/json' },
+        body: JSON.stringify({ error: 'That folder does not exist on the connected machine.' }),
+      });
+    }
     launches.push(body);
     expect(route.request().headers()['authorization']).toMatch(/^Bearer /);
     expect(route.request().headers()['x-codex-status']).toBe('1');
@@ -290,12 +351,13 @@ try {
   expect((await overviewTask.boundingBox())?.y).toBe(initialPosition?.y);
   await overviewTask.getByRole('button', { name: 'Follow up', exact: true }).click();
   await expect(page.getByLabel('Your prompt', { exact: true })).toBeFocused();
-  await expect(
-    page.getByText('Codex is asked to maintain a plan and report progress by default.', {
-      exact: true,
-    }),
-  ).toBeVisible();
-  await expect(page.getByLabel('Project directory', { exact: true })).not.toBeVisible();
+  await expect(page.getByRole('button', { name: 'Send reply', exact: true })).toBeVisible();
+  await expect(page.getByLabel('Model', { exact: true })).not.toBeVisible();
+  await expect(page.getByLabel('Working directory', { exact: true })).not.toBeVisible();
+  await page.getByText('Session settings', { exact: true }).click();
+  await expect(page.getByLabel('Working directory', { exact: true })).toHaveValue(
+    '/work/saved project',
+  );
   await page.getByLabel('Your prompt', { exact: true }).fill('Continue directly from Overview');
   await expect(page.getByLabel('Model', { exact: true })).toHaveValue('fixture-current');
   await expect(page.getByLabel('Reasoning level', { exact: true })).toHaveValue('high');
@@ -309,14 +371,16 @@ try {
   ).not.toContain('xhigh');
   await page.getByLabel('Reasoning level', { exact: true }).selectOption('high');
   await page.keyboard.press('Control+Enter');
-  await expect(page.getByText('Run accepted', { exact: true })).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(
+    page.getByText('Reply submitted. Follow its progress here.', { exact: true }),
+  ).toBeVisible();
   expect(launches.at(-1).mode).toBe('resume');
   expect(launches.at(-1).sessionId).toBe(sessionId);
   expect(launches.at(-1).cwd).toBeUndefined();
   expect(launches.at(-1).prompt).toBe('Continue directly from Overview');
   expect(launches.at(-1).model).toBe('fixture-model');
   expect(launches.at(-1).reasoningEffort).toBe('high');
-  await page.getByRole('button', { name: 'Close run form', exact: true }).click();
   await overviewTask.getByRole('button', { name: 'View details', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Follow up', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(1);
@@ -326,14 +390,47 @@ try {
   await overviewTask.getByRole('button', { name: 'Follow up', exact: true }).click();
   await expect(page.getByLabel('Your prompt', { exact: true })).toBeFocused();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await expect(page.getByRole('button', { name: 'Send reply', exact: true })).toBeInViewport();
+  expect((await page.getByRole('dialog').boundingBox())!.height).toBeLessThan(600);
   await page.screenshot({ path: 'artifacts/overview-follow-up-mobile.png' });
+  await page.getByText('Session settings', { exact: true }).click();
   await page.getByLabel('Model', { exact: true }).scrollIntoViewIfNeeded();
   await page.screenshot({ path: 'artifacts/model-controls-mobile.png' });
   await page.getByRole('button', { name: 'Close run form', exact: true }).click();
   await page.setViewportSize({ width: 1440, height: 1050 });
+  // A rejected reply keeps its prompt and lets the user fix the folder.
+  await overviewTask.getByRole('button', { name: 'Follow up', exact: true }).click();
+  await page
+    .getByLabel('Your prompt', { exact: true })
+    .fill('Keep this reply while I fix the folder');
+  await page.getByText('Session settings', { exact: true }).click();
+  await page.getByLabel('Working directory', { exact: true }).fill('/missing');
+  rejectNextLaunch = true;
+  await page.getByRole('button', { name: 'Send reply', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('folder does not exist');
+  await expect(page.getByLabel('Your prompt', { exact: true })).toHaveValue(
+    'Keep this reply while I fix the folder',
+  );
+  await page.getByLabel('Working directory', { exact: true }).fill('/work/reply folder');
+  failNextLaunch = true;
+  await page.getByRole('button', { name: 'Send reply', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('Codex could not start');
+  await expect(page.getByLabel('Your prompt', { exact: true })).toBeEnabled();
+  await expect(page.getByLabel('Your prompt', { exact: true })).toHaveValue(
+    'Keep this reply while I fix the folder',
+  );
+  await page.getByRole('button', { name: 'Send reply', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(launches.at(-1).cwd).toBe('/work/reply folder');
   await page.getByRole('button', { name: '+ New task', exact: true }).click();
+  await expect(page.getByLabel('Working directory', { exact: true })).toBeFocused();
   await page.getByLabel('Task title', { exact: true }).fill('A remote task');
-  await page.getByLabel('Project directory', { exact: true }).fill('/tmp/project');
+  await page.getByRole('button', { name: 'Browse folders', exact: true }).click();
+  await page.getByRole('button', { name: 'project with spaces/', exact: true }).click();
+  await page.getByRole('button', { name: 'Use this folder', exact: true }).click();
+  await expect(page.getByLabel('Working directory', { exact: true })).toHaveValue(
+    '/work/project with spaces',
+  );
   await page.getByLabel('Your prompt', { exact: true }).fill('Check the project');
   await page.getByLabel('Model', { exact: true }).selectOption('__custom');
   await page.getByLabel('Custom model ID', { exact: true }).fill('provider/custom-model');
@@ -342,27 +439,34 @@ try {
   await page.getByRole('button', { name: 'Run task', exact: true }).click();
   await expect(page.getByText('Run accepted', { exact: true })).toBeVisible();
   expect(launches.at(-1).mode).toBe('new');
+  expect(launches.at(-1).cwd).toBe('/work/project with spaces');
   expect(launches.at(-1).bypass).toBe(true);
   expect(launches.at(-1).model).toBe('provider/custom-model');
   expect(launches.at(-1).reasoningEffort).toBe('low');
   await page.getByRole('button', { name: 'Close run form', exact: true }).click();
   await page.getByRole('button', { name: 'Sessions', exact: true }).click();
-  await page.getByRole('button', { name: 'Saved session for remote resume', exact: true }).click();
-  await page.getByRole('button', { name: 'Resume from browser', exact: true }).click();
+  await page
+    .locator('.session-row')
+    .filter({
+      has: page.getByRole('button', { name: 'Saved session for remote resume', exact: true }),
+    })
+    .getByRole('button', { name: 'Reply', exact: true })
+    .click();
+  await expect(page.getByLabel('Model', { exact: true })).not.toBeVisible();
   await expect(page.getByLabel('Model', { exact: true })).toHaveValue('fixture-current');
   await expect(page.getByLabel('Reasoning level', { exact: true })).toHaveValue('high');
   await page.getByLabel('Your prompt', { exact: true }).fill('Continue the previous work');
-  await page.getByRole('button', { name: 'Send follow-up', exact: true }).click();
-  await expect(page.getByText('Run accepted', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Send reply', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(launches.at(-1).mode).toBe('resume');
   expect(launches.at(-1).sessionId).toBe(sessionId);
-  await page.getByRole('button', { name: 'Close run form', exact: true }).click();
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   // An older machine service must not silently ignore overrides from a newer site.
   await page.route(`${service}/api/auth`, async (route) => {
     const response = await route.fetch();
     const body = await response.json();
     delete body.canConfigureModels;
+    delete body.canBrowseDirectories;
     await route.fulfill({ response, body: JSON.stringify(body) });
   });
   await expect(page.getByLabel('Dashboard password', { exact: true })).toBeVisible();
@@ -370,8 +474,12 @@ try {
   await page.getByLabel('Dashboard password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Open dashboard', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
-  await page.getByRole('button', { name: /^Overview/ }).click();
+  await page
+    .getByRole('navigation')
+    .getByRole('button', { name: /^Overview/ })
+    .click();
   await overviewTask.getByRole('button', { name: 'Follow up', exact: true }).click();
+  await page.getByText('Session settings', { exact: true }).click();
   await expect(
     page.getByText(
       'Update this machine’s Codex Status service to choose model and reasoning settings.',
@@ -380,8 +488,8 @@ try {
   ).toBeVisible();
   await expect(page.getByLabel('Model', { exact: true })).toHaveCount(0);
   await page.getByLabel('Your prompt', { exact: true }).fill('Follow up on an older service');
-  await page.getByRole('button', { name: 'Send follow-up', exact: true }).click();
-  await expect(page.getByText('Run accepted', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Send reply', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(launches.at(-1).model).toBeUndefined();
   expect(launches.at(-1).reasoningEffort).toBeUndefined();
   expect(errors).toEqual([]);

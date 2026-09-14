@@ -1,6 +1,6 @@
 {
   "name": "codex-status",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "type": "module",
   "engines": {
@@ -20,6 +20,7 @@
     "test:exec-resume": "node --import tsx scripts/smoke-exec-resume.ts",
     "test:progress": "node --import tsx scripts/smoke-progress.ts",
     "test:models": "node --import tsx scripts/smoke-models.ts",
+    "test:directories": "node --import tsx scripts/smoke-directories.ts",
     "site:build": "npm run build && node scripts/build-site.mjs",
     "site:dev": "npm run site:build && node scripts/preview-site.mjs",
     "test:site": "node --import tsx scripts/site-browser-check.ts",

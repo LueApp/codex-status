@@ -7,7 +7,7 @@ const clean = (value: unknown, max: number) =>
   typeof value === 'string' && value.length > 0 && value.length <= max ? value : null;
 
 // Version-specific metadata fallback, not a session subscription or log upload.
-// Only model/effort/time are selected; prompts, reasoning and commands are discarded.
+// Only model/effort/cwd/time are selected; prompts, reasoning and commands are discarded.
 export function parseTurnSettings(tail: string, minimumAt = 0): UsedSettings | null {
   const lines = tail.split('\n');
   for (let index = lines.length - 1; index >= 0; index--) {
@@ -24,6 +24,7 @@ export function parseTurnSettings(tail: string, minimumAt = 0): UsedSettings | n
         reasoningEffort,
         source: 'session-metadata',
         at: new Date(timestamp).toISOString(),
+        workingDirectory: clean(event.payload?.cwd, 4000),
       };
     } catch {
       /* A partial first line or invalid entry cannot supply settings. */

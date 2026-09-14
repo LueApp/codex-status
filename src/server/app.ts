@@ -11,6 +11,8 @@ import { consumePairing, approvedPairingOrigin } from './pairing.js';
 import { serviceOrigin } from '../shared/connection.js';
 import { executionSchema } from '../shared/execution.js';
 import { Executions, type ExecutionConfig } from './execution.js';
+import { listDirectories, DirectoryError } from '../collector/working-directory.js';
+import { resumeMetadata } from '../collector/exec-runner.js';
 import {
   sessionSchema,
   sessionIdSchema,
@@ -112,20 +114,26 @@ export async function buildApp(config: AppConfig) {
       return reply.code(401).send({ error: 'Viewer authentication required' });
   });
   app.setErrorHandler((error, _req, reply) => {
-    reply
-      .code(error instanceof z.ZodError ? 400 : 500)
-      .send({ error: error instanceof z.ZodError ? 'Invalid request' : 'Request failed' });
+    reply.code(error instanceof z.ZodError || error instanceof DirectoryError ? 400 : 500).send({
+      error:
+        error instanceof DirectoryError
+          ? error.message
+          : error instanceof z.ZodError
+            ? 'Invalid request'
+            : 'Request failed',
+    });
   });
   app.get('/healthz', async () => {
     store.revision();
     return { ok: true };
   });
-  app.get('/api/health', async () => ({ service: 'codex-status', version: '0.4.0' }));
+  app.get('/api/health', async () => ({ service: 'codex-status', version: '0.4.1' }));
   app.get('/api/auth', async (req) => ({
     authenticated: await auth.viewer(req),
     mode: config.mode,
     canExecute: !!config.execution?.enabled && (await auth.operator(req)),
     canConfigureModels: !!config.execution?.enabled && (await auth.operator(req)),
+    canBrowseDirectories: !!config.execution?.enabled && (await auth.operator(req)),
     collectorId: (await auth.viewer(req)) ? config.execution?.collectorId : undefined,
     machine: (await auth.viewer(req)) ? config.execution?.machine : undefined,
   }));
@@ -161,6 +169,28 @@ export async function buildApp(config: AppConfig) {
     return { ok: true, session: token };
   });
   app.get('/api/executions', async () => ({ executions: executions?.list() ?? [] }));
+  app.post('/api/directories', async (req, reply) => {
+    if (!config.execution?.enabled || !(await auth.operator(req)))
+      return reply
+        .code(403)
+        .send({ error: 'Operator access on an execution-enabled machine is required' });
+    const { path } = z.object({ path: z.string().max(4000).optional() }).parse(req.body);
+    return listDirectories(path);
+  });
+  app.post('/api/session-location', async (req, reply) => {
+    if (!config.execution?.enabled || !(await auth.operator(req)))
+      return reply
+        .code(403)
+        .send({ error: 'Operator access on an execution-enabled machine is required' });
+    const { sessionId } = z.object({ sessionId: z.string().uuid() }).parse(req.body);
+    try {
+      return { path: (await resumeMetadata(sessionId, config.execution?.spoolPath)).cwd };
+    } catch {
+      throw new DirectoryError(
+        'The saved folder could not be read. Enter a working directory explicitly.',
+      );
+    }
+  });
   app.post('/api/execution-options', async (req, reply) => {
     if (!executions || !config.execution?.enabled || !(await auth.operator(req)))
       return reply
@@ -181,16 +211,15 @@ export async function buildApp(config: AppConfig) {
       const choices = await executions.options({ cwd: body.cwd, sessionId: body.sessionId });
       const model = choices.models.find((m) => m.model === body.model);
       if (model && !model.supportedReasoningEfforts.includes(body.reasoningEffort))
-        return reply
-          .code(400)
-          .send({
-            error:
-              'This reasoning level is not supported by the selected model. Choose another level.',
-          });
+        return reply.code(400).send({
+          error:
+            'This reasoning level is not supported by the selected model. Choose another level.',
+        });
     }
     try {
-      return executions.launch(body);
-    } catch {
+      return await executions.launch(body);
+    } catch (error) {
+      if (error instanceof DirectoryError) return reply.code(400).send({ error: error.message });
       return reply.code(409).send({
         error: 'Launch conflict or two active runs. Check existing runs before retrying.',
       });

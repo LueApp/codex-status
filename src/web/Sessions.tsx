@@ -122,6 +122,9 @@ function SessionHistory({
         <div className="detail-body">
           <section className="detail-summary">
             <ModelSettings saved={session.modelSettings} />
+            <p className="working-directory">
+              Working directory: <code>{session.cwd ?? 'Not provided'}</code>
+            </p>
             <p>
               Saved history is a snapshot. It does not establish whether another Codex terminal is
               active.
@@ -249,11 +252,13 @@ export function Sessions({
   onTask,
   onResume,
   executionCollectorId,
+  activeTaskIds = [],
 }: {
   collectors: Collector[];
   onTask: (id: string) => void;
   onResume?: (session: SessionRow) => void;
   executionCollectorId?: string;
+  activeTaskIds?: string[];
 }) {
   const [page, setPage] = useState<CatalogPage | null>(null);
   const [cursor, setCursor] = useState<Cursor | null>(null);
@@ -373,6 +378,20 @@ export function Sessions({
               <span>{s.source}</span>
               <time>Updated {new Date(s.updatedAt).toLocaleString()}</time>
               <button onClick={() => setSelected(s)}>View session →</button>
+              {onResume && s.collectorId === executionCollectorId && (
+                <button
+                  className="session-reply"
+                  disabled={!!s.monitoredTaskId && activeTaskIds.includes(s.monitoredTaskId)}
+                  title={
+                    s.monitoredTaskId && activeTaskIds.includes(s.monitoredTaskId)
+                      ? 'Wait for the current run to finish'
+                      : 'Send a reply in this session'
+                  }
+                  onClick={() => onResume(s)}
+                >
+                  Reply
+                </button>
+              )}
             </div>
           </article>
         ))}
@@ -403,7 +422,9 @@ export function Sessions({
           onClose={() => setSelected(null)}
           onTask={onTask}
           onResume={
-            onResume && selected.collectorId === executionCollectorId
+            onResume &&
+            selected.collectorId === executionCollectorId &&
+            !activeTaskIds.includes(selected.monitoredTaskId ?? '')
               ? () => onResume(selected)
               : undefined
           }

@@ -8,6 +8,7 @@ import { Spool } from './spool.js';
 import { monitoredPrompt } from './progress-instructions.js';
 import { takeModelFlag, requestedModelSettings } from './model-flags.js';
 import { SessionSettingsReader } from './session-settings.js';
+import { directoryChoice, resumeDirectory } from './resume-directory.js';
 import type { EventData } from '../shared/events.js';
 
 const bypassFlag = '--dangerously-bypass-approvals-and-sandbox';
@@ -46,7 +47,7 @@ export function execArguments(cwd: string, flags: string[], sessionId?: string) 
   ];
 }
 
-export async function resumeMetadata(sessionId: string) {
+export async function resumeMetadata(sessionId: string, spoolPath?: string) {
   z.string().uuid().parse(sessionId);
   const rpc = new CatalogRpc();
   try {
@@ -57,7 +58,13 @@ export async function resumeMetadata(sessionId: string) {
       throw new Error('Saved session metadata is unavailable');
     return {
       id: sessionId,
-      cwd: resolve(thread.cwd),
+      cwd: resolve(
+        resumeDirectory(
+          thread.cwd,
+          new SessionSettingsReader().read(thread),
+          directoryChoice(spoolPath, sessionId),
+        ),
+      ),
       title: typeof thread.name === 'string' ? thread.name : 'Resumed Codex session',
     };
   } finally {
@@ -82,7 +89,10 @@ export async function runExec(options: {
   const runAt = Date.now();
   const settings = requestedModelSettings(flags);
   const argv = execArguments(cwd, flags, sessionId);
-  const metadata = sanitize({ ...data, progressRequested: requestProgress }, redact);
+  const metadata = sanitize(
+    { ...data, progressRequested: requestProgress, workingDirectory: cwd },
+    redact,
+  );
   const id = sessionId ? spool.attach(sessionId, metadata) : spool.start(metadata);
   console.log(`Monitoring task ${id}`);
   if (process.send && process.connected) process.send({ type: 'task', id }, () => {});
@@ -155,9 +165,19 @@ export async function runExec(options: {
           }
           console.log(`Codex session ${event.threadId}`);
           threadId = event.threadId;
+          spool.rememberDirectory(threadId, cwd);
         }
         if (event.kind === 'plan' && event.milestones.length) sawPlan = true;
-        emit(event.kind === 'started' ? { ...event, progressRequested: requestProgress } : event);
+        emit(
+          event.kind === 'started'
+            ? {
+                ...event,
+                progressRequested: requestProgress,
+                workingDirectory: cwd,
+                project: data.project,
+              }
+            : event,
+        );
         if (threadId && !readingSettings && Date.now() - settingsReadAt > 3000) {
           settingsReadAt = Date.now();
           readingSettings = readSettings().finally(() => {

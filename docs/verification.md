@@ -2,6 +2,18 @@
 
 Executed locally on 2026-09-13–14. The original workspace was empty; no existing application or Nextcloud installation was modified.
 
+## Compact replies and starting folders (version 0.4.1, 2026-09-14)
+
+Replies now open a compact prompt/Send form with optional Session settings, directly from a Sessions row or an Overview task. Once the launcher registers the task, the form returns to Overview and confirms submission. Validation and early startup failures retain the draft for correction. New tasks focus the visible Start in field and can browse folders on the connected machine. Folder endpoints require operator access and return only bounded directory names/paths; no file contents are read. Missing paths, files and ambiguous relative browser paths are rejected before a launch record is created. Concurrent duplicate submissions remain idempotent across asynchronous folder validation.
+
+The installed CLI's `thread/read` keeps the original directory after a resume with a different `-C`. The launcher now recovers the latest recognized turn-context directory and persists each selected folder in its private spool, so future replies and collector restarts preserve it. The version-gated metadata adapter additionally selects `cwd`; session-log paths and raw contents are still omitted from upload. Explicit per-run working directories are recorded in task events and session summaries.
+
+**Real check:** `npm run test:directories` used Codex 0.128.0, a temporary backend/spool and two isolated Git repositories, one with a space in its path. A new session wrote `pwd` to a relative file in the first repository; a resume with an override wrote it in the second; another resume without an override stayed in the second. Each invocation used a new launcher process, preserved the same session/task and remembered token, and remained Review outcome. The final check took 80.7 seconds and persisted 43 normalized events in `artifacts/real-directories.json`. Temporary repositories and databases were removed.
+
+**Verification:** 35 tests pass, including home/symlink resolution, bounded names-only browsing, authorization, invalid paths, concurrent retries, retries after a folder moves, persisted folder choice and newer Codex context precedence. Desktop/mobile browser checks cover folder navigation/selection, direct replies, collapsed settings, prompt focus, visible Send on a compact phone dialog, automatic return, draft retention after validation/startup errors and compatibility with older services. Browser launches are fixtures; actual Codex directory behavior is verified separately above. The production build and installer/runtime distribution check pass.
+
+The local service and collector were upgraded to 0.4.1 while idle, with a runtime backup. Saved tasks and private configuration were preserved. The installed authenticated UI passed a phone-sized compact-reply check and real folder browsing/selection without submitting work. Cloudflare deployment was not run locally.
+
 ## Model and reasoning controls (version 0.4.0, 2026-09-14)
 
 Added model/reasoning controls for new tasks and follow-ups, configured/custom model IDs, per-model reasoning choices, and separate requested/recorded settings in task details. Saved-session catalog entries include the last recorded model/reasoning when available. The read-only App Server client now permits `model/list` and `config/read`; write/control RPCs remain rejected. Only selected model metadata leaves those responses.

@@ -39,6 +39,7 @@ export function sessionSummary(
     project: redact(
       basename(typeof raw.cwd === 'string' ? raw.cwd : '') || 'Unknown project',
     ).slice(0, 500),
+    cwd: typeof raw.cwd === 'string' ? redact(raw.cwd).slice(0, 4000) : null,
     machine,
     source: typeof raw.source === 'string' ? raw.source : 'subAgent',
     createdAt: at(raw.createdAt) ?? new Date(0).toISOString(),
@@ -189,10 +190,14 @@ export class SessionCatalog {
         });
         if (!Array.isArray(result?.data))
           throw new Error('Unsupported Codex session list response');
-        const sessions: SavedSession[] = result.data.map((raw: unknown) => ({
-          ...sessionSummary(raw, archived, this.machine, this.redact),
-          modelSettings: sanitize(this.settings.read(raw), this.redact),
-        }));
+        const sessions: SavedSession[] = result.data.map((raw: any) => {
+          const settings = this.settings.read(raw);
+          return {
+            ...sessionSummary(raw, archived, this.machine, this.redact),
+            ...(settings?.workingDirectory ? { cwd: this.redact(settings.workingDirectory) } : {}),
+            modelSettings: sanitize(settings, this.redact),
+          };
+        });
         for (let offset = 0; offset < sessions.length; offset += 50)
           yield { scanId, sessions: sessions.slice(offset, offset + 50), final: false };
         cursor = typeof result.nextCursor === 'string' ? result.nextCursor : null;

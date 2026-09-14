@@ -2,29 +2,34 @@ import { useEffect, useRef, useState } from 'react';
 import { api, type AuthState } from './transport.js';
 import type { ExecutionRecord } from '../shared/execution.js';
 import { ModelControls } from './ModelControls.js';
+import { DirectoryField } from './DirectoryField.js';
 export interface ResumeTarget {
   sessionId?: string;
   title?: string;
   model?: string;
   reasoningEffort?: string;
+  cwd?: string;
 }
 export function RunForm({
   auth,
   target,
   onClose,
   onTask,
+  onReplySent,
 }: {
   auth: AuthState;
   target: ResumeTarget;
   onClose: () => void;
   onTask: (id: string) => void;
+  onReplySent: () => void;
 }) {
   const form = useRef<HTMLFormElement>(null),
     promptInput = useRef<HTMLTextAreaElement>(null);
   const dialog = useRef<HTMLDialogElement>(null),
     requestId = useRef(crypto.randomUUID());
   const [prompt, setPrompt] = useState(''),
-    [cwd, setCwd] = useState(''),
+    [cwdOverride, setCwdOverride] = useState<string | undefined>(undefined),
+    [savedCwd, setSavedCwd] = useState(target.cwd ?? ''),
     [title, setTitle] = useState(target.title ?? ''),
     [bypass, setBypass] = useState(false),
     [sandbox, setSandbox] = useState('workspace-write');
@@ -33,10 +38,23 @@ export function RunForm({
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [record, setRecord] = useState<ExecutionRecord | null>(null);
+  const cwd = cwdOverride ?? savedCwd;
   useEffect(() => {
     dialog.current?.showModal();
-    promptInput.current?.focus();
+    if (target.sessionId) promptInput.current?.focus();
+    else form.current?.querySelector<HTMLInputElement>('[aria-label="Working directory"]')?.focus();
   }, []);
+  useEffect(() => {
+    if (!target.sessionId || !record) return;
+    if (record.status === 'failed' && !record.taskId) {
+      setError(record.error ?? 'Codex could not start. Check the session and folder, then retry.');
+      setRecord(null);
+      requestId.current = crypto.randomUUID();
+    } else if (record.taskId && !['failed', 'unknown'].includes(record.status)) {
+      onClose();
+      onReplySent();
+    }
+  }, [record, target.sessionId, onClose, onReplySent]);
   useEffect(() => {
     if (!record || !['starting', 'running'].includes(record.status) || record.taskId) return;
     const timer = setInterval(() => {
@@ -63,21 +81,6 @@ export function RunForm({
           }}
           placeholder="A short, useful name"
           maxLength={500}
-        />
-      </label>
-      <label>
-        Project directory
-        {target.sessionId && <small>Optional; defaults to the saved session’s directory.</small>}
-        <input
-          disabled={busy || !!record}
-          aria-label="Project directory"
-          required={!target.sessionId}
-          value={cwd}
-          onChange={(e) => {
-            setCwd(e.target.value);
-            requestId.current = crypto.randomUUID();
-          }}
-          placeholder="/absolute/path/on/the/connected/machine"
         />
       </label>
     </>
@@ -107,6 +110,73 @@ export function RunForm({
       </label>
     </>
   );
+  const directoryField = (
+    <DirectoryField
+      value={cwd}
+      onChange={(path) => {
+        setCwdOverride(path);
+        requestId.current = crypto.randomUUID();
+      }}
+      onSaved={setSavedCwd}
+      sessionId={target.sessionId}
+      canBrowse={!!auth.canBrowseDirectories}
+      machine={auth.machine ?? 'Connected machine'}
+      disabled={busy || !!record}
+    />
+  );
+  const settingsFields = (
+    <>
+      {target.sessionId && directoryField}
+      {auth.canConfigureModels ? (
+        <ModelControls
+          model={model}
+          effort={effort}
+          cwd={cwd}
+          sessionId={target.sessionId}
+          disabled={busy || !!record}
+          onChange={(nextModel, nextEffort) => {
+            setModel(nextModel);
+            setEffort(nextEffort);
+            requestId.current = crypto.randomUUID();
+          }}
+        />
+      ) : (
+        <small>
+          Update this machine’s Codex Status service to choose model and reasoning settings.
+        </small>
+      )}
+      <label className="bypass-choice">
+        <input
+          type="checkbox"
+          disabled={busy || !!record}
+          checked={bypass}
+          onChange={(e) => {
+            setBypass(e.target.checked);
+            requestId.current = crypto.randomUUID();
+          }}
+        />
+        Bypass approvals and sandbox
+      </label>
+      <small>This passes --dangerously-bypass-approvals-and-sandbox to Codex.</small>
+      {!bypass && (
+        <label>
+          Sandbox
+          <select
+            aria-label="Sandbox"
+            disabled={busy || !!record}
+            value={sandbox}
+            onChange={(e) => {
+              setSandbox(e.target.value);
+              requestId.current = crypto.randomUUID();
+            }}
+          >
+            <option value="workspace-write">Allow changes inside the project</option>
+            <option value="read-only">Read only</option>
+          </select>
+        </label>
+      )}
+    </>
+  );
   return (
     <dialog
       ref={dialog}
@@ -123,14 +193,21 @@ export function RunForm({
             </button>
           </div>
           <h2 id="run-title">
-            {target.sessionId ? 'Continue this session' : 'Start a Codex task'}
+            {target.sessionId ? 'Reply to this session' : 'Start a Codex task'}
           </h2>
-          <p>Sends one prompt to Codex on the connected machine.</p>
+          {!target.sessionId && <p>Sends one prompt to Codex on the connected machine.</p>}
         </header>
         <div className="detail-body">
           <form
             className="run-form"
             ref={form}
+            onInvalidCapture={(event) => {
+              let parent = (event.target as HTMLElement).closest('details');
+              while (parent) {
+                parent.open = true;
+                parent = parent.parentElement?.closest('details') ?? null;
+              }
+            }}
             onKeyDown={(event) => {
               if (
                 (event.ctrlKey || event.metaKey) &&
@@ -154,7 +231,7 @@ export function RunForm({
                     mode: target.sessionId ? 'resume' : 'new',
                     sessionId: target.sessionId,
                     prompt,
-                    cwd: cwd || undefined,
+                    cwd: target.sessionId ? cwdOverride || undefined : cwd || undefined,
                     title: title || undefined,
                     bypass,
                     sandbox,
@@ -172,66 +249,24 @@ export function RunForm({
           >
             {target.sessionId && (
               <p className="follow-up-context">
-                <strong>{target.title ?? 'Saved Codex session'}</strong>
-                <span>Continues this session and reuses its saved project directory.</span>
+                <strong title={target.title}>{target.title ?? 'Saved Codex session'}</strong>
+                <span title={cwd}>
+                  {cwd ? `Start in: ${cwd}` : 'Continues in the saved session folder.'}
+                </span>
               </p>
             )}
-            {!target.sessionId && identityFields}
-            {promptField}
-            <small>Codex is asked to maintain a plan and report progress by default.</small>
-            {auth.canConfigureModels ? (
-              <ModelControls
-                model={model}
-                effort={effort}
-                cwd={cwd}
-                sessionId={target.sessionId}
-                disabled={busy || !!record}
-                onChange={(nextModel, nextEffort) => {
-                  setModel(nextModel);
-                  setEffort(nextEffort);
-                  requestId.current = crypto.randomUUID();
-                }}
-              />
-            ) : (
-              <small>
-                Update this machine’s Codex Status service to choose model and reasoning settings.
-              </small>
-            )}
-            {target.sessionId && (
-              <details className="run-options">
-                <summary>Title and project options</summary>
+            {!target.sessionId && (
+              <>
                 {identityFields}
-              </details>
+                {directoryField}
+              </>
             )}
-            <label className="bypass-choice">
-              <input
-                type="checkbox"
-                disabled={busy || !!record}
-                checked={bypass}
-                onChange={(e) => {
-                  setBypass(e.target.checked);
-                  requestId.current = crypto.randomUUID();
-                }}
-              />
-              Bypass approvals and sandbox
-            </label>
-            <small>This passes --dangerously-bypass-approvals-and-sandbox to Codex.</small>
-            {!bypass && (
-              <label>
-                Sandbox
-                <select
-                  aria-label="Sandbox"
-                  disabled={busy || !!record}
-                  value={sandbox}
-                  onChange={(e) => {
-                    setSandbox(e.target.value);
-                    requestId.current = crypto.randomUUID();
-                  }}
-                >
-                  <option value="workspace-write">Allow changes inside the project</option>
-                  <option value="read-only">Read only</option>
-                </select>
-              </label>
+            {promptField}
+            {!target.sessionId && (
+              <>
+                <small>Codex is asked to maintain a plan and report progress by default.</small>
+                {settingsFields}
+              </>
             )}
             {error && (
               <p className="warning" role="alert">
@@ -245,7 +280,9 @@ export function RunForm({
                     ? 'Run could not start'
                     : record.status === 'unknown'
                       ? 'Run state needs inspection'
-                      : 'Run accepted'}
+                      : target.sessionId
+                        ? 'Starting Codex…'
+                        : 'Run accepted'}
                 </strong>
                 <p>
                   {record.status === 'failed'
@@ -273,10 +310,16 @@ export function RunForm({
             ) : (
               <div className="run-submit">
                 <button className="primary-button" disabled={busy}>
-                  {busy ? 'Submitting…' : target.sessionId ? 'Send follow-up' : 'Run task'}
+                  {busy ? 'Submitting…' : target.sessionId ? 'Send reply' : 'Run task'}
                 </button>
                 <small>Ctrl / ⌘ + Enter to send</small>
               </div>
+            )}
+            {target.sessionId && !record && (
+              <details className="run-options reply-settings">
+                <summary>Session settings</summary>
+                {settingsFields}
+              </details>
             )}
           </form>
         </div>

@@ -445,6 +445,9 @@ function TaskDetail({
             <h3>{task.stage}</h3>
             <p className="preserve-text">{task.latestProgress ?? 'No progress update provided.'}</p>
             <ModelSettings settings={task.modelSettings} />
+            <p className="working-directory">
+              Working directory: <code>{task.workingDirectory ?? 'Not provided'}</code>
+            </p>
             <dl>
               <dt>Input requested</dt>
               <dd>
@@ -556,6 +559,7 @@ function App() {
   const previousTarget = useRef(target());
   const [connectionVersion, setConnectionVersion] = useState(0);
   const [launch, setLaunch] = useState<ResumeTarget | null>(null);
+  const [replySentAt, setReplySentAt] = useState(0);
   useEffect(() => {
     if (!selected || snapshot?.tasks.some((t) => t.id === selected)) return;
     const abort = new AbortController();
@@ -674,6 +678,7 @@ function App() {
     setLaunch({
       sessionId: task.threadId,
       title: task.title,
+      cwd: task.workingDirectory,
       model: task.modelSettings?.observed?.model ?? task.modelSettings?.requestedModel ?? undefined,
       reasoningEffort:
         task.modelSettings?.observed?.reasoningEffort ??
@@ -956,12 +961,16 @@ function App() {
             <Sessions
               collectors={collectors}
               executionCollectorId={auth.canExecute ? auth.collectorId : undefined}
+              activeTaskIds={tasks
+                .filter((t) => t.status === 'running' || (t.status === 'needs_input' && !t.endedAt))
+                .map((t) => t.id)}
               onResume={
                 auth.canExecute
                   ? (session) =>
                       setLaunch({
                         sessionId: session.id,
                         title: session.title,
+                        cwd: session.cwd ?? undefined,
                         model: session.modelSettings?.model ?? undefined,
                         reasoningEffort: session.modelSettings?.reasoningEffort ?? undefined,
                       })
@@ -1074,6 +1083,14 @@ function App() {
           auth={auth}
           target={launch}
           onClose={() => setLaunch(null)}
+          onReplySent={() => {
+            setSection('tasks');
+            setView('active');
+            setSelected(null);
+            setQuery('');
+            setMachine('all');
+            setReplySentAt(Date.now());
+          }}
           onTask={(id) => {
             setSection('tasks');
             setView('active');
@@ -1088,6 +1105,11 @@ function App() {
           onFollowUp={selectedFollowUp ? () => followUp(selectedTask) : undefined}
           followUpReason={selectedFollowUp?.reason}
         />
+      )}
+      {replySentAt > 0 && clock - replySentAt < 6000 && (
+        <div className="reply-toast" role="status">
+          Reply submitted. Follow its progress here.
+        </div>
       )}
     </div>
   );

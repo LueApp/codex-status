@@ -10,6 +10,7 @@ import { runExec, resumeMetadata } from './exec-runner.js';
 import { SessionCatalog } from './catalog.js';
 import { historyJobSchema } from '../shared/sessions.js';
 import { modelIdSchema, effortSchema } from '../shared/models.js';
+import { workingDirectory, DirectoryError } from './working-directory.js';
 
 async function main() {
   process.umask(0o077);
@@ -197,8 +198,14 @@ async function main() {
         : readFileSync(0, 'utf8'));
     if (!prompt.trim() || Buffer.byteLength(prompt) > 256 * 1024)
       throw new Error('Provide a nonempty prompt up to 256 KiB');
-    const session = command === 'resume' ? await resumeMetadata(positionals[0]) : null;
-    const cwd = values.cwd ? resolve(values.cwd) : (session?.cwd ?? process.cwd());
+    const session =
+      command === 'resume'
+        ? await resumeMetadata(
+            positionals[0],
+            resolve(process.env.SPOOL_PATH ?? './data/collector.sqlite'),
+          )
+        : null;
+    const cwd = await workingDirectory(values.cwd ?? session?.cwd ?? process.cwd(), true);
     await runExec({
       spool,
       cwd,
@@ -223,7 +230,12 @@ async function main() {
     spool.close();
   }
 }
-main().catch(() => {
+main().catch((error) => {
+  if (error instanceof DirectoryError) {
+    console.error(error.message);
+    process.exitCode = 1;
+    return;
+  }
   console.error(
     'Collector stopped: check arguments, configuration, redaction rules and local storage. No credentials were logged.',
   );

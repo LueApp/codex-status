@@ -74,6 +74,7 @@ export interface AuthState {
   mode: string;
   canExecute?: boolean;
   canConfigureModels?: boolean;
+  canBrowseDirectories?: boolean;
   collectorId?: string;
   machine?: string;
 }

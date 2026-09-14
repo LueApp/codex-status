@@ -19,6 +19,7 @@ export class Spool {
       CREATE TABLE IF NOT EXISTS queue (n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, task TEXT NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, bytes INTEGER NOT NULL, json TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS queue_task ON queue(task,seq);
       CREATE TABLE IF NOT EXISTS run_threads (thread TEXT PRIMARY KEY, task TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS thread_directories (thread TEXT PRIMARY KEY, cwd TEXT NOT NULL, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
       INSERT OR IGNORE INTO meta VALUES ('dropped',0);`);
   }
@@ -94,6 +95,13 @@ export class Spool {
     }[];
     let size = 0;
     return rows.filter((r) => (size += r.bytes) <= 768 * 1024).map((r) => JSON.parse(r.json));
+  }
+  rememberDirectory(threadId: string, cwd: string, at = Date.now()) {
+    this.db
+      .prepare(
+        'INSERT INTO thread_directories VALUES (?,?,?) ON CONFLICT(thread) DO UPDATE SET cwd=excluded.cwd,at=excluded.at',
+      )
+      .run(threadId, cwd, at);
   }
   attach(threadId: string, data: Extract<EventData, { kind: 'created' }>) {
     this.db.exec('BEGIN IMMEDIATE');

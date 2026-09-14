@@ -9,6 +9,7 @@ import {
   mkdirSync,
   copyFileSync,
   chmodSync,
+  renameSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -127,6 +128,8 @@ test('pairing requires the approved origin, expires, is one-use, and creates an 
 });
 test('remote exec needs operator access, forwards bypass, keeps prompts off argv/records, and deduplicates launches', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'codex-control-'));
+  const project = join(dir, 'project folder');
+  mkdirSync(project);
   mkdirSync(join(dir, 'bin'));
   copyFileSync('tests/fixtures/fake-codex.cjs', join(dir, 'bin', 'codex'));
   chmodSync(join(dir, 'bin', 'codex'), 0o700);
@@ -164,7 +167,7 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
     const body = {
       id: randomUUID(),
       mode: 'new',
-      cwd: dir,
+      cwd: project,
       prompt: 'A private fixture prompt',
       bypass: true,
       model: 'fixture-model',
@@ -199,6 +202,58 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
       payload: { cwd: dir },
     });
     assert.equal(options.statusCode, 200);
+    assert.equal(
+      (await app.inject({ url: '/api/auth', headers })).json().canBrowseDirectories,
+      true,
+    );
+    assert.equal(
+      (await app.inject({ method: 'POST', url: '/api/directories', payload: { path: dir } }))
+        .statusCode,
+      401,
+    );
+    assert.equal(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/directories',
+          headers: { authorization: `Bearer ${viewer}` },
+          payload: { path: dir },
+        })
+      ).statusCode,
+      403,
+    );
+    const folders = await app.inject({
+      method: 'POST',
+      url: '/api/directories',
+      headers,
+      payload: { path: dir },
+    });
+    assert.equal(folders.statusCode, 200);
+    assert.ok(folders.json().folders.some((f: { path: string }) => f.path === project));
+    assert.equal(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/session-location',
+          headers,
+          payload: { sessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+        })
+      ).json().path,
+      dir,
+    );
+    for (const cwd of ['relative-folder', join(dir, 'missing')]) {
+      const invalid = await app.inject({
+        method: 'POST',
+        url: '/api/executions',
+        headers,
+        payload: { ...body, id: randomUUID(), cwd },
+      });
+      assert.equal(invalid.statusCode, 400);
+    }
+    assert.equal(
+      (await app.inject({ url: '/api/executions', headers })).json().executions.length,
+      0,
+    );
     assert.equal((await app.inject({ url: '/api/auth', headers })).json().canConfigureModels, true);
     assert.equal(options.json().configured.model, 'fixture-custom');
     assert.ok(!options.body.includes('must-not-leak'));
@@ -224,13 +279,17 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
       ).statusCode,
       400,
     );
-    const first = await app.inject({
-      method: 'POST',
-      url: '/api/executions',
-      headers,
-      payload: body,
-    });
+    const [first, retry] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: '/api/executions',
+        headers,
+        payload: body,
+      }),
+      app.inject({ method: 'POST', url: '/api/executions', headers, payload: body }),
+    ]);
     assert.equal(first.statusCode, 200);
+    assert.equal(retry.json().id, first.json().id);
     assert.equal(
       (await app.inject({ method: 'POST', url: '/api/executions', headers, payload: body })).json()
         .id,
@@ -260,6 +319,16 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
       .split('\n')
       .map((v) => JSON.parse(v));
     assert.equal(calls.length, 1);
+    assert.equal(calls[0].cwd, project);
+    assert.equal(calls[0].args[calls[0].args.indexOf('-C') + 1], project);
+    renameSync(project, join(dir, 'moved-project'));
+    assert.equal(
+      (await app.inject({ method: 'POST', url: '/api/executions', headers, payload: body })).json()
+        .id,
+      body.id,
+      'an acknowledged retry does not revalidate a folder that later moved',
+    );
+    renameSync(join(dir, 'moved-project'), project);
     assert.ok(calls[0].args.includes('--dangerously-bypass-approvals-and-sandbox'));
     assert.equal(calls[0].args[calls[0].args.indexOf('--model') + 1], 'fixture-model');
     assert.ok(calls[0].args.includes('model_reasoning_effort="high"'));

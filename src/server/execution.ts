@@ -7,6 +7,8 @@ import type { ExecutionRecord, ExecutionRequest } from '../shared/execution.js';
 import { configuredRedactor } from '../collector/redact.js';
 import { modelOptions } from '../collector/models.js';
 import type { ModelOptions } from '../shared/models.js';
+import { workingDirectory, DirectoryError } from '../collector/working-directory.js';
+import { resumeMetadata } from '../collector/exec-runner.js';
 
 export interface ExecutionConfig {
   enabled: boolean;
@@ -56,7 +58,7 @@ export class Executions {
       }[]
     ).map((r) => JSON.parse(r.json) as ExecutionRecord);
   }
-  launch(input: ExecutionRequest) {
+  async launch(input: ExecutionRequest) {
     if (!this.config.enabled) throw new Error('Execution is disabled on this service');
     const digest = createHash('sha256').update(JSON.stringify(input)).digest('hex');
     const existing = this.store.db
@@ -65,6 +67,27 @@ export class Executions {
     if (existing) {
       if (existing.digest !== digest) throw new Error('Request ID conflict');
       return JSON.parse(existing.json as string) as ExecutionRecord;
+    }
+    if (this.children.size >= 2) throw new Error('Two runs are already active on this machine');
+    let requestedDirectory = input.cwd;
+    if (!requestedDirectory && input.mode === 'resume') {
+      try {
+        requestedDirectory = (await resumeMetadata(input.sessionId!, this.config.spoolPath)).cwd;
+      } catch {
+        throw new DirectoryError(
+          'The saved session’s folder is unavailable. Enter a working directory or check that session on this machine.',
+        );
+      }
+    }
+    const cwd = await workingDirectory(requestedDirectory ?? '');
+    // Filesystem/session lookup yields. Re-check identity and capacity before
+    // reserving a run so concurrent retries cannot launch duplicate processes.
+    const raced = this.store.db
+      .prepare('SELECT digest,json FROM executions WHERE id=?')
+      .get(input.id);
+    if (raced) {
+      if (raced.digest !== digest) throw new Error('Request ID conflict');
+      return JSON.parse(raced.json as string) as ExecutionRecord;
     }
     if (this.children.size >= 2) throw new Error('Two runs are already active on this machine');
     const record: ExecutionRecord = {
@@ -81,7 +104,8 @@ export class Executions {
     const args = [
       input.mode,
       ...(input.mode === 'resume' ? [input.sessionId!] : []),
-      ...(input.cwd ? ['--cwd', input.cwd] : []),
+      '--cwd',
+      cwd,
       ...(input.title ? ['--title', input.title] : []),
       ...(input.objective ? ['--objective', input.objective] : []),
       ...(input.model ? ['--model', input.model] : []),
