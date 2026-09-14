@@ -1,0 +1,179 @@
+# Codex Status
+
+A public introduction and installer that becomes your private Codex dashboard when you connect a machine. Follow task progress, inspect saved sessions, and submit **one-prompt `codex exec` new/resume runs** from a computer or phone.
+
+Target website: **https://codex-status.lue-app.com**. Cloudflare deployment is configured by the owner in its dashboard; this repository does not deploy itself.
+
+## How it works
+
+1. Open the website. With web2local running on the Codex machine, click **Install with web2local** or **Start / connect existing service** and approve the native dialogs.
+2. Without web2local, use **Download installer** and the displayed terminal instructions. Keep the tab open for one-use pairing.
+3. For an existing remote machine, enter its private HTTPS service address and dashboard password, or use an SSH-forwarded loopback address.
+4. The connected dashboard shows tasks and all saved sessions. **New task** and **Resume from browser** submit a single prompt to Codex on that machine.
+
+The public host serves static files and checksummed downloads. Prompts, credentials, SQLite data and Codex execution stay on the connected machine. web2local is used only for approved installation/start/pairing, never to relay task data. This follows the existing `usage-board`/`codex-usage-watch` and web2local patterns in this workspace.
+
+## Local development
+
+Requires **Node.js 24.15+ (24.x)** and npm. Codex CLI must already be installed and signed in for actual runs. Dependencies are pinned in `package-lock.json`.
+
+```bash
+npm ci
+npm run setup:local
+npm run build
+npm start
+```
+
+Open **http://127.0.0.1:4310** and enter `VIEWER_PASSWORD` from the private `.env` file. In another terminal:
+
+```bash
+npm run collector -- daemon
+```
+
+Setup generates separate random viewer/session/collector credentials without printing them. It refuses to overwrite existing `.env` or `.collector.env`; **skip setup when those files already exist**. To enable browser execution on an older development configuration, set `EXECUTION_ENABLED=1`, `LOCAL_COLLECTOR_ID=local`, and `SPOOL_PATH=./data/collector.sqlite` in `.env`.
+
+The local preview includes five clearly labeled demo tasks. Set `ENABLE_DEMO=0` and choose a fresh database path to start empty; disabling demo does not delete existing rows. `npm run dev` plus `npm run dev:ui` provides backend development and Vite at loopback port 5173.
+
+To preview the public introduction, installer downloads, and connection flow separately:
+
+```bash
+npm run site:dev
+```
+
+Open **http://127.0.0.1:4320**. Allow that exact origin in the service’s `ALLOWED_ORIGINS` for manual password connection. Fresh setup includes this preview origin and the target public origin. `site:build` produces `site-dist/` for Cloudflare; ordinary `build` produces the private runtime in `dist/` and its UI in `web-dist/`.
+
+## One-prompt new and resume
+
+Create a saved session:
+
+```bash
+npm run collector -- new --title "My task" --cwd /absolute/path/to/project \
+  --prompt-file /absolute/path/to/task.txt \
+  -- --dangerously-bypass-approvals-and-sandbox
+```
+
+Resume a past session, using the **Codex session ID** from the Sessions page:
+
+```bash
+npm run collector -- resume SESSION_ID \
+  --prompt-file /absolute/path/to/follow-up.txt \
+  -- --dangerously-bypass-approvals-and-sandbox
+```
+
+You can use `--prompt "Your instruction"` or piped stdin instead of a prompt file. `run` remains an alias for `new`. Title and objective metadata are optional; unavailable information is labeled accordingly. A full prompt is sent to Codex via stdin, never as a child-process command argument.
+
+For normal permissions, omit the bypass flag and use `-- --sandbox read-only` or `-- --sandbox workspace-write`. The bypass flag also works before the separator as a wrapper option. Remaining Codex exec flags go after `--`; JSON, prompt transport and working directory are managed by the wrapper. Use `--cwd` (or `-C`) before `--` for the directory.
+
+Resume requires an explicit saved session UUID and a follow-up prompt; there is no interactive picker. The wrapper reads its stored metadata without starting a turn, restores the saved directory unless `--cwd` is supplied, and executes `codex exec resume --json`. A session already tracked by this collector reuses its task ID and sequence. The separate dashboard task ID is used by `report`, not by `resume`.
+
+Close another active terminal for that session before resuming. The spool rejects overlapping claims from this wrapper, but cannot establish whether an independently started Codex terminal is still using the same session. Reading a session in the browser never resumes it. No extra OpenAI API key or custom reporting skill is needed.
+
+## Browser execution
+
+A paired browser or local password login has operator access. When `EXECUTION_ENABLED=1`, use **New task** to specify a directory on the connected machine and a prompt. Open a saved session and choose **Resume from browser** to continue it. The bypass checkbox is **off by default** and explicitly passes `--dangerously-bypass-approvals-and-sandbox` when selected.
+
+The service launches only the supplied exec wrapper, with a bounded prompt and fixed new/resume options. It exposes no arbitrary shell or Codex RPC proxy. Authentication, exact-origin checks and a custom request header protect execution requests. Request UUIDs make retry delivery idempotent. A service restart marks unfinished launch records **unknown** and never automatically replays them. At most two remote runs start concurrently in a service process. Inspect task/session history before intentionally resubmitting an uncertain run.
+
+Execution happens on the machine hosting the connected service. A central monitoring-only backend can still receive other collectors, but it does not launch commands on those machines; connect directly to that machine’s service for remote execution.
+
+## Saved sessions and live tasks
+
+**Sessions** lists all saved sessions returned by each collector’s Codex storage: CLI, IDE, exec, App Server, subagent and archived sessions. Pagination/search/machine/archive filters cover the full catalog, including more than 500 sessions. Metadata refreshes every minute; **Refresh list** reloads the uploaded catalog.
+
+Opening a session requests a bounded stored-history page through the collector. It shows user/assistant text, plans, commands and optional output, and file-change summaries. Page anchors preserve position as new turns arrive. The collector must be online to fetch uncached history. History requests expire after two minutes; responses are cached for ten minutes. Ephemeral/deleted sessions have no saved history to enumerate, and only configured machines/storage roots can be listed.
+
+Wrapped exec runs provide live structured events. Sessions started directly in Codex are browsable as **stored snapshots**; history reads do not subscribe to their live events. `notLoaded` in the reader’s App Server never becomes a guessed idle/complete/stuck task status.
+
+## Status semantics
+
+| Status | Meaning |
+| --- | --- |
+| In progress | A monitored run/turn started. Silence does not prove it is stuck. |
+| Input requested | Explicit input information was provided. Exec has no browser approval/reply channel. |
+| Review outcome | The turn or process ended; overall completion is not confirmed. |
+| Failed | A failed turn or nonzero/unknown process exit was observed. |
+| Monitoring interrupted | The launcher was interrupted or its local lease expired; execution may be unknown. |
+| Completed | Completion was explicitly recorded with a local report. |
+
+Active includes running and input-requested work. Needs attention includes input, review, errors/interruption and active tasks without a recent collector heartbeat. Finished distinguishes ended runs from reported completions. Task cards remain stable while bounded command details update separately.
+
+Collector heartbeats are independent of task activity: normally every ten seconds, with a 35-second freshness threshold. Browser SSE connectivity is shown independently and reconnects with a persisted snapshot. Elapsed time is wall time from first monitored start to last recorded end; resumed tasks include intervening pauses. No progress percentages, estimates or success are inferred.
+
+After reviewing an outcome, optionally record it locally:
+
+```bash
+npm run collector -- report --task DASHBOARD_TASK_UUID \
+  --status completed --text "Reviewed and accepted" \
+  --validation "Tests passed; mobile flow checked"
+```
+
+`report` also accepts `--stage`, `--status running`, or `--status needs_input`. Reports update monitoring data; they do not control Codex. A passing command alone does not imply overall validation.
+
+## Installation, connection and Cloudflare
+
+See [Cloudflare settings](docs/deployment.md) for the exact dashboard values and `codex-status.lue-app.com` custom domain. A public [setup guide](docs/guide.html) is included in the site build so users do not need access to this private repository.
+
+The Linux installer requires Node 24.15+ (24.x), Codex CLI, curl, and a systemd user session. It downloads a SHA-256-verified runtime with production dependencies included, uses no sudo, and preserves existing credentials/configuration. The web2local deployment script stays below its 1 MiB limit. Start/connect pairs a browser and starts stopped services without restarting an active service.
+
+| Location | Contents |
+| --- | --- |
+| `~/.local/lib/codex-status` | Installed runtime |
+| `~/.config/codex-status/service.env` | Private server configuration and password |
+| `~/.config/codex-status/collector.env` | Collector identity/ingestion settings |
+| `~/.local/share/codex-status` | SQLite databases and temporary pairing record |
+| `~/.config/systemd/user/codex-status*.service` | Independent user services |
+
+Network proxy/custom-CA environment settings can be preserved in private `network.env`; OpenAI/dashboard credentials are not copied into it. For custom working directories use an absolute `SPOOL_PATH`. Manual Node runtime startup is documented in the public guide; macOS/Windows installation has not been verified. Windows users can connect through SSH to a Linux service.
+
+For remote access, use a private HTTPS service address or an SSH tunnel such as:
+
+```bash
+ssh -N -L 14310:127.0.0.1:4310 USER@YOUR_MACHINE
+```
+
+Then connect the public page to `http://127.0.0.1:14310`, or open that address directly if the browser blocks public-page access to loopback. Authorize the exact site origin and, for private HTTPS, the service hostname. Browser local-network permission may be required. A bridge on Windows or another computer does not install services on a separate Linux machine.
+
+## Privacy and reliability
+
+Pairing uses a browser-generated random secret held only in memory. Only its SHA-256 and the exact public origin enter the approved script and a private, one-use record, which expires after fifteen minutes. The browser proves possession directly to the service. Installation is not considered successful until authenticated service access works. Cross-origin sessions use short-lived bearer tokens held only in page memory; saved connections contain addresses/labels, never credentials. Same-origin local login also supports an HttpOnly/SameSite cookie.
+
+Local password/pairing grants operator access. Collector ingestion tokens cannot view or execute. Optional legacy Cloudflare Access mode verifies JWT signatures, issuer, audience and identity; execution additionally requires the email in `OPERATOR_EMAILS`. The public introduction itself contains no secrets and need not be Access-protected. CORS permits only exact approved origins; Host checks protect against DNS rebinding. Public-site-to-Access-protected API cookie flows depend on browser/Access settings; use the private service’s own Access-protected page when needed.
+
+Selected user-facing messages, explicit task metadata, command strings, file paths/kinds and errors are collected. Catalog titles and first-message previews are redacted. Opening stored history uploads selected conversation text. Reasoning, tool arguments/results, non-text attachments, environment dumps and raw diffs are omitted. Command output is off by default (`CAPTURE_OUTPUT=0`).
+
+Redaction runs locally before uploading and before output truncation. It handles common credentials/private keys and known secret environment values. Add tested regex strings through `REDACTION_FILE` (example: `redaction.example.json`). It is best effort: encoded, split, novel or unknown secrets can survive; broad/expensive patterns can lose useful data or slow processing. Inspect representative output before enabling capture. Keep configuration/databases/backups private and outside untrusted project directories where practical.
+
+| Bound | Default |
+| --- | --- |
+| Exec JSONL line | 1 MiB; larger events get an omission notice |
+| Command output | Off; opt-in 4,000 characters, configurable up to 8,000 |
+| Normalized event | 64 KiB |
+| Upload batch | 50 events / 768 KiB |
+| Durable spool | 10,000 events / 32 MiB queued JSON; up to 100 undelivered runs |
+| Server timeline payloads | Latest 1,000 sequence positions per task |
+| Task overview / detail page | 500 tasks / 40 events |
+| Session catalog | All returned sessions, 40 per browser page |
+| Stored-history response / page | 16 MiB local read / 40 selected entries, up to 700 KiB |
+| History cache | Ten minutes; 100 jobs per collector / 200 total |
+
+The spool reserves pending creation/latest events and evicts oldest intermediate events at capacity; dropped counts and sequence gaps are visible. UUIDs/sequences persist before upload. Only committed ingestion is acknowledged; duplicate IDs are checked by digest and ownership, and older events cannot overwrite newer summaries. SQLite uses WAL/full synchronization. Retries use bounded backoff/jitter. A wrapper renews its local lease every five seconds; after 45 seconds without it, the daemon reports interruption without resuming/restarting a task. Metadata/deduplication records remain indefinitely; physical SQLite files include index/WAL overhead beyond JSON caps.
+
+## Integration and verification
+
+Verified against **Codex CLI 0.128.0**. `new`/`run` use `codex exec --json`; `resume` uses `codex exec resume --json`. Catalog/history use a separate read-only App Server client. The installed turn-pagination API can omit items, so history uses the supported `thread/read` response with a 16 MiB bound; oversized histories show an explicit error while remaining listed. Local rollout logs are not parsed. API changes remain behind adapters. [Exec documentation](https://learn.chatgpt.com/docs/non-interactive-mode) · [App Server documentation](https://learn.chatgpt.com/docs/app-server)
+
+```bash
+npm run site:build
+npm test
+npm run test:distribution
+npx playwright install chromium
+npm run test:browser
+npm run test:site
+# Optional real Codex checks; use existing login and normal Codex usage:
+npm run test:codex
+npm run test:exec-resume
+```
+
+Tests cover processing, duplicate delivery, recovery, authentication, pairing, CORS/Host boundaries, operator execution, idempotent launch, session/history pagination, text-only logs, mobile layout, bridge denial/success contracts, and packaged runtime boot. Real exec tests create/resume an isolated session and verify the bypass flag against a read-only configuration. Native web2local approval/deployment and production Cloudflare routing remain deployment checks. Details: [verification record](docs/verification.md).
+
+Docker/Compose remain available for an independent central monitoring service beside Nextcloud. No Nextcloud installation is modified. The Node service and collector also run directly; Docker is not needed for the public website or Linux installer. See the deployment guide for the optional architecture, backup and Nextcloud link settings.

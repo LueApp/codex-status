@@ -1,0 +1,165 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync, chmodSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { eventSchema, type EventData, type TaskEvent } from '../shared/events.js';
+
+export class Spool {
+  db: DatabaseSync;
+  constructor(
+    path: string,
+    readonly maxEvents = 10000,
+    readonly maxBytes = 32 * 1024 * 1024,
+  ) {
+    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    this.db = new DatabaseSync(path, { timeout: 5000 });
+    if (path !== ':memory:') chmodSync(path, 0o600);
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+      CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, lease INTEGER, active INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS queue (n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, task TEXT NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, bytes INTEGER NOT NULL, json TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS queue_task ON queue(task,seq);
+      CREATE TABLE IF NOT EXISTS run_threads (thread TEXT PRIMARY KEY, task TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+      INSERT OR IGNORE INTO meta VALUES ('dropped',0);`);
+  }
+  start(data: Extract<EventData, { kind: 'created' }>, at?: string) {
+    const ownsTransaction = !this.db.isTransaction;
+    if (ownsTransaction) this.db.exec('BEGIN IMMEDIATE');
+    try {
+      // At most 100 undelivered runs; creation and each run's latest event are reserved.
+      if (Number(this.db.prepare('SELECT COUNT(DISTINCT task) AS n FROM queue').get()!.n) >= 100)
+        throw new Error('Collector backlog contains 100 tasks; reconnect before launching more');
+      const id = randomUUID();
+      this.db.prepare('INSERT INTO runs VALUES (?,0,?,1)').run(id, Date.now());
+      this.enqueue(id, data, at);
+      if (ownsTransaction) this.db.exec('COMMIT');
+      return id;
+    } catch (error) {
+      if (ownsTransaction) this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  enqueue(taskId: string, data: EventData, at = new Date().toISOString()) {
+    const ownsTransaction = !this.db.isTransaction;
+    if (ownsTransaction) this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const run = this.db.prepare('SELECT seq FROM runs WHERE id=?').get(taskId);
+      if (!run) throw new Error('Unknown local task ID');
+      const e: TaskEvent = eventSchema.parse({
+        version: 1,
+        id: randomUUID(),
+        taskId,
+        seq: Number(run.seq) + 1,
+        at,
+        data,
+      });
+      const json = JSON.stringify(e),
+        bytes = Buffer.byteLength(json);
+      if (bytes > 65536) throw new Error('Normalized event exceeds 64 KiB');
+      this.db
+        .prepare('INSERT INTO queue(id,task,seq,kind,bytes,json) VALUES (?,?,?,?,?,?)')
+        .run(e.id, taskId, e.seq, data.kind, bytes, json);
+      this.db.prepare('UPDATE runs SET seq=? WHERE id=?').run(e.seq, taskId);
+      if (data.kind === 'thread')
+        this.db
+          .prepare(
+            'INSERT INTO run_threads VALUES (?,?) ON CONFLICT(thread) DO UPDATE SET task=excluded.task',
+          )
+          .run(data.threadId, taskId);
+      if (data.kind === 'run-ended')
+        this.db.prepare('UPDATE runs SET active=0 WHERE id=?').run(taskId);
+      let stats = this.stats();
+      while (stats.queued > this.maxEvents || stats.bytes > this.maxBytes) {
+        const candidate = this.db
+          .prepare(
+            "SELECT n FROM queue q WHERE kind != 'created' AND seq < (SELECT MAX(seq) FROM queue WHERE task=q.task) ORDER BY n LIMIT 1",
+          )
+          .get();
+        if (!candidate) throw new Error('Queue capacity exhausted by reserved task state');
+        this.db.prepare('DELETE FROM queue WHERE n=?').run(candidate.n);
+        this.db.prepare("UPDATE meta SET value=value+1 WHERE key='dropped'").run();
+        stats = this.stats();
+      }
+      if (ownsTransaction) this.db.exec('COMMIT');
+      return e;
+    } catch (error) {
+      if (ownsTransaction) this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  batch(): TaskEvent[] {
+    const rows = this.db.prepare('SELECT json,bytes FROM queue ORDER BY n LIMIT 50').all() as {
+      json: string;
+      bytes: number;
+    }[];
+    let size = 0;
+    return rows.filter((r) => (size += r.bytes) <= 768 * 1024).map((r) => JSON.parse(r.json));
+  }
+  attach(threadId: string, data: Extract<EventData, { kind: 'created' }>) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = this.db
+        .prepare(
+          'SELECT runs.* FROM run_threads JOIN runs ON runs.id=run_threads.task WHERE thread=?',
+        )
+        .get(threadId);
+      if (existing && Number(existing.active) === 1 && Number(existing.lease) > Date.now() - 45000)
+        throw new Error('Session is already monitored by another local launcher');
+      let id: string;
+      if (existing) {
+        id = existing.id as string;
+        this.db.prepare('UPDATE runs SET active=1,lease=? WHERE id=?').run(Date.now(), id);
+      } else {
+        id = this.start(data);
+        this.enqueue(id, { kind: 'thread', threadId });
+      }
+      this.db.exec('COMMIT');
+      return id;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  ack(ids: string[]) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const id of ids) this.db.prepare('DELETE FROM queue WHERE id=?').run(id);
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+  stats() {
+    const row = this.db
+      .prepare('SELECT COUNT(*) AS n, COALESCE(SUM(bytes),0) AS bytes FROM queue')
+      .get()!;
+    return {
+      queued: Number(row.n),
+      bytes: Number(row.bytes),
+      dropped: Number(this.db.prepare("SELECT value FROM meta WHERE key='dropped'").get()!.value),
+    };
+  }
+  lease(id: string) {
+    this.db.prepare('UPDATE runs SET lease=? WHERE id=? AND active=1').run(Date.now(), id);
+  }
+  finish(id: string) {
+    this.db.prepare('UPDATE runs SET active=0 WHERE id=?').run(id);
+  }
+  recover(now = Date.now()) {
+    const rows = this.db
+      .prepare('SELECT id FROM runs WHERE active=1 AND lease<?')
+      .all(now - 45000) as { id: string }[];
+    for (const { id } of rows) {
+      this.enqueue(id, {
+        kind: 'notice',
+        text: 'Launcher heartbeat lost. Codex may still be running; execution state is unknown. No task was resumed or restarted.',
+      });
+      this.enqueue(id, { kind: 'run-ended', exitCode: null, interrupted: true });
+      this.finish(id);
+    }
+  }
+  close() {
+    this.db.close();
+  }
+}

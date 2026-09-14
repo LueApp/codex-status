@@ -1,0 +1,215 @@
+import { z } from 'zod';
+
+const short = z.string().max(500);
+const message = z.string().max(8000);
+export const milestoneSchema = z.object({ text: short, completed: z.boolean() });
+export const eventDataSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('created'),
+    title: short,
+    objective: message,
+    project: short,
+    machine: short,
+    demo: z.boolean().default(false),
+  }),
+  z.object({ kind: z.literal('thread'), threadId: short }),
+  z.object({ kind: z.literal('started') }),
+  z.object({ kind: z.literal('progress'), text: message }),
+  z.object({ kind: z.literal('plan'), milestones: z.array(milestoneSchema).max(50) }),
+  z.object({
+    kind: z.literal('command'),
+    itemId: short,
+    command: z.string().max(4000),
+    output: z.string().max(8000),
+    truncated: z.boolean(),
+    status: short,
+    exitCode: z.number().int().nullable(),
+  }),
+  z.object({
+    kind: z.literal('files'),
+    changes: z.array(z.object({ path: short, kind: short })).max(100),
+    status: short,
+  }),
+  z.object({ kind: z.literal('input'), text: message }),
+  z.object({ kind: z.literal('turn-ended'), failed: z.boolean(), message: message.optional() }),
+  z.object({
+    kind: z.literal('run-ended'),
+    exitCode: z.number().int().nullable(),
+    interrupted: z.boolean(),
+  }),
+  z.object({ kind: z.literal('error'), text: message }),
+  z.object({ kind: z.literal('notice'), text: message }),
+  z.object({
+    kind: z.literal('report'),
+    status: z.enum(['running', 'needs_input', 'completed']).optional(),
+    stage: short.optional(),
+    text: message,
+    validation: message.optional(),
+  }),
+]);
+export const eventSchema = z.object({
+  version: z.literal(1),
+  id: z.string().uuid(),
+  taskId: z.string().uuid(),
+  seq: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  at: z.string().datetime(),
+  data: eventDataSchema,
+});
+export type EventData = z.infer<typeof eventDataSchema>;
+export type TaskEvent = z.infer<typeof eventSchema>;
+export type Status = 'running' | 'needs_input' | 'review' | 'failed' | 'interrupted' | 'completed';
+export interface Task {
+  id: string;
+  collectorId: string;
+  title: string;
+  objective: string;
+  project: string;
+  machine: string;
+  demo: boolean;
+  status: Status;
+  stage: string;
+  latestProgress: string | null;
+  milestones: z.infer<typeof milestoneSchema>[] | null;
+  input: string | null;
+  startedAt: string;
+  activityAt: string;
+  endedAt: string | null;
+  threadId: string | null;
+  outcome: string | null;
+  validation: string | null;
+  lastSeq: number;
+  missingEvents: number;
+}
+export interface Collector {
+  id: string;
+  machine: string;
+  lastHeartbeat: string | null;
+  queued: number;
+  dropped: number;
+}
+export interface Snapshot {
+  tasks: Task[];
+  collectors: Collector[];
+  now: string;
+  revision: number;
+  heartbeatTimeoutMs: number;
+  tasksTruncated: boolean;
+}
+export function connection(
+  collector: Collector | undefined,
+  now: number,
+  timeout: number,
+): 'connected' | 'offline' | 'unknown' {
+  if (!collector?.lastHeartbeat) return 'unknown';
+  return now - Date.parse(collector.lastHeartbeat) <= timeout ? 'connected' : 'offline';
+}
+export function attention(
+  task: Task,
+  collector: Collector | undefined,
+  now: number,
+  timeout: number,
+) {
+  return (
+    ['needs_input', 'review', 'failed', 'interrupted'].includes(task.status) ||
+    (task.status === 'running' && connection(collector, now, timeout) !== 'connected')
+  );
+}
+export function reduceTask(task: Task | null, event: TaskEvent, collectorId: string): Task {
+  const d = event.data;
+  if (!task) {
+    if (d.kind !== 'created') throw new Error('Task creation must arrive first');
+    return {
+      id: event.taskId,
+      collectorId,
+      title: d.title,
+      objective: d.objective,
+      project: d.project,
+      machine: d.machine,
+      demo: d.demo,
+      status: 'running',
+      stage: 'Starting Codex',
+      latestProgress: null,
+      milestones: null,
+      input: null,
+      startedAt: event.at,
+      activityAt: event.at,
+      endedAt: null,
+      threadId: null,
+      outcome: null,
+      validation: null,
+      lastSeq: event.seq,
+      missingEvents: Math.max(0, event.seq - 1),
+    };
+  }
+  if (event.seq <= task.lastSeq) return task;
+  const t = {
+    ...task,
+    lastSeq: event.seq,
+    activityAt: event.at,
+    missingEvents: task.missingEvents + Math.max(0, event.seq - task.lastSeq - 1),
+  };
+  switch (d.kind) {
+    case 'thread':
+      t.threadId = d.threadId;
+      break;
+    case 'started':
+      t.status = 'running';
+      t.stage = 'Working';
+      t.input = null;
+      t.endedAt = null;
+      break;
+    case 'progress':
+      t.latestProgress = d.text;
+      t.outcome = d.text;
+      break;
+    case 'plan':
+      t.milestones = d.milestones;
+      t.stage = d.milestones.some((m) => !m.completed)
+        ? `Next milestone: ${d.milestones.find((m) => !m.completed)!.text}`
+        : 'Reported milestones complete';
+      break;
+    case 'input':
+      t.status = 'needs_input';
+      t.input = d.text;
+      t.stage = 'Input requested';
+      break;
+    case 'turn-ended':
+      t.status = d.failed ? 'failed' : 'review';
+      t.stage = d.failed ? 'Turn failed' : 'Turn ended · review outcome';
+      t.endedAt = event.at;
+      if (d.message) t.outcome = d.message;
+      break;
+    case 'run-ended':
+      t.endedAt = event.at;
+      if (d.interrupted) {
+        t.status = 'interrupted';
+        t.stage = 'Launcher interrupted';
+      } else if (d.exitCode !== 0) {
+        t.status = 'failed';
+        t.stage = 'Codex process failed';
+      } else if (t.status === 'running') {
+        t.status = 'review';
+        t.stage = 'Run ended · review outcome';
+      }
+      break;
+    case 'report':
+      t.latestProgress = d.text;
+      if (d.validation) t.validation = d.validation;
+      if (d.status) {
+        t.status = d.status;
+        t.input = d.status === 'needs_input' ? d.text : null;
+      }
+      if (d.status === 'completed') {
+        t.outcome = d.text;
+        t.endedAt = event.at;
+        t.stage = 'Completion reported locally';
+      }
+      if (d.status === 'running') {
+        t.endedAt = null;
+        t.stage = 'Working';
+      }
+      if (d.stage) t.stage = d.stage;
+      break;
+  }
+  return t;
+}

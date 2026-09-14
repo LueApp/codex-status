@@ -1,0 +1,40 @@
+name: codex-status
+services:
+  dashboard:
+    build: .
+    image: codex-status:local
+    restart: unless-stopped
+    init: true
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      ALLOW_CONTAINER_BIND: '1'
+      PORT: '4310'
+      DB_PATH: /data/dashboard.sqlite
+      ENABLE_DEMO: '0'
+    volumes:
+      - dashboard-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    # No public host port. cloudflared reaches dashboard:4310 on this project's network.
+  cloudflared:
+    image: ${CLOUDFLARED_IMAGE:-cloudflare/cloudflared:REPLACE_WITH_TESTED_VERSION}
+    profiles: [tunnel]
+    restart: unless-stopped
+    command: [tunnel, --no-autoupdate, run, --token-file, /run/secrets/tunnel-token]
+    secrets:
+      - tunnel-token
+    depends_on:
+      dashboard:
+        condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+volumes:
+  dashboard-data:
+secrets:
+  tunnel-token:
+    file: ./secrets/tunnel-token

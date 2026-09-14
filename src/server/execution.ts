@@ -1,0 +1,162 @@
+import { fork, type ChildProcess } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import type { Store } from './store.js';
+import type { ExecutionRecord, ExecutionRequest } from '../shared/execution.js';
+import { configuredRedactor } from '../collector/redact.js';
+
+export interface ExecutionConfig {
+  enabled: boolean;
+  collectorId: string;
+  collectorToken: string;
+  spoolPath: string;
+  machine: string;
+  backendUrl: string;
+}
+export class Executions {
+  private children = new Set<ChildProcess>();
+  constructor(
+    private store: Store,
+    readonly config: ExecutionConfig,
+  ) {
+    store.db.exec(
+      'CREATE TABLE IF NOT EXISTS executions (id TEXT PRIMARY KEY,digest TEXT NOT NULL,json TEXT NOT NULL)',
+    );
+    // An execution may have survived a service restart. Never re-launch it automatically.
+    for (const row of store.db.prepare('SELECT id,json FROM executions').all()) {
+      const item: ExecutionRecord = JSON.parse(row.json as string);
+      if (item.status === 'starting' || item.status === 'running') {
+        item.status = 'unknown';
+        this.save(item);
+      }
+    }
+  }
+  private save(record: ExecutionRecord) {
+    this.store.db
+      .prepare('UPDATE executions SET json=? WHERE id=?')
+      .run(JSON.stringify(record), record.id);
+  }
+  list() {
+    return (
+      this.store.db.prepare('SELECT json FROM executions ORDER BY rowid DESC LIMIT 40').all() as {
+        json: string;
+      }[]
+    ).map((r) => JSON.parse(r.json) as ExecutionRecord);
+  }
+  launch(input: ExecutionRequest) {
+    if (!this.config.enabled) throw new Error('Execution is disabled on this service');
+    const digest = createHash('sha256').update(JSON.stringify(input)).digest('hex');
+    const existing = this.store.db
+      .prepare('SELECT digest,json FROM executions WHERE id=?')
+      .get(input.id);
+    if (existing) {
+      if (existing.digest !== digest) throw new Error('Request ID conflict');
+      return JSON.parse(existing.json as string) as ExecutionRecord;
+    }
+    if (this.children.size >= 2) throw new Error('Two runs are already active on this machine');
+    const record: ExecutionRecord = {
+      id: input.id,
+      mode: input.mode,
+      status: 'starting',
+      taskId: null,
+      createdAt: new Date().toISOString(),
+      exitCode: null,
+    };
+    this.store.db
+      .prepare('INSERT INTO executions VALUES (?,?,?)')
+      .run(input.id, digest, JSON.stringify(record));
+    const args = [
+      input.mode,
+      ...(input.mode === 'resume' ? [input.sessionId!] : []),
+      ...(input.cwd ? ['--cwd', input.cwd] : []),
+      ...(input.title ? ['--title', input.title] : []),
+      ...(input.objective ? ['--objective', input.objective] : []),
+      '--',
+      ...(input.bypass
+        ? ['--dangerously-bypass-approvals-and-sandbox']
+        : ['--sandbox', input.sandbox]),
+    ];
+    const js = fileURLToPath(new URL('../collector/cli.js', import.meta.url));
+    const compiled = existsSync(js);
+    const env = {
+      ...process.env,
+      COLLECTOR_ID: this.config.collectorId,
+      COLLECTOR_TOKEN: this.config.collectorToken,
+      SPOOL_PATH: this.config.spoolPath,
+      MACHINE_NAME: this.config.machine,
+      DASHBOARD_URL: this.config.backendUrl,
+    };
+    for (const key of Object.keys(env))
+      if (/^(VIEWER_|SESSION_SECRET|CF_|COLLECTOR_TOKENS)/.test(key))
+        delete env[key as keyof typeof env];
+    let child: ChildProcess;
+    try {
+      child = fork(compiled ? js : js.replace(/\.js$/, '.ts'), args, {
+        env,
+        execArgv: compiled ? [] : ['--import', 'tsx'],
+        stdio: ['pipe', 'ignore', 'pipe', 'ipc'],
+      });
+    } catch {
+      record.status = 'failed';
+      this.save(record);
+      return record;
+    }
+    this.children.add(child);
+    let diagnostic = '',
+      diagnosticOverflow = false;
+    const redact = configuredRedactor();
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (diagnosticOverflow) return;
+      diagnostic += chunk.toString();
+      if (Buffer.byteLength(diagnostic) > 1024 * 1024) {
+        diagnostic = '';
+        diagnosticOverflow = true;
+      }
+    });
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(input.prompt);
+    child.on('message', (message: unknown) => {
+      if (
+        message &&
+        typeof message === 'object' &&
+        'type' in message &&
+        message.type === 'task' &&
+        'id' in message &&
+        typeof message.id === 'string'
+      ) {
+        record.taskId = message.id;
+        record.status = 'running';
+        this.save(record);
+      }
+    });
+    let settled = false;
+    const finish = (code: number | null) => {
+      if (settled) return;
+      settled = true;
+      this.children.delete(child);
+      record.exitCode = code;
+      record.status = code === 0 ? 'ended' : 'failed';
+      if (code !== 0)
+        record.error = diagnosticOverflow
+          ? 'Startup diagnostic exceeded its size limit. Check the service machine.'
+          : redact(diagnostic).split(this.config.collectorToken).join('[REDACTED]').slice(-4000) ||
+            'Codex could not start. Check its login and project directory on the service machine.';
+      this.save(record);
+    };
+    child.on('error', () => finish(null));
+    child.on('close', finish);
+    return record;
+  }
+  detach() {
+    for (const child of this.children) {
+      child.removeAllListeners('message');
+      child.removeAllListeners('close');
+      child.removeAllListeners('error');
+      child.on('error', () => {});
+      if (child.connected) child.disconnect();
+      child.unref();
+    }
+    this.children.clear();
+  }
+}

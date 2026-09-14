@@ -1,0 +1,18 @@
+[Unit]
+Description=Codex Status outbound collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/REPLACE_WITH/codex-status
+EnvironmentFile=/REPLACE_WITH/private/collector.env
+ExecStart=/REPLACE_WITH/node /REPLACE_WITH/codex-status/dist/collector/cli.js daemon
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+# Use a user service. This collector never needs root or a listening socket.
+
+[Install]
+WantedBy=default.target

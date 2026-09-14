@@ -1,0 +1,56 @@
+#!/usr/bin/env node
+const fs = require('node:fs');
+const readline = require('node:readline');
+const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const args = process.argv.slice(2);
+if (args[0] === 'app-server') {
+  readline.createInterface({ input: process.stdin }).on('line', (line) => {
+    const request = JSON.parse(line);
+    if (request.id === undefined) return;
+    const result =
+      request.method === 'initialize'
+        ? {}
+        : request.method === 'thread/read'
+          ? {
+              thread: {
+                id: request.params.threadId,
+                cwd: process.env.CODEX_STATUS_FIXTURE_CWD,
+                name: 'Fixture saved session',
+                turns: [],
+              },
+            }
+          : { data: [], nextCursor: null };
+    process.stdout.write(JSON.stringify({ id: request.id, result }) + '\n');
+  });
+} else if (args[0] === 'exec') {
+  let prompt = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (data) => (prompt += data));
+  process.stdin.on('end', () => {
+    if (prompt === 'FAIL_SPLIT') {
+      const secret = process.env.CODEX_STATUS_FIXTURE_SECRET;
+      process.stderr.write(secret.slice(0, 8));
+      setTimeout(() => {
+        process.stderr.write(secret.slice(8));
+        process.exitCode = 1;
+      }, 30);
+      return;
+    }
+    if (process.env.CODEX_STATUS_FIXTURE_RECORD)
+      fs.appendFileSync(
+        process.env.CODEX_STATUS_FIXTURE_RECORD,
+        JSON.stringify({ args, cwd: process.cwd() }) + '\n',
+      );
+    const send = (value) => process.stdout.write(JSON.stringify(value) + '\n');
+    send({ type: 'thread.started', thread_id: id });
+    send({ type: 'turn.started' });
+    setTimeout(() => {
+      send({
+        type: 'item.completed',
+        item: { id: 'reply', type: 'agent_message', text: 'Fixture response' },
+      });
+      send({ type: 'turn.completed' });
+    }, 300);
+  });
+} else if (args[0] === '--version') console.log('codex-cli fixture');
+else process.exitCode = 1;

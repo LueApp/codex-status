@@ -1,0 +1,9 @@
+# Optional container preview, reachable only on this host.
+services:
+  dashboard:
+    ports:
+      - 127.0.0.1:4311:4310
+    environment:
+      AUTH_MODE: local
+      COOKIE_SECURE: '0'
+      ENABLE_DEMO: '1'

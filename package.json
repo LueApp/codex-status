@@ -1,0 +1,46 @@
+{
+  "name": "codex-status",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.15.0 <25"
+  },
+  "scripts": {
+    "prebuild": "node scripts/clean-build.mjs",
+    "setup:local": "node scripts/setup-local.mjs",
+    "dev": "node --env-file=.env --import tsx src/server/main.ts",
+    "dev:ui": "vite --host 127.0.0.1",
+    "build": "tsc --noEmit && vite build && tsc -p tsconfig.server.json",
+    "start": "node --env-file-if-exists=.env dist/server/main.js",
+    "collector": "node --env-file=.collector.env --import tsx src/collector/cli.ts",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "test:browser": "node --import tsx scripts/browser-check.ts",
+    "test:codex": "node --import tsx scripts/smoke-codex.ts",
+    "test:exec-resume": "node --import tsx scripts/smoke-exec-resume.ts",
+    "site:build": "npm run build && node scripts/build-site.mjs",
+    "site:dev": "npm run site:build && node scripts/preview-site.mjs",
+    "test:site": "node --import tsx scripts/site-browser-check.ts",
+    "test:distribution": "node --import tsx scripts/distribution-check.ts",
+    "demo": "node --env-file=.env --import tsx scripts/demo.ts"
+  },
+  "dependencies": {
+    "@fastify/static": "10.1.3",
+    "fastify": "5.12.4",
+    "jose": "6.2.12",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "zod": "4.6.4"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@types/node": "24.13.4",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "prettier": "3.9.6",
+    "tsx": "4.23.13",
+    "typescript": "7.0.2",
+    "vite": "8.3.0",
+    "wrangler": "4.131.1"
+  }
+}

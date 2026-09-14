@@ -1,0 +1,137 @@
+import { spawn } from 'node:child_process';
+import { resolve } from 'node:path';
+import { z } from 'zod';
+import { ExecAdapter, boundedLines } from './adapter.js';
+import { CatalogRpc, codexEnvironment } from './app-server.js';
+import { sanitize } from './redact.js';
+import { Spool } from './spool.js';
+import type { EventData } from '../shared/events.js';
+
+const bypassFlag = '--dangerously-bypass-approvals-and-sandbox';
+export function execArguments(cwd: string, flags: string[], sessionId?: string) {
+  if (
+    flags.some((flag) =>
+      /^(?:--json|--color|--cd|--remote|--remote-auth-token-env)(?:=|$)|^-C/.test(flag),
+    ) ||
+    flags.includes('resume') ||
+    flags.includes('review')
+  )
+    throw new Error(
+      'Use wrapper new/resume and --cwd; JSON and prompt transport flags are managed automatically',
+    );
+  if (sessionId) z.string().uuid().parse(sessionId);
+  const bypass = flags.includes(bypassFlag);
+  const common = [
+    'exec',
+    '--color',
+    'never',
+    '-C',
+    cwd,
+    ...flags.filter((flag) => flag !== bypassFlag),
+  ];
+  // Resume has its own --json and bypass options in the installed CLI. Parent-only
+  // settings (such as --sandbox and --profile) stay before the resume subcommand.
+  return [
+    ...common,
+    ...(sessionId ? ['resume'] : []),
+    '--json',
+    ...(bypass ? [bypassFlag] : []),
+    ...(sessionId ? [sessionId] : []),
+    '-',
+  ];
+}
+
+export async function resumeMetadata(sessionId: string) {
+  z.string().uuid().parse(sessionId);
+  const rpc = new CatalogRpc();
+  try {
+    await rpc.connect();
+    const result = await rpc.request('thread/read', { threadId: sessionId, includeTurns: false });
+    const thread = result?.thread;
+    if (thread?.id !== sessionId || typeof thread.cwd !== 'string' || !thread.cwd)
+      throw new Error('Saved session metadata is unavailable');
+    return {
+      id: sessionId,
+      cwd: resolve(thread.cwd),
+      title: typeof thread.name === 'string' ? thread.name : 'Resumed Codex session',
+    };
+  } finally {
+    rpc.close();
+  }
+}
+
+export async function runExec(options: {
+  spool: Spool;
+  cwd: string;
+  flags: string[];
+  sessionId?: string;
+  prompt: string;
+  data: Extract<EventData, { kind: 'created' }>;
+  redact: (s: string) => string;
+  captureOutput: boolean;
+  maxOutput: number;
+}) {
+  const { spool, cwd, flags, sessionId, prompt, data, redact } = options;
+  const argv = execArguments(cwd, flags, sessionId);
+  const metadata = sanitize(data, redact);
+  const id = sessionId ? spool.attach(sessionId, metadata) : spool.start(metadata);
+  console.log(`Monitoring task ${id}`);
+  if (process.send && process.connected) process.send({ type: 'task', id }, () => {});
+  const emit = (event: EventData) => spool.enqueue(id, sanitize(event, redact));
+  const adapter = new ExecAdapter(options.captureOutput, options.maxOutput);
+  const child = spawn('codex', argv, {
+    cwd,
+    env: codexEnvironment(),
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  let interrupted = false;
+  const interrupt = () => {
+    interrupted = true;
+    child.kill('SIGTERM');
+  };
+  process.on('SIGINT', interrupt);
+  process.on('SIGTERM', interrupt);
+  const lease = setInterval(() => spool.lease(id), 5000);
+  const exit = new Promise<number | null>((resolveExit) => {
+    child.once('error', () => resolveExit(null));
+    child.once('close', resolveExit);
+  });
+  child.stdin.on('error', () => {});
+  child.stdin.end(prompt);
+  try {
+    for await (const line of boundedLines(child.stdout)) {
+      if (line === null) {
+        emit({ kind: 'notice', text: 'An event exceeded the 1 MiB JSONL limit and was omitted.' });
+        continue;
+      }
+      let raw: unknown;
+      try {
+        raw = JSON.parse(line);
+      } catch {
+        emit({ kind: 'notice', text: 'An invalid JSONL event was omitted.' });
+        continue;
+      }
+      for (const event of adapter.parse(sanitize(raw, redact))) {
+        if (event.kind === 'thread') {
+          if (sessionId && event.threadId !== sessionId) {
+            child.kill('SIGTERM');
+            throw new Error('Codex resumed a different session than requested');
+          }
+          console.log(`Codex session ${event.threadId}`);
+        }
+        emit(event);
+        if (event.kind === 'progress') console.log(event.text);
+      }
+    }
+    const code = await exit;
+    emit({ kind: 'run-ended', exitCode: code, interrupted });
+    process.exitCode = code ?? 1;
+  } finally {
+    clearInterval(lease);
+    process.off('SIGINT', interrupt);
+    process.off('SIGTERM', interrupt);
+  }
+  console.log(
+    'Run ended. Collector daemon delivers queued events; overall completion requires an explicit local report.',
+  );
+}

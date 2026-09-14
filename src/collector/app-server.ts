@@ -1,0 +1,104 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { boundedLines } from './adapter.js';
+
+export function codexEnvironment(env: NodeJS.ProcessEnv = process.env) {
+  const result = { ...env };
+  for (const key of Object.keys(result))
+    if (/^(COLLECTOR_|CF_|DASHBOARD_|VIEWER_|SESSION_SECRET|SPOOL_PATH|REDACTION_FILE)/.test(key))
+      delete result[key];
+  return result;
+}
+
+// The catalog client permits only stored-history reads. It cannot start or resume work.
+export class CatalogRpc {
+  private process: ChildProcessWithoutNullStreams | null = null;
+  private nextId = 0;
+  private pending = new Map<
+    number,
+    {
+      resolve: (value: any) => void;
+      reject: (error: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  constructor(private env = codexEnvironment()) {}
+  async connect() {
+    if (this.process) return;
+    const child = spawn('codex', ['app-server', '--listen', 'stdio://'], {
+      env: this.env,
+      stdio: 'pipe',
+    });
+    this.process = child;
+    child.stderr.resume(); // Never relay server diagnostics or request payloads into dashboard logs.
+    child.stdin.on('error', () => this.close());
+    child.on('error', () => this.close());
+    child.on('close', () => {
+      if (this.process === child) this.close();
+    });
+    void (async () => {
+      try {
+        for await (const line of boundedLines(child.stdout, 16 * 1024 * 1024)) {
+          if (line === null) {
+            this.close('Stored history exceeds the 16 MiB response limit');
+            break;
+          }
+          let message: any;
+          try {
+            message = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          const waiter = this.pending.get(message.id);
+          if (waiter) {
+            clearTimeout(waiter.timer);
+            this.pending.delete(message.id);
+            if (message.error) waiter.reject(new Error('Codex could not read this stored session'));
+            else waiter.resolve(message.result);
+          } else if (message.id !== undefined && message.method) {
+            child.stdin.write(
+              JSON.stringify({
+                id: message.id,
+                error: { code: -32601, message: 'Read-only catalog client' },
+              }) + '\n',
+            );
+          }
+        }
+      } catch {
+        this.close();
+      }
+    })();
+    await this.request('initialize', {
+      clientInfo: { name: 'codex_status_catalog', version: '0.2.0' },
+      capabilities: { experimentalApi: true },
+    });
+    child.stdin.write(JSON.stringify({ method: 'initialized' }) + '\n');
+  }
+  request(
+    method: 'initialize' | 'thread/list' | 'thread/read' | 'thread/turns/list',
+    params: unknown,
+  ): Promise<any> {
+    if (!['initialize', 'thread/list', 'thread/read', 'thread/turns/list'].includes(method))
+      return Promise.reject(new Error('Read-only catalog method required'));
+    if (!this.process) return Promise.reject(new Error('Catalog is disconnected'));
+    const id = ++this.nextId;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error('Codex history request timed out'));
+        this.close();
+      }, 15000);
+      this.pending.set(id, { resolve, reject, timer });
+      this.process!.stdin.write(JSON.stringify({ id, method, params }) + '\n');
+    });
+  }
+  close(message = 'Codex history reader disconnected') {
+    const child = this.process;
+    this.process = null;
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer);
+      p.reject(new Error(message));
+    }
+    this.pending.clear();
+    child?.kill('SIGTERM');
+  }
+}

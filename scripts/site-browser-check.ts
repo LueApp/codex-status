@@ -1,0 +1,212 @@
+import { chromium, expect } from '@playwright/test';
+import Fastify from 'fastify';
+import staticPlugin from '@fastify/static';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { buildApp } from '../src/server/app.js';
+import { SessionStore } from '../src/server/sessions.js';
+import { seedDemo } from '../src/server/demo-data.js';
+
+const dir = mkdtempSync(join(tmpdir(), 'codex-public-site-')),
+  pairingPath = join(dir, 'pairing.json');
+const site = Fastify({ logger: false });
+await site.register(staticPlugin, { root: resolve('site-dist') });
+await site.listen({ host: '127.0.0.1', port: 0 });
+const siteOrigin = `http://127.0.0.1:${(site.server.address() as { port: number }).port}`;
+const password = randomUUID(),
+  collectorToken = randomUUID();
+const { app, store } = await buildApp({
+  mode: 'local',
+  viewerPassword: password,
+  sessionSecret: randomUUID(),
+  collectors: { local: collectorToken },
+  dbPath: join(dir, 'service.sqlite'),
+  pairingPath,
+  execution: {
+    enabled: true,
+    collectorId: 'local',
+    collectorToken,
+    spoolPath: join(dir, 'spool.sqlite'),
+    machine: 'demo-laptop',
+    backendUrl: 'http://127.0.0.1:4310',
+  },
+});
+seedDemo(store);
+await app.listen({ host: '127.0.0.1', port: 0 });
+const servicePort = (app.server.address() as { port: number }).port,
+  service = `http://127.0.0.1:${servicePort}`;
+const sessionId = randomUUID(),
+  catalog = new SessionStore(store);
+catalog.ingest(
+  'local',
+  randomUUID(),
+  [
+    {
+      id: sessionId,
+      title: 'Saved session for remote resume',
+      preview: 'Fixture history',
+      source: 'cli',
+      project: 'fixture-project',
+      machine: 'demo-laptop',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      archived: false,
+    },
+  ],
+  true,
+);
+const worker = setInterval(() => {
+  for (const job of catalog.poll('local'))
+    catalog.finish(
+      'local',
+      job.id,
+      { entries: [], nextCursor: null, readAt: new Date().toISOString() },
+      null,
+    );
+}, 200);
+const browser = await chromium.launch({ headless: true });
+mkdirSync('artifacts', { recursive: true });
+let bridgeMode: 'missing' | 'deny' | 'ready' = 'missing';
+let deployedSource = '',
+  launches: any[] = [];
+try {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1050 } }),
+    page = await context.newPage(),
+    errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.route('http://127.0.0.1:7878/**', async (route) => {
+    const request = route.request(),
+      path = new URL(request.url()).pathname;
+    const headers = {
+      'access-control-allow-origin': siteOrigin,
+      'access-control-allow-methods': 'GET, POST, OPTIONS',
+      'access-control-allow-headers': 'Content-Type',
+      'content-type': 'application/json',
+    };
+    if (bridgeMode === 'missing') return route.abort();
+    if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+    if (path === '/status')
+      return route.fulfill({
+        headers,
+        body: JSON.stringify({ status: 'running', version: 'fixture' }),
+      });
+    if (path === '/handshake') {
+      expect(request.postDataJSON().origin).toBe(siteOrigin);
+      return route.fulfill({ headers, body: '{"status":"approved"}' });
+    }
+    if (path === '/deploy') {
+      if (bridgeMode === 'deny')
+        return route.fulfill({
+          status: 403,
+          headers,
+          body: '{"error":"Installation denied by user"}',
+        });
+      const body = request.postDataJSON();
+      deployedSource = body.source;
+      expect(Buffer.byteLength(body.source)).toBeLessThan(1024 * 1024);
+      expect(createHash('sha256').update(body.source).digest('hex')).toBe(body.sha256);
+      expect(body.command).toBe('bash');
+      const args = /^set -- '([^']+)' '(\d+)' '([a-f0-9]{64})'$/m.exec(body.source);
+      expect(args).toBeTruthy();
+      expect(args![1]).toBe(siteOrigin);
+      expect(Number(args![2])).toBe(servicePort);
+      writeFileSync(
+        pairingPath,
+        JSON.stringify({ origin: siteOrigin, hash: args![3], expiresAt: Date.now() + 60000 }),
+      );
+      return route.fulfill({ headers, body: '{"pid":1234}' });
+    }
+    return route.fulfill({ headers, body: '{"processes":[{"pid":1234}]}' });
+  });
+  await page.goto(siteOrigin);
+  await expect(
+    page.getByRole('heading', { name: 'Your Codex sessions. One clear view.' }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Install with web2local', exact: true }),
+  ).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Download installer', exact: true })).toBeVisible();
+  await page.screenshot({ path: 'artifacts/public-landing-desktop.png', fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await page.screenshot({ path: 'artifacts/public-landing-mobile.png', fullPage: true });
+  await page.setViewportSize({ width: 1440, height: 1050 });
+  await page.getByText('Local connection settings', { exact: true }).click();
+  await page.getByLabel('Service port', { exact: true }).fill(String(servicePort));
+  bridgeMode = 'deny';
+  await page.getByRole('button', { name: 'Check again', exact: true }).click();
+  await page.getByRole('button', { name: 'Install with web2local', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('denied');
+  await expect(
+    page.getByRole('heading', { name: 'Your Codex sessions. One clear view.' }),
+  ).toBeVisible();
+  bridgeMode = 'ready';
+  await page.getByRole('button', { name: 'Install with web2local', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible({
+    timeout: 15000,
+  });
+  await expect(page.getByRole('status')).toHaveText('Live updates');
+  const storage = await page.evaluate(() => JSON.stringify(localStorage));
+  expect(storage).not.toContain(password);
+  expect(storage).not.toContain('eyJ');
+  expect(storage).not.toContain('secret');
+  expect(deployedSource).not.toContain(password);
+  expect(deployedSource).not.toContain(collectorToken);
+  await page.route(`${service}/api/executions`, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const body = route.request().postDataJSON();
+    launches.push(body);
+    expect(route.request().headers()['authorization']).toMatch(/^Bearer /);
+    expect(route.request().headers()['x-codex-status']).toBe('1');
+    return route.fulfill({
+      headers: { 'access-control-allow-origin': siteOrigin, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: body.id,
+        mode: body.mode,
+        status: 'running',
+        taskId: 'd0000000-0000-4000-8000-000000000001',
+        createdAt: new Date().toISOString(),
+        exitCode: null,
+      }),
+    });
+  });
+  await page.getByRole('button', { name: '+ New task', exact: true }).click();
+  await page.getByLabel('Task title', { exact: true }).fill('A remote task');
+  await page.getByLabel('Project directory', { exact: true }).fill('/tmp/project');
+  await page.getByLabel('Your prompt', { exact: true }).fill('Check the project');
+  await page.getByRole('checkbox', { name: 'Bypass approvals and sandbox' }).check();
+  await page.getByRole('button', { name: 'Run task', exact: true }).click();
+  await expect(page.getByText('Run accepted', { exact: true })).toBeVisible();
+  expect(launches[0].mode).toBe('new');
+  expect(launches[0].bypass).toBe(true);
+  await page.getByRole('button', { name: 'Close run form', exact: true }).click();
+  await page.getByRole('button', { name: 'Sessions', exact: true }).click();
+  await page.getByRole('button', { name: 'Saved session for remote resume', exact: true }).click();
+  await page.getByRole('button', { name: 'Resume from browser', exact: true }).click();
+  await page.getByLabel('Your prompt', { exact: true }).fill('Continue the previous work');
+  await page.getByRole('button', { name: 'Resume session', exact: true }).click();
+  await expect(page.getByText('Run accepted', { exact: true })).toBeVisible();
+  expect(launches[1].mode).toBe('resume');
+  expect(launches[1].sessionId).toBe(sessionId);
+  await page.getByRole('button', { name: 'Close run form', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(page.getByLabel('Dashboard password', { exact: true })).toBeVisible();
+  await page.getByLabel('Service address', { exact: true }).fill(service);
+  await page.getByLabel('Dashboard password', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Open dashboard', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
+  expect(errors).toEqual([]);
+  console.log(
+    'Public-site browser PASS: no-bridge guidance, denied installation, approved hash-checked deployment contract, one-use pairing, cross-origin SSE/password connection, new/resume forms, mobile layout and no credentials in persistent storage. Native deployment and Codex execution were mocked in this browser check.',
+  );
+} finally {
+  clearInterval(worker);
+  await browser.close();
+  await app.close();
+  await site.close();
+  rmSync(dir, { recursive: true, force: true });
+}

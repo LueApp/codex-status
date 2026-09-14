@@ -1,0 +1,994 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import {
+  attention,
+  connection,
+  type Collector,
+  type Snapshot,
+  type Status,
+  type Task,
+  type TaskEvent,
+} from '../shared/events.js';
+import './style.css';
+import './landing.css';
+import { api, subscribe, clearSession, target, setTarget, type AuthState } from './transport.js';
+import { Landing } from './Landing.js';
+import { RunForm, type ResumeTarget } from './RunForm.js';
+import { Sessions } from './Sessions.js';
+
+const labels: Record<Status, string> = {
+  running: 'In progress',
+  needs_input: 'Input requested',
+  review: 'Review outcome',
+  failed: 'Failed',
+  interrupted: 'Monitoring interrupted',
+  completed: 'Completed',
+};
+function Icon({ name, size = 20 }: { name: string; size?: number }) {
+  const paths: Record<string, React.ReactNode> = {
+    grid: (
+      <>
+        <rect x="3" y="3" width="7" height="7" rx="1.5" />
+        <rect x="14" y="3" width="7" height="7" rx="1.5" />
+        <rect x="3" y="14" width="7" height="7" rx="1.5" />
+        <rect x="14" y="14" width="7" height="7" rx="1.5" />
+      </>
+    ),
+    pulse: <path d="M2 12h5l3-8 4 16 3-8h5" />,
+    machine: (
+      <>
+        <rect x="3" y="4" width="18" height="12" rx="2" />
+        <path d="M8 21h8m-4-5v5" />
+      </>
+    ),
+    chevron: <path d="m9 5 7 7-7 7" />,
+    check: <path d="m5 12 4 4L19 6" />,
+    clock: (
+      <>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 7v5l3 2" />
+      </>
+    ),
+    search: (
+      <>
+        <circle cx="10.5" cy="10.5" r="6.5" />
+        <path d="m16 16 5 5" />
+      </>
+    ),
+    alert: (
+      <>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 7v6m0 3h.01" />
+      </>
+    ),
+    terminal: (
+      <>
+        <path d="m5 7 5 5-5 5m8 0h6" />
+        <rect x="1" y="2" width="22" height="20" rx="4" />
+      </>
+    ),
+    close: <path d="m6 6 12 12M6 18 18 6" />,
+    book: (
+      <>
+        <path d="M4 3h13a3 3 0 0 1 3 3v15H6a3 3 0 0 1-3-3V6a3 3 0 0 1 1-3Zm-1 15a3 3 0 0 1 3-3h14" />
+      </>
+    ),
+  };
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.65"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {paths[name] ?? paths.grid}
+    </svg>
+  );
+}
+function duration(ms: number) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  return `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
+}
+
+function Badge({ status }: { status: Status }) {
+  return (
+    <span className={`badge ${status}`}>
+      <span className="dot" />
+      {labels[status]}
+    </span>
+  );
+}
+function Connection({
+  task,
+  collector,
+  now,
+  timeout,
+}: {
+  task: Task;
+  collector?: Collector;
+  now: number;
+  timeout: number;
+}) {
+  const state = connection(collector, now, timeout);
+  return (
+    <span
+      className={`connection ${state}`}
+      title={
+        collector?.lastHeartbeat
+          ? `Collector heartbeat: ${new Date(collector.lastHeartbeat).toLocaleString()}`
+          : 'No collector heartbeat received'
+      }
+    >
+      <span className="dot" />
+      {task.demo ? 'Demo · ' : ''}
+      {state === 'connected'
+        ? 'Collector online'
+        : state === 'offline'
+          ? 'Collector offline'
+          : 'Connection unknown'}
+    </span>
+  );
+}
+function TaskCard({
+  task: t,
+  collector,
+  now,
+  timeout,
+  onOpen,
+}: {
+  task: Task;
+  collector?: Collector;
+  now: number;
+  timeout: number;
+  onOpen: () => void;
+}) {
+  const completed = t.milestones?.filter((m) => m.completed) ?? [];
+  const remaining = t.milestones?.filter((m) => !m.completed) ?? [];
+  return (
+    <article
+      className={`task-card ${t.status === 'needs_input' ? 'attention-card' : ''}`}
+      data-task-id={t.id}
+    >
+      <div className="card-top">
+        <div
+          className={`project-icon ${t.project.length % 3 === 0 ? 'lavender' : t.project.length % 3 === 1 ? 'blue' : ''}`}
+        >
+          <Icon name="terminal" size={19} />
+        </div>
+        <span className="project-name">{t.project}</span>
+        {t.demo && <span className="demo-label">DEMO</span>}
+        <Badge status={t.status} />
+      </div>
+      <button className="card-title" onClick={onOpen}>
+        {t.title}
+      </button>
+      <p className="objective" title={t.objective}>
+        {t.objective}
+      </p>
+      <div className="stage">
+        <span className="eyebrow">CURRENT STAGE</span>
+        <strong title={t.stage}>{t.stage}</strong>
+      </div>
+      <p className="progress-text" title={t.latestProgress ?? undefined}>
+        {t.latestProgress ?? 'Waiting for a meaningful progress update.'}
+      </p>
+      <div className="milestones">
+        {t.milestones ? (
+          <>
+            <span className="milestone-count">
+              <Icon name="check" size={14} />
+              {completed.length} completed <span>·</span> {remaining.length} remaining
+            </span>
+            {completed.length > 0 && (
+              <p title={completed.at(-1)!.text}>Done: {completed.at(-1)!.text}</p>
+            )}
+            <p
+              title={[
+                ...completed.map((m) => `Done: ${m.text}`),
+                ...remaining.map((m) => `Remaining: ${m.text}`),
+              ].join('\n')}
+            >
+              {remaining[0]
+                ? `Next: ${remaining[0].text}`
+                : 'All provided milestones are marked complete.'}
+            </p>
+          </>
+        ) : (
+          <>
+            <span className="muted">Milestones not provided</span>
+            <p>No progress estimate available.</p>
+          </>
+        )}
+      </div>
+      <div className={`input-strip ${t.input ? 'requested' : ''}`}>
+        {t.input ? (
+          <>
+            <Icon name="alert" size={15} />
+            <span title={t.input}>{t.input}</span>
+          </>
+        ) : (
+          <>
+            <span className="small-circle" />
+            <span>Input request: not reported</span>
+          </>
+        )}
+      </div>
+      {(t.status === 'completed' || t.validation) && (
+        <p className="result-line" title={t.validation ?? t.outcome ?? ''}>
+          {t.validation ? `Validation: ${t.validation}` : `Outcome: ${t.outcome ?? 'Not provided'}`}
+        </p>
+      )}
+      <div className="card-meta">
+        <span>
+          <Icon name="machine" size={13} />
+          {t.machine}
+        </span>
+        <span title="Time between launcher start and end; ongoing runs use the current time">
+          <Icon name="clock" size={13} />
+          {duration((t.endedAt ? Date.parse(t.endedAt) : now) - Date.parse(t.startedAt))} elapsed
+        </span>
+        <span>{duration(now - Date.parse(t.activityAt))} since activity</span>
+      </div>
+      <footer className="card-footer">
+        <Connection task={t} collector={collector} now={now} timeout={timeout} />
+        <button onClick={onOpen}>
+          View details <Icon name="chevron" size={14} />
+        </button>
+      </footer>
+    </article>
+  );
+}
+type Page = { events: TaskEvent[]; nextCursor: number | null; omitted: number };
+function EventContent({ e }: { e: TaskEvent }) {
+  const d = e.data;
+  switch (d.kind) {
+    case 'created':
+      return <p>Monitoring started for {d.title}.</p>;
+    case 'thread':
+      return <p className="mono">Thread {d.threadId}</p>;
+    case 'started':
+      return <p>Codex turn started.</p>;
+    case 'progress':
+    case 'input':
+    case 'error':
+    case 'notice':
+      return <p className="preserve-text">{d.text}</p>;
+    case 'report':
+      return (
+        <>
+          <p className="preserve-text">{d.text}</p>
+          <small>Reported locally{d.status ? ` · ${labels[d.status]}` : ''}</small>
+          {d.validation && <p>Validation: {d.validation}</p>}
+        </>
+      );
+    case 'plan':
+      return (
+        <ul className="plan-list">
+          {d.milestones.map((m, i) => (
+            <li key={i}>
+              <span>{m.completed ? '✓' : '○'}</span>
+              {m.text}
+            </li>
+          ))}
+        </ul>
+      );
+    case 'command':
+      return (
+        <>
+          <pre className="command">{d.command}</pre>
+          <div className="command-status">
+            {d.status}
+            {d.exitCode !== null ? ` · exit ${d.exitCode}` : ''}
+          </div>
+          {d.output && <pre className="output">{d.output}</pre>}
+          {d.truncated && <small>Output omitted or truncated by collector limits.</small>}
+        </>
+      );
+    case 'files':
+      return (
+        <>
+          <p>File changes · {d.status}</p>
+          <ul className="file-list">
+            {d.changes.map((c, i) => (
+              <li key={i}>
+                <span>{c.kind}</span>
+                <code>{c.path}</code>
+              </li>
+            ))}
+          </ul>
+        </>
+      );
+    case 'turn-ended':
+      return (
+        <p>
+          {d.failed
+            ? `Turn failed: ${d.message ?? 'No details provided'}`
+            : 'Model turn ended. Overall task completion is not confirmed.'}
+        </p>
+      );
+    case 'run-ended':
+      return (
+        <p>
+          {d.interrupted
+            ? 'Launcher interrupted. Codex execution state may be unknown.'
+            : `Codex process ended with exit code ${d.exitCode ?? 'unknown'}.`}
+        </p>
+      );
+  }
+}
+function TaskDetail({ task, close }: { task: Task; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [tab, setTab] = useState('timeline');
+  const [before, setBefore] = useState<number | null>(null);
+  const [page, setPage] = useState<Page | null>(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  useEffect(() => {
+    const abort = new AbortController();
+    setLoading(true);
+    setError('');
+    api<Page>(`/api/tasks/${task.id}/events${before ? `?before=${before}` : ''}`, {
+      signal: abort.signal,
+    })
+      .then(setPage)
+      .catch((e) => {
+        if (!abort.signal.aborted) setError(e.message);
+      })
+      .finally(() => {
+        if (!abort.signal.aborted) setLoading(false);
+      });
+    return () => abort.abort();
+  }, [task.id, task.lastSeq, before]);
+  const visible = page?.events.filter(
+    (e) =>
+      tab === 'timeline' ||
+      (tab === 'commands'
+        ? e.data.kind === 'command'
+        : tab === 'files'
+          ? e.data.kind === 'files'
+          : e.data.kind === 'error' || (e.data.kind === 'turn-ended' && e.data.failed)),
+  );
+  return (
+    <dialog
+      ref={dialog}
+      className="task-dialog"
+      onCancel={close}
+      onClick={(e) => {
+        if (e.target === dialog.current) close();
+      }}
+      aria-labelledby="detail-title"
+    >
+      <div className="detail-shell">
+        <header className="detail-header">
+          <div className="detail-top">
+            <span className="eyebrow">TASK DETAILS {task.demo && '· DEMO DATA'}</span>
+            <button className="icon-button" onClick={close} aria-label="Close details">
+              <Icon name="close" />
+            </button>
+          </div>
+          <h2 id="detail-title">{task.title}</h2>
+          <Badge status={task.status} />
+          <p>{task.objective}</p>
+        </header>
+        <div className="detail-body">
+          <section className="detail-summary">
+            <span className="eyebrow">WHERE THINGS STAND</span>
+            <h3>{task.stage}</h3>
+            <p className="preserve-text">{task.latestProgress ?? 'No progress update provided.'}</p>
+            <dl>
+              <dt>Input requested</dt>
+              <dd>
+                {task.input ?? 'Not reported. Exec does not provide interactive approval prompts.'}
+              </dd>
+              <dt>Outcome / latest Codex message</dt>
+              <dd className="preserve-text">{task.outcome ?? 'Not provided'}</dd>
+              <dt>Validation</dt>
+              <dd>
+                {task.validation ??
+                  'Not provided. Successful commands alone do not confirm validation.'}
+              </dd>
+            </dl>
+            {task.milestones && (
+              <>
+                <h4>Reported milestones</h4>
+                <ul className="plan-list">
+                  {task.milestones.map((m, i) => (
+                    <li key={i}>
+                      <span>{m.completed ? '✓' : '○'}</span>
+                      {m.text}
+                      <small>{m.completed ? 'Complete' : 'Remaining'}</small>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {!!task.missingEvents && (
+              <p className="warning">
+                {task.missingEvents} event(s) missing after queue overflow or delivery gaps. Some
+                intermediate progress is unavailable.
+              </p>
+            )}
+          </section>
+          <div className="detail-tabs" role="tablist" aria-label="Event type">
+            {['timeline', 'commands', 'files', 'errors'].map((t) => (
+              <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>
+                {t}
+              </button>
+            ))}
+          </div>
+          <div className="timeline" aria-busy={loading}>
+            {error && <p className="warning">{error}</p>}
+            {page?.omitted ? (
+              <p className="muted">
+                {page.omitted} older event payloads expired under retention limits.
+              </p>
+            ) : null}
+            <p className="timeline-caption">
+              Newest first ·{' '}
+              {tab === 'timeline' ? '40 events per page' : 'Filtered within this page of events'}
+            </p>
+            {visible?.map((e) => (
+              <article className={`timeline-event ${e.data.kind}`} key={e.id}>
+                <div className="event-meta">
+                  <span>{e.data.kind.replaceAll('-', ' ')}</span>
+                  <time dateTime={e.at}>{new Date(e.at).toLocaleString()}</time>
+                </div>
+                <EventContent e={e} />
+              </article>
+            ))}
+            {visible?.length === 0 && (
+              <p className="empty-mini">No {tab === 'timeline' ? 'events' : tab} on this page.</p>
+            )}
+            <div className="pagination">
+              <button disabled={before === null || loading} onClick={() => setBefore(null)}>
+                Latest events
+              </button>
+              <button
+                disabled={!page?.nextCursor || loading}
+                onClick={() => setBefore(page!.nextCursor)}
+              >
+                Older events <Icon name="chevron" size={14} />
+              </button>
+            </div>
+          </div>
+          <p className="detail-footnote">
+            Task ID <code>{task.id}</code>
+            <br />
+            Monitoring only. Continue execution and respond to Codex on {task.machine}.
+          </p>
+        </div>
+      </div>
+    </dialog>
+  );
+}
+function App() {
+  const [auth, setAuth] = useState<AuthState | null>(null);
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [feed, setFeed] = useState('connecting');
+  const [clock, setClock] = useState(Date.now());
+  const offset = useRef(0);
+  const [view, setView] = useState('active');
+  const [section, setSection] = useState('tasks');
+  const [query, setQuery] = useState('');
+  const [machine, setMachine] = useState('all');
+  const [selected, setSelected] = useState<string | null>(null);
+  const [openedTask, setOpenedTask] = useState<Task | null>(null);
+  const [taskError, setTaskError] = useState('');
+  const [setup, setSetup] = useState(false);
+  const previousTarget = useRef(target());
+  const [connectionVersion, setConnectionVersion] = useState(0);
+  const [launch, setLaunch] = useState<ResumeTarget | null>(null);
+  useEffect(() => {
+    if (!selected || snapshot?.tasks.some((t) => t.id === selected)) return;
+    const abort = new AbortController();
+    setTaskError('');
+    api<Task>(`/api/tasks/${selected}`, { signal: abort.signal })
+      .then(setOpenedTask)
+      .catch((cause) => {
+        if (!abort.signal.aborted && cause.message !== 'Task not found')
+          setTaskError(cause.message);
+      });
+    return () => abort.abort();
+  }, [selected, snapshot?.tasks]);
+  const checkAuth = () => {
+    api<AuthState>('/api/auth')
+      .then(setAuth)
+      .catch(() => {
+        setFeed('reconnecting');
+        setSetup(true);
+      });
+  };
+  useEffect(checkAuth, []);
+  useEffect(() => {
+    const id = setInterval(() => setClock(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  useEffect(() => {
+    if (!auth?.authenticated || setup) return;
+    return subscribe(
+      (event, data) => {
+        if (event === 'snapshot') {
+          const next: Snapshot = JSON.parse(data);
+          offset.current = Date.parse(next.now) - Date.now();
+          setSnapshot(next);
+        }
+      },
+      setFeed,
+      checkAuth,
+    );
+  }, [auth?.authenticated, setup, connectionVersion]);
+  if (setup || (auth && !auth.authenticated))
+    return (
+      <Landing
+        initialAddress={auth ? target() : undefined}
+        onConnected={(next) => {
+          previousTarget.current = target();
+          window.scrollTo(0, 0);
+          setSection('tasks');
+          setView('active');
+          setQuery('');
+          setMachine('all');
+          setAuth(next);
+          setTaskError('');
+          setLaunch(null);
+          setSnapshot(null);
+          setSelected(null);
+          setOpenedTask(null);
+          setSetup(false);
+          setConnectionVersion((v) => v + 1);
+        }}
+        onBack={
+          auth?.authenticated
+            ? () => {
+                setTarget(previousTarget.current);
+                setSetup(false);
+                setConnectionVersion((v) => v + 1);
+              }
+            : undefined
+        }
+      />
+    );
+  const now = clock + offset.current;
+  if (!auth)
+    return (
+      <div className="loading-screen">
+        {feed === 'reconnecting' ? (
+          <>
+            <p>Dashboard unavailable.</p>
+            <button onClick={checkAuth}>Retry connection</button>
+          </>
+        ) : (
+          'Connecting to your dashboard…'
+        )}
+      </div>
+    );
+  const tasks = snapshot?.tasks ?? [],
+    collectors = snapshot?.collectors ?? [],
+    timeout = snapshot?.heartbeatTimeoutMs ?? 35000;
+  const collectorFor = (t: Task) => collectors.find((c) => c.id === t.collectorId);
+  const active = tasks.filter((t) => t.status === 'running' || t.status === 'needs_input');
+  const needs = tasks.filter((t) => attention(t, collectorFor(t), now, timeout));
+  const finished = tasks.filter((t) => ['completed', 'failed', 'interrupted'].includes(t.status));
+  const list = (
+    view === 'active'
+      ? active
+      : view === 'attention'
+        ? needs
+        : view === 'finished'
+          ? finished
+          : tasks
+  )
+    .filter(
+      (t) =>
+        (machine === 'all' || t.machine === machine) &&
+        `${t.title} ${t.objective} ${t.project} ${t.machine}`
+          .toLowerCase()
+          .includes(query.toLowerCase()),
+    )
+    .sort((a, b) => a.startedAt.localeCompare(b.startedAt) || a.id.localeCompare(b.id));
+  const selectedTask =
+    tasks.find((t) => t.id === selected) ?? (openedTask?.id === selected ? openedTask : undefined);
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <a className="brand" href="/" aria-label="Codex Status home">
+          <span className="brand-mark">
+            <Icon name="pulse" />
+          </span>
+          codex<span className="brand-light">status</span>
+        </a>
+        <div className="workspace-label">PERSONAL WORKSPACE</div>
+        <nav>
+          {[
+            ['tasks', 'grid', 'Overview'],
+            ['sessions', 'terminal', 'Sessions'],
+            ['machines', 'machine', 'Machines'],
+            ['guide', 'book', 'Connection guide'],
+          ].map(([key, icon, label]) => (
+            <button
+              key={key}
+              className={section === key ? 'nav-active' : ''}
+              onClick={() => setSection(key)}
+            >
+              <Icon name={icon} size={18} />
+              {label}
+              {key === 'tasks' && <span className="nav-count">{tasks.length}</span>}
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-note">
+          <div className="note-icon">
+            <Icon name="pulse" />
+          </div>
+          <strong>
+            Less noise.
+            <br />
+            More perspective.
+          </strong>
+          <p>Your task summaries stay in place as the details arrive.</p>
+        </div>
+        <div className="sidebar-bottom">
+          <span className="avatar">P</span>
+          <div>
+            Personal dashboard
+            <small>{auth.canExecute ? 'Exec tasks & monitoring' : 'Monitoring only'}</small>
+          </div>
+        </div>
+      </aside>
+      <div className="main-shell">
+        <header className="topbar">
+          <div className="breadcrumb">
+            <button className="machine-switch" onClick={() => setSetup(true)}>
+              {auth.machine ?? 'Switch machine'}
+            </button>{' '}
+            <span>/</span>
+            <strong>
+              {section === 'tasks'
+                ? 'Overview'
+                : section === 'machines'
+                  ? 'Machines'
+                  : section === 'sessions'
+                    ? 'Sessions'
+                    : 'Connection guide'}
+            </strong>
+          </div>
+          <span className={`feed-status ${feed}`} role="status">
+            <span className="dot" />
+            {feed === 'live'
+              ? 'Live updates'
+              : feed === 'reconnecting'
+                ? 'Reconnecting to dashboard'
+                : 'Connecting…'}
+          </span>
+        </header>
+        <main>
+          <div className="page-heading">
+            <div>
+              <div className="eyebrow">CODEX AT A GLANCE</div>
+              <h1>
+                {section === 'tasks'
+                  ? 'Your work, in view.'
+                  : section === 'machines'
+                    ? 'Every machine, connected.'
+                    : section === 'sessions'
+                      ? 'All your Codex sessions.'
+                      : 'Bring your tasks into view.'}
+              </h1>
+              <p>
+                {section === 'tasks'
+                  ? 'The big picture, without the terminal noise.'
+                  : section === 'machines'
+                    ? 'Collector connectivity is independent of task activity.'
+                    : section === 'sessions'
+                      ? 'Browse saved conversations across every connected machine.'
+                      : 'Launch locally. Follow along from anywhere.'}
+              </p>
+            </div>
+            {auth.canExecute && (
+              <button className="new-task-button" onClick={() => setLaunch({})}>
+                + New task
+              </button>
+            )}
+            <div className="date-label">
+              {new Date(now).toLocaleDateString(undefined, {
+                weekday: 'short',
+                month: 'short',
+                day: 'numeric',
+              })}
+              <span>Personal workspace</span>
+            </div>
+          </div>
+          {selected && !selectedTask && (
+            <p className="setup-status">
+              Waiting for task events from the collector…{' '}
+              <button onClick={() => setSelected(null)}>Dismiss</button>
+            </p>
+          )}
+          {taskError && <p className="warning">{taskError}</p>}
+          {feed !== 'live' && snapshot && (
+            <div className="banner warning">
+              Dashboard connection interrupted. Showing the last received state while reconnecting.
+            </div>
+          )}
+          {tasks.some((t) => t.demo) && (
+            <div className="demo-banner">
+              <span className="demo-label">DEMO</span>
+              <span>
+                Sample tasks are included for preview. Each is labeled; machine heartbeats are
+                simulated.
+              </span>
+            </div>
+          )}
+          {section === 'tasks' ? (
+            <>
+              <div className="stats-grid">
+                {[
+                  {
+                    name: 'In progress',
+                    count: tasks.filter((t) => t.status === 'running').length,
+                    icon: 'pulse',
+                    tone: 'teal',
+                    filter: 'active',
+                  },
+                  {
+                    name: 'Input requested',
+                    count: tasks.filter((t) => t.status === 'needs_input').length,
+                    icon: 'alert',
+                    tone: 'amber',
+                    filter: 'attention',
+                  },
+                  {
+                    name: 'Review outcome',
+                    count: tasks.filter((t) => t.status === 'review').length,
+                    icon: 'clock',
+                    tone: 'purple',
+                    filter: 'attention',
+                  },
+                  {
+                    name: 'Completed',
+                    count: tasks.filter((t) => t.status === 'completed').length,
+                    icon: 'check',
+                    tone: 'gray',
+                    filter: 'finished',
+                  },
+                ].map((s) => (
+                  <button className="stat" key={s.name} onClick={() => setView(s.filter)}>
+                    <span className={`stat-icon ${s.tone}`}>
+                      <Icon name={s.icon} />
+                    </span>
+                    <span>
+                      <span className="stat-label">{s.name}</span>
+                      <strong>{s.count.toString().padStart(2, '0')}</strong>
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <div className="tasks-toolbar">
+                <div className="view-tabs" aria-label="Task views">
+                  {[
+                    ['active', 'Active', active.length],
+                    ['attention', 'Needs attention', needs.length],
+                    ['finished', 'Finished', finished.length],
+                    ['all', 'All tasks', tasks.length],
+                  ].map(([key, label, count]) => (
+                    <button
+                      key={key}
+                      className={view === key ? 'selected' : ''}
+                      aria-pressed={view === key}
+                      onClick={() => setView(String(key))}
+                    >
+                      {label}
+                      <span>{count}</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="filters">
+                  <label className="search">
+                    <Icon name="search" size={16} />
+                    <input
+                      placeholder="Search tasks…"
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      aria-label="Search tasks"
+                    />
+                  </label>
+                  <select
+                    value={machine}
+                    onChange={(e) => setMachine(e.target.value)}
+                    aria-label="Filter by machine"
+                  >
+                    <option value="all">All machines</option>
+                    {[...new Set(tasks.map((t) => t.machine))].sort().map((m) => (
+                      <option key={m}>{m}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="list-caption">
+                <span>
+                  {view === 'active'
+                    ? 'Work in progress'
+                    : view === 'attention'
+                      ? 'Ready for your attention'
+                      : view === 'finished'
+                        ? 'Ended runs & reported completions'
+                        : 'All monitored tasks'}
+                </span>
+                <span>
+                  {list.length} {list.length === 1 ? 'task' : 'tasks'} · ordered by start time
+                </span>
+              </div>
+              {snapshot?.tasksTruncated && (
+                <p className="warning">
+                  Showing the 500 most recently started tasks. Older tasks remain in the database.
+                </p>
+              )}
+              <div className="task-grid">
+                {list.map((t) => (
+                  <TaskCard
+                    key={t.id}
+                    task={t}
+                    collector={collectorFor(t)}
+                    now={now}
+                    timeout={timeout}
+                    onOpen={() => setSelected(t.id)}
+                  />
+                ))}
+              </div>
+              {list.length === 0 && (
+                <div className="empty-state">
+                  <span>
+                    <Icon name="grid" size={28} />
+                  </span>
+                  <h2>{query ? 'No matching tasks' : 'A clear view, ready for work.'}</h2>
+                  <p>
+                    {query
+                      ? 'Try another search or machine filter.'
+                      : 'Tasks launched through the collector appear here. Turn-ended tasks await review in Needs attention.'}
+                  </p>
+                  <button onClick={() => (query ? setQuery('') : setSection('guide'))}>
+                    {query ? 'Clear search' : 'Open connection guide'}
+                    <Icon name="chevron" size={14} />
+                  </button>
+                </div>
+              )}
+              <p className="overview-footnote">
+                <Icon name="pulse" size={14} /> Quiet doesn’t mean stuck. Activity, connection, and
+                completion are tracked separately.
+              </p>
+            </>
+          ) : section === 'sessions' ? (
+            <Sessions
+              collectors={collectors}
+              executionCollectorId={auth.canExecute ? auth.collectorId : undefined}
+              onResume={
+                auth.canExecute
+                  ? (session) => setLaunch({ sessionId: session.id, title: session.title })
+                  : undefined
+              }
+              onTask={(id) => {
+                setSelected(id);
+                setSection('tasks');
+              }}
+            />
+          ) : section === 'machines' ? (
+            <div className="machine-grid">
+              {collectors.map((c) => (
+                <article className="info-card" key={c.id}>
+                  <Icon name="machine" size={28} />
+                  <h2>{c.machine}</h2>
+                  <span className={`connection ${connection(c, now, timeout)}`}>
+                    <span className="dot" />
+                    {connection(c, now, timeout)}
+                  </span>
+                  <dl>
+                    <dt>Last heartbeat</dt>
+                    <dd>
+                      {c.lastHeartbeat
+                        ? `${duration(now - Date.parse(c.lastHeartbeat))} ago`
+                        : 'Never received'}
+                    </dd>
+                    <dt>Queued events</dt>
+                    <dd>{c.queued}</dd>
+                    <dt>Dropped events</dt>
+                    <dd>{c.dropped}</dd>
+                  </dl>
+                  <small>{c.id.startsWith('demo-') ? 'DEMO · simulated machine' : c.id}</small>
+                </article>
+              ))}
+              {collectors.length === 0 && (
+                <p>
+                  No collectors have sent a heartbeat. Start the collector daemon on your Codex
+                  machine.
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="guide">
+              <article className="info-card">
+                <span className="step-number">01</span>
+                <h2>Connect a machine</h2>
+                <p>
+                  Configure its backend address and unique collector credentials in{' '}
+                  <code>.collector.env</code>. Keep this file private.
+                </p>
+                <pre>npm run collector -- daemon</pre>
+              </article>
+              <article className="info-card">
+                <span className="step-number">02</span>
+                <h2>Launch a monitored task</h2>
+                <p>
+                  Submit a one-prompt new or resumed Codex exec run here, or launch it from the
+                  machine’s terminal.
+                </p>
+                <pre>
+                  {
+                    'npm run collector -- new --prompt-file task.txt -- --dangerously-bypass-approvals-and-sandbox\n\nnpm run collector -- resume SESSION_ID --prompt-file follow-up.txt -- --dangerously-bypass-approvals-and-sandbox'
+                  }
+                </pre>
+              </article>
+              <article className="info-card">
+                <span className="step-number">03</span>
+                <h2>Follow the progress here</h2>
+                <p>
+                  Open a task for messages, reported milestones, commands, file changes, and errors.
+                  Execution and decisions stay on the Codex machine.
+                </p>
+                <p>
+                  Wrapped new and resumed sessions stream live updates. The Sessions page also lists
+                  saved CLI, IDE, exec and archived sessions. Viewing stored history never resumes a
+                  session. A finished turn still waits for outcome review.
+                </p>
+                <p>
+                  See the project README for setup, local reports, privacy controls, and Cloudflare
+                  deployment.
+                </p>
+              </article>
+            </div>
+          )}
+        </main>
+        <footer className="page-footer">
+          <span>
+            <span className="tiny-brand">⌁</span> codex status
+          </span>
+          <span>Built for a little more clarity.</span>
+          <button
+            onClick={async () => {
+              if (auth.mode === 'cloudflare') location.href = '/cdn-cgi/access/logout';
+              else {
+                await api('/api/logout', { method: 'POST' });
+                clearSession();
+                setSetup(true);
+                setAuth({ ...auth, authenticated: false });
+                setSnapshot(null);
+              }
+            }}
+          >
+            Sign out
+          </button>
+        </footer>
+      </div>
+      {launch && (
+        <RunForm
+          auth={auth}
+          target={launch}
+          onClose={() => setLaunch(null)}
+          onTask={(id) => setSelected(id)}
+        />
+      )}
+      {selectedTask && <TaskDetail task={selectedTask} close={() => setSelected(null)} />}
+    </div>
+  );
+}
+createRoot(document.getElementById('root')!).render(<App />);

@@ -1,0 +1,184 @@
+import { chromium, expect } from '@playwright/test';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve, join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { buildApp } from '../src/server/app.js';
+import { seedDemo } from '../src/server/demo-data.js';
+import type { TaskEvent } from '../src/shared/events.js';
+import { SessionStore } from '../src/server/sessions.js';
+import { historyPage } from '../src/collector/catalog.js';
+
+const dir = mkdtempSync(join(tmpdir(), 'codex-browser-'));
+const password = randomUUID();
+const { app, store } = await buildApp({
+  mode: 'local',
+  viewerPassword: password,
+  sessionSecret: randomUUID(),
+  collectors: { test: randomUUID() },
+  dbPath: join(dir, 'test.sqlite'),
+  webRoot: resolve('web-dist'),
+});
+seedDemo(store);
+const catalog = new SessionStore(store);
+store.heartbeat('test', 'fixture-laptop', 0, 0);
+catalog.ingest(
+  'test',
+  randomUUID(),
+  Array.from({ length: 75 }, (_, i) => ({
+    id: randomUUID(),
+    title: `Session ${String(i).padStart(3, '0')}`,
+    preview: 'A saved conversation from a normal Codex terminal.',
+    project: 'fixture-project',
+    machine: 'fixture-laptop',
+    source: i % 2 ? 'cli' : 'exec',
+    archived: i % 3 === 0,
+    createdAt: new Date(1700000000000 + i * 1000).toISOString(),
+    updatedAt: new Date(1700000000000 + i * 1000).toISOString(),
+  })),
+  true,
+);
+const historyFixture = {
+  thread: {
+    turns: [
+      {
+        id: 'fixture-turn',
+        status: 'completed',
+        completedAt: 1700000000,
+        items: Array.from({ length: 85 }, (_, i) => ({
+          id: `history-${i}`,
+          type: 'agentMessage',
+          text: `Historical message ${i} <script>window.__historyExecuted=true</script>`,
+        })),
+      },
+    ],
+  },
+};
+const historyWorker = setInterval(() => {
+  for (const job of catalog.poll('test'))
+    catalog.finish(
+      'test',
+      job.id,
+      historyPage(historyFixture, job.cursor, (s) => s, false),
+      null,
+    );
+}, 300);
+await app.listen({ host: '127.0.0.1', port: 0 });
+const { port } = app.server.address() as { port: number };
+const browser = await chromium.launch({ headless: true });
+mkdirSync('artifacts', { recursive: true });
+try {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1050 } });
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`http://127.0.0.1:${port}`);
+  await page.getByLabel('Dashboard password').fill(password);
+  await page.getByRole('button', { name: 'Open dashboard' }).click();
+  await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
+  await expect(page.locator('.task-card')).toHaveCount(3);
+  await page.screenshot({ path: 'artifacts/dashboard-desktop.png', fullPage: true });
+  const card = page.locator('[data-task-id="d0000000-0000-4000-8000-000000000001"]');
+  const initial = await card.boundingBox();
+  const id = 'd0000000-0000-4000-8000-000000000001';
+  const startSeq = store.task(id)!.lastSeq;
+  const output =
+    '<script>window.__logExecuted=true</script><img src=x onerror="window.__logExecuted=true">\n' +
+    'Large output line\n'.repeat(350);
+  const events: TaskEvent[] = Array.from({ length: 95 }, (_, i) => ({
+    version: 1,
+    id: randomUUID(),
+    taskId: id,
+    seq: startSeq + i + 1,
+    at: new Date().toISOString(),
+    data: {
+      kind: 'command',
+      itemId: `browser-${i}`,
+      command: `fixture command ${i}`,
+      output,
+      truncated: true,
+      status: 'completed',
+      exitCode: 0,
+    },
+  }));
+  store.ingest('demo-studio', events);
+  await expect(card.locator('.card-meta')).toContainText('0s since activity', { timeout: 5000 });
+  const after = await card.boundingBox();
+  expect(after?.y).toBe(initial?.y);
+  expect(after?.height).toBe(initial?.height);
+  await card.getByRole('button', { name: 'View details' }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.getByRole('tab', { name: 'commands', exact: true }).click();
+  await expect(page.locator('.timeline-event')).toHaveCount(40);
+  await expect(page.locator('.output').first()).toContainText('<script>');
+  expect(await page.evaluate(() => (window as any).__logExecuted)).toBeUndefined();
+  await page.getByRole('button', { name: 'Older events' }).click();
+  await expect(page.locator('.command').first()).toContainText('fixture command 54');
+  await expect(page.locator('.timeline-event')).toHaveCount(40);
+  await page.screenshot({ path: 'artifacts/dashboard-details.png' });
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.getByRole('button', { name: /^Needs attention/ }).click();
+  await expect(page.locator('.task-card')).toHaveCount(3);
+  await expect(
+    page.getByRole('button', { name: 'Give the reading list a fresh start' }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: /^Finished/ }).click();
+  await expect(page.locator('.task-card')).toHaveCount(1);
+  await page.getByRole('button', { name: /^All tasks/ }).click();
+  await page.getByRole('textbox', { name: 'Search tasks' }).fill('backup');
+  await expect(page.locator('.task-card')).toHaveCount(1);
+  await page.getByRole('textbox', { name: 'Search tasks' }).fill('');
+  await page.getByRole('button', { name: /^Active/ }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await page.screenshot({ path: 'artifacts/dashboard-mobile.png', fullPage: true });
+  await page.locator('.task-card').first().getByRole('button', { name: 'View details' }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.getByRole('button', { name: 'Close details' }).click();
+  await page.getByRole('button', { name: 'Machines', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Every machine, connected.' })).toBeVisible();
+  await page.getByRole('button', { name: 'Connection guide', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Launch a monitored task' })).toBeVisible();
+  await page.getByRole('button', { name: 'Sessions', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'All your Codex sessions.' })).toBeVisible();
+  await expect(page.locator('.session-row')).toHaveCount(40);
+  await page.setViewportSize({ width: 1440, height: 1050 });
+  await page.screenshot({ path: 'artifacts/sessions-desktop.png', fullPage: true });
+  await page.getByRole('button', { name: 'Older sessions', exact: true }).click();
+  await expect(page.locator('.session-row')).toHaveCount(35);
+  await page.getByRole('textbox', { name: 'Search sessions' }).fill('Session 005');
+  await expect(page.locator('.session-row')).toHaveCount(1);
+  await page.getByRole('button', { name: 'View session →', exact: true }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(page.locator('.timeline-event')).toHaveCount(40);
+  await expect(page.locator('.timeline-event').first()).toContainText('Historical message 84');
+  expect(await page.evaluate(() => (window as any).__historyExecuted)).toBeUndefined();
+  await page.getByRole('button', { name: 'Older messages', exact: true }).click();
+  await expect(page.locator('.timeline-event').first()).toContainText('Historical message 44', {
+    timeout: 15000,
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await page.screenshot({ path: 'artifacts/session-history-mobile.png' });
+  await page.getByRole('button', { name: 'Close session', exact: true }).click();
+  await context.setOffline(true);
+  await expect(page.getByRole('status')).toContainText('Reconnecting', { timeout: 20000 });
+  await context.setOffline(false);
+  await expect(page.getByRole('status')).toHaveText('Live updates', { timeout: 15000 });
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(page.getByLabel('Dashboard password')).toBeVisible();
+  expect(errors).toEqual([]);
+  console.log(
+    'Browser PASS: task flow, session catalog pagination/search, stored-history pages, text-only logs, desktop/mobile, offline/reconnect and logout. Screenshots in artifacts/.',
+  );
+} finally {
+  clearInterval(historyWorker);
+  await browser.close();
+  await app.close();
+  rmSync(dir, { recursive: true, force: true });
+}

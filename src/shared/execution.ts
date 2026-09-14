@@ -1,0 +1,30 @@
+import { z } from 'zod';
+export const executionSchema = z
+  .object({
+    id: z.string().uuid(),
+    mode: z.enum(['new', 'resume']),
+    sessionId: z.string().uuid().optional(),
+    prompt: z
+      .string()
+      .min(1)
+      .max(64000)
+      .refine((v) => v.trim().length > 0),
+    cwd: z.string().max(4000).optional(),
+    title: z.string().max(500).optional(),
+    objective: z.string().max(8000).optional(),
+    bypass: z.boolean().default(false),
+    sandbox: z.enum(['read-only', 'workspace-write']).default('workspace-write'),
+  })
+  .refine((v) => (v.mode === 'new' ? !!v.cwd : !!v.sessionId), {
+    message: 'New tasks require a directory; resume requires a session ID',
+  });
+export type ExecutionRequest = z.infer<typeof executionSchema>;
+export interface ExecutionRecord {
+  id: string;
+  mode: string;
+  status: 'starting' | 'running' | 'ended' | 'failed' | 'unknown';
+  taskId: string | null;
+  createdAt: string;
+  exitCode: number | null;
+  error?: string | null;
+}

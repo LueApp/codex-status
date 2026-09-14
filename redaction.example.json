@@ -1,0 +1,5 @@
+[
+  "/home/[^/\\s]+",
+  "[A-Za-z0-9._%+-]+@private\\.example\\.com",
+  "INTERNAL-[A-Z0-9-]+"
+]

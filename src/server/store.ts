@@ -1,0 +1,129 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { createHash } from 'node:crypto';
+import {
+  reduceTask,
+  type Collector,
+  type Snapshot,
+  type Task,
+  type TaskEvent,
+} from '../shared/events.js';
+
+export class Store {
+  db: DatabaseSync;
+  constructor(
+    path: string,
+    private retainedEvents = 1000,
+  ) {
+    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    this.db = new DatabaseSync(path, { timeout: 5000 });
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+      CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, collector TEXT NOT NULL, created TEXT NOT NULL, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, task TEXT NOT NULL, seq INTEGER NOT NULL, digest TEXT NOT NULL, json TEXT, UNIQUE(task, seq));
+      CREATE INDEX IF NOT EXISTS events_task_seq ON events(task, seq);
+      CREATE TABLE IF NOT EXISTS collectors (id TEXT PRIMARY KEY, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+      INSERT OR IGNORE INTO meta VALUES ('revision', 0);`);
+  }
+  task(id: string): Task | null {
+    const row = this.db.prepare('SELECT json FROM tasks WHERE id=?').get(id) as
+      { json: string } | undefined;
+    return row ? JSON.parse(row.json) : null;
+  }
+  revision() {
+    return Number(this.db.prepare("SELECT value FROM meta WHERE key='revision'").get()!.value);
+  }
+  changed() {
+    this.db.prepare("UPDATE meta SET value=value+1 WHERE key='revision'").run();
+  }
+  ingest(collectorId: string, events: TaskEvent[]) {
+    this.db.exec('BEGIN IMMEDIATE');
+    let accepted = 0;
+    try {
+      for (const e of [...events].sort(
+        (a, b) => a.taskId.localeCompare(b.taskId) || a.seq - b.seq,
+      )) {
+        let task = this.task(e.taskId);
+        if (task && task.collectorId !== collectorId)
+          throw new Error('Task belongs to another collector');
+        const json = JSON.stringify(e);
+        const digest = createHash('sha256').update(json).digest('hex');
+        const existing = this.db
+          .prepare('SELECT id,digest FROM events WHERE id=? OR (task=? AND seq=?)')
+          .get(e.id, e.taskId, e.seq);
+        if (existing) {
+          if (existing.id !== e.id || existing.digest !== digest)
+            throw new Error('Event identity conflict');
+          continue;
+        }
+        if (task && e.data.kind === 'created') throw new Error('Task already exists');
+        task = reduceTask(task, e, collectorId);
+        this.db
+          .prepare('INSERT INTO events VALUES (?,?,?,?,?)')
+          .run(e.id, e.taskId, e.seq, digest, json);
+        this.db
+          .prepare(
+            'INSERT INTO tasks VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET json=excluded.json',
+          )
+          .run(task.id, collectorId, task.startedAt, JSON.stringify(task));
+        // Keep deduplication identities after payload retention expires.
+        this.db
+          .prepare('UPDATE events SET json=NULL WHERE task=? AND seq < ?')
+          .run(task.id, Math.max(1, task.lastSeq - this.retainedEvents + 1));
+        accepted++;
+      }
+      if (accepted) this.changed();
+      this.db.exec('COMMIT');
+      return accepted;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  heartbeat(
+    id: string,
+    machine: string,
+    queued: number,
+    dropped: number,
+    now = new Date().toISOString(),
+  ) {
+    const c: Collector = { id, machine, lastHeartbeat: now, queued, dropped };
+    this.db
+      .prepare(
+        'INSERT INTO collectors VALUES (?,?) ON CONFLICT(id) DO UPDATE SET json=excluded.json',
+      )
+      .run(id, JSON.stringify(c));
+    this.changed();
+  }
+  snapshot(heartbeatTimeoutMs: number, now = new Date().toISOString()): Snapshot {
+    const rows = this.db
+      .prepare('SELECT json FROM tasks ORDER BY created DESC, id LIMIT 501')
+      .all() as { json: string }[];
+    return {
+      tasks: rows.slice(0, 500).map((r) => JSON.parse(r.json)),
+      collectors: (
+        this.db.prepare('SELECT json FROM collectors ORDER BY id').all() as { json: string }[]
+      ).map((r) => JSON.parse(r.json)),
+      now,
+      revision: this.revision(),
+      heartbeatTimeoutMs,
+      tasksTruncated: rows.length > 500,
+    };
+  }
+  timeline(id: string, before = Number.MAX_SAFE_INTEGER, limit = 40) {
+    const rows = this.db
+      .prepare(
+        'SELECT json FROM events WHERE task=? AND seq<? AND json IS NOT NULL ORDER BY seq DESC LIMIT ?',
+      )
+      .all(id, before, limit + 1) as { json: string }[];
+    const events: TaskEvent[] = rows.slice(0, limit).map((r) => JSON.parse(r.json));
+    const omitted = Number(
+      this.db.prepare('SELECT COUNT(*) AS n FROM events WHERE task=? AND json IS NULL').get(id)!.n,
+    );
+    return { events, nextCursor: rows.length > limit ? events.at(-1)!.seq : null, omitted };
+  }
+  close() {
+    this.db.close();
+  }
+}

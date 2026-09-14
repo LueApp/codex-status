@@ -1,0 +1,372 @@
+import Fastify from 'fastify';
+import staticPlugin from '@fastify/static';
+import { existsSync } from 'node:fs';
+import { z } from 'zod';
+import type { ServerResponse, OutgoingHttpHeaders } from 'node:http';
+import { eventSchema } from '../shared/events.js';
+import { createAuth, type AuthConfig } from './auth.js';
+import { Store } from './store.js';
+import { SessionStore } from './sessions.js';
+import { consumePairing, approvedPairingOrigin } from './pairing.js';
+import { serviceOrigin } from '../shared/connection.js';
+import { executionSchema } from '../shared/execution.js';
+import { Executions, type ExecutionConfig } from './execution.js';
+import {
+  sessionSchema,
+  sessionIdSchema,
+  historyCursorSchema,
+  historyPageSchema,
+} from '../shared/sessions.js';
+
+export interface AppConfig extends AuthConfig {
+  dbPath: string;
+  webRoot?: string;
+  heartbeatTimeoutMs?: number;
+  secureCookie?: boolean;
+  allowedOrigins?: string[];
+  allowedHosts?: string[];
+  pairingPath?: string;
+  execution?: ExecutionConfig;
+}
+export async function buildApp(config: AppConfig) {
+  const app = Fastify({ logger: false, bodyLimit: 1024 * 1024, requestTimeout: 15000 });
+  const store = new Store(config.dbPath);
+  const sessions = new SessionStore(store);
+  const historyCleanup = setInterval(() => sessions.pruneHistory(), 60000);
+  const auth = createAuth(config);
+  const origins = new Set((config.allowedOrigins ?? []).map(serviceOrigin));
+  const hosts = new Set(['localhost', '127.0.0.1', '[::1]', ...(config.allowedHosts ?? [])]);
+  const executions = config.execution ? new Executions(store, config.execution) : null;
+  const timeout = config.heartbeatTimeoutMs ?? 35000;
+  const clients = new Set<ServerResponse>();
+  let notifyTimer: ReturnType<typeof setTimeout> | undefined;
+  const snapshot = () => store.snapshot(timeout);
+  let lastRevision = store.revision();
+  const revisionTimer = setInterval(() => {
+    const current = store.revision();
+    if (current !== lastRevision) {
+      lastRevision = current;
+      broadcast();
+    }
+  }, 1000);
+  function broadcast() {
+    if (notifyTimer) return;
+    notifyTimer = setTimeout(() => {
+      notifyTimer = undefined;
+      const s = snapshot();
+      const message = `id: ${s.revision}\nevent: snapshot\ndata: ${JSON.stringify(s)}\n\n`;
+      for (const client of clients) {
+        if (client.writableLength > 2 * 1024 * 1024) client.destroy();
+        else client.write(message);
+      }
+    }, 100);
+  }
+  app.addHook('onRequest', async (req, reply) => {
+    let host: string;
+    try {
+      host = new URL(`http://${req.headers.host}`).hostname;
+    } catch {
+      return reply.code(400).send({ error: 'Invalid host' });
+    }
+    if (!hosts.has(host))
+      return reply.code(403).send({ error: 'Host is not authorized for this service' });
+    const origin = req.headers.origin;
+    if (origin && !origins.has(origin) && approvedPairingOrigin(config.pairingPath, origin))
+      origins.add(origin);
+    const self = `${req.protocol}://${req.headers.host}`;
+    if (origin && origin !== self && !origins.has(origin))
+      return reply
+        .code(403)
+        .send({
+          error:
+            'Website origin is not authorized. Connect with web2local on the service machine first.',
+        });
+    if (origin) {
+      reply
+        .header('Access-Control-Allow-Origin', origin)
+        .header('Vary', 'Origin')
+        .header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        .header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Codex-Status')
+        .header('Access-Control-Allow-Private-Network', 'true');
+    }
+    if (req.method === 'OPTIONS') return reply.code(204).send();
+    if (origin && origin !== self && req.method === 'POST' && req.headers['x-codex-status'] !== '1')
+      return reply.code(403).send({ error: 'Explicit application request required' });
+    reply
+      .header('Cache-Control', 'no-store')
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Referrer-Policy', 'no-referrer')
+      .header(
+        'Content-Security-Policy',
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' http://127.0.0.1:* http://localhost:* https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+      )
+      .header('X-Frame-Options', 'DENY');
+    const path = req.url.split('?')[0];
+    if (path === '/healthz' || path === '/api/health') return;
+    if (path.startsWith('/api/ingest/')) {
+      const id = await auth.collector(req);
+      if (!id) return reply.code(401).send({ error: 'Collector authentication required' });
+      (req as typeof req & { collectorId: string }).collectorId = id;
+      return;
+    }
+    if (path === '/api/login' || path === '/api/auth' || path === '/api/pair') return;
+    if (path.startsWith('/api/') && !(await auth.viewer(req)))
+      return reply.code(401).send({ error: 'Viewer authentication required' });
+  });
+  app.setErrorHandler((error, _req, reply) => {
+    reply
+      .code(error instanceof z.ZodError ? 400 : 500)
+      .send({ error: error instanceof z.ZodError ? 'Invalid request' : 'Request failed' });
+  });
+  app.get('/healthz', async () => {
+    store.revision();
+    return { ok: true };
+  });
+  app.get('/api/health', async () => ({ service: 'codex-status', version: '0.3.0' }));
+  app.get('/api/auth', async (req) => ({
+    authenticated: await auth.viewer(req),
+    mode: config.mode,
+    canExecute: !!config.execution?.enabled && (await auth.operator(req)),
+    collectorId: (await auth.viewer(req)) ? config.execution?.collectorId : undefined,
+    machine: (await auth.viewer(req)) ? config.execution?.machine : undefined,
+  }));
+  let attempts = 0,
+    resetAt = 0;
+  app.post('/api/login', async (req, reply) => {
+    const origin = req.headers.origin;
+    if (Date.now() > resetAt) {
+      attempts = 0;
+      resetAt = Date.now() + 60000;
+    }
+    if (++attempts > 10) return reply.code(429).send({ error: 'Try again in one minute' });
+    const { password } = z.object({ password: z.string().max(1024) }).parse(req.body);
+    const token = await auth.login(
+      password,
+      origin && origin !== `${req.protocol}://${req.headers.host}` ? origin : undefined,
+    );
+    if (!token) return reply.code(401).send({ error: 'Sign-in failed' });
+    reply.header(
+      'Set-Cookie',
+      `dashboard_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200${config.secureCookie ? '; Secure' : ''}`,
+    );
+    return { ok: true, session: token };
+  });
+  app.post('/api/pair', async (req, reply) => {
+    const { secret } = z.object({ secret: z.string().max(128) }).parse(req.body);
+    if (config.mode !== 'local' || !consumePairing(config.pairingPath, req.headers.origin, secret))
+      return reply
+        .code(401)
+        .send({
+          error:
+            'Pairing unavailable or expired. Start/connect with web2local again, or use the service password.',
+        });
+    const token = await auth.issue(req.headers.origin);
+    return { ok: true, session: token };
+  });
+  app.get('/api/executions', async () => ({ executions: executions?.list() ?? [] }));
+  app.post('/api/executions', async (req, reply) => {
+    if (!executions || !config.execution?.enabled)
+      return reply.code(403).send({ error: 'Execution is disabled on this service' });
+    if (!(await auth.operator(req)))
+      return reply.code(403).send({ error: 'Operator access is required to run Codex' });
+    const body = executionSchema.parse(req.body);
+    try {
+      return executions.launch(body);
+    } catch {
+      return reply
+        .code(409)
+        .send({
+          error: 'Launch conflict or two active runs. Check existing runs before retrying.',
+        });
+    }
+  });
+  app.post('/api/logout', async (_req, reply) => {
+    reply.header('Set-Cookie', 'dashboard_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0');
+    return { ok: true };
+  });
+  app.get('/api/snapshot', async () => snapshot());
+  app.get('/api/tasks/:id', async (req, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    return store.task(id) ?? reply.code(404).send({ error: 'Task not found' });
+  });
+  app.get('/api/sessions', async (req) => {
+    const q = z
+      .object({
+        search: z.string().max(200).default(''),
+        collector: z.string().max(200).default(''),
+        archived: z.enum(['all', 'yes', 'no']).default('all'),
+        cursor: z.string().max(2000).optional(),
+      })
+      .parse(req.query);
+    let cursor = null;
+    if (q.cursor) {
+      let value: unknown;
+      try {
+        value = JSON.parse(q.cursor);
+      } catch {
+        throw new z.ZodError([]);
+      }
+      cursor = z
+        .object({
+          created: z.string().datetime(),
+          collector: z.string().max(200),
+          id: sessionIdSchema,
+        })
+        .parse(value);
+    }
+    return sessions.list(q.search, q.collector, q.archived, cursor);
+  });
+  app.post('/api/sessions/history', async (req, reply) => {
+    const body = z
+      .object({
+        collectorId: z.string().min(1).max(200),
+        sessionId: sessionIdSchema,
+        cursor: historyCursorSchema.default({ turn: 0, item: 0 }),
+        refresh: z.boolean().default(false),
+      })
+      .parse(req.body);
+    try {
+      const job = sessions.requestHistory(
+        body.collectorId,
+        body.sessionId,
+        body.cursor,
+        body.refresh,
+      );
+      return job ?? reply.code(404).send({ error: 'Session not found in the catalog' });
+    } catch {
+      return reply.code(429).send({ error: 'Too many history requests; try again later' });
+    }
+  });
+  app.get('/api/sessions/history/:id', async (req, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    return sessions.result(id) ?? reply.code(404).send({ error: 'History request not found' });
+  });
+  app.post('/api/ingest/sessions', async (req) => {
+    const body = z
+      .object({
+        scanId: z.string().uuid(),
+        sessions: z.array(sessionSchema).max(100),
+        final: z.boolean(),
+      })
+      .parse(req.body);
+    sessions.ingest(
+      (req as typeof req & { collectorId: string }).collectorId,
+      body.scanId,
+      body.sessions,
+      body.final,
+    );
+    broadcast();
+    return { ok: true };
+  });
+  app.post('/api/ingest/history/poll', async (req) => ({
+    jobs: sessions.poll((req as typeof req & { collectorId: string }).collectorId),
+  }));
+  app.post('/api/ingest/history/result', async (req, reply) => {
+    const body = z
+      .object({
+        id: z.string().uuid(),
+        page: historyPageSchema.nullable(),
+        error: z.string().max(500).nullable(),
+      })
+      .parse(req.body);
+    if (!body.page && !body.error)
+      return reply.code(400).send({ error: 'History result or error required' });
+    return sessions.finish(
+      (req as typeof req & { collectorId: string }).collectorId,
+      body.id,
+      body.page,
+      body.error,
+    )
+      ? { ok: true }
+      : reply.code(404).send({ error: 'History job not found for collector' });
+  });
+  app.get('/api/tasks/:id/events', async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const { before, limit } = z
+      .object({
+        before: z.coerce
+          .number()
+          .int()
+          .positive()
+          .max(Number.MAX_SAFE_INTEGER)
+          .default(Number.MAX_SAFE_INTEGER),
+        limit: z.coerce.number().int().min(1).max(100).default(40),
+      })
+      .parse(req.query);
+    return store.timeline(id, before, limit);
+  });
+  app.post('/api/ingest/events', async (req, reply) => {
+    const { events } = z.object({ events: z.array(eventSchema).min(1).max(50) }).parse(req.body);
+    if (events.some((e) => Date.parse(e.at) > Date.now() + 300000))
+      return reply
+        .code(400)
+        .send({ error: 'Event timestamp is too far in the future; check collector clock' });
+    try {
+      const accepted = store.ingest(
+        (req as typeof req & { collectorId: string }).collectorId,
+        events,
+      );
+      if (accepted) broadcast();
+      return { acknowledged: events.map((e) => e.id), accepted };
+    } catch {
+      return reply.code(409).send({ error: 'Event conflict or missing task creation' });
+    }
+  });
+  app.post('/api/ingest/heartbeat', async (req) => {
+    const b = z
+      .object({
+        machine: z.string().max(500),
+        queued: z.number().int().min(0),
+        dropped: z.number().int().min(0),
+      })
+      .parse(req.body);
+    store.heartbeat(
+      (req as typeof req & { collectorId: string }).collectorId,
+      b.machine,
+      b.queued,
+      b.dropped,
+    );
+    broadcast();
+    return { ok: true };
+  });
+  app.get('/api/events', async (req, reply) => {
+    if (clients.size >= 50) return reply.code(503).send({ error: 'Too many live viewers' });
+    reply.hijack();
+    const raw = reply.raw;
+    raw.writeHead(200, {
+      ...(reply.getHeaders() as OutgoingHttpHeaders),
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache, no-store',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    clients.add(raw);
+    const s = snapshot();
+    // A fresh persisted snapshot on every connection reconciles any Last-Event-ID gap.
+    raw.write(`retry: 2000\nid: ${s.revision}\nevent: snapshot\ndata: ${JSON.stringify(s)}\n\n`);
+    const ping = setInterval(() => {
+      if (!raw.write(`event: ping\ndata: ${Date.now()}\n\n`)) raw.destroy();
+    }, 15000);
+    // Recheck credentials on a new connection; don't let an SSE stream outlive auth indefinitely.
+    const expiry = setTimeout(() => raw.end(), 5 * 60000);
+    raw.on('close', () => {
+      clearInterval(ping);
+      clearTimeout(expiry);
+      clients.delete(raw);
+    });
+  });
+  if (config.webRoot && existsSync(config.webRoot)) {
+    await app.register(staticPlugin, { root: config.webRoot });
+  }
+  app.addHook('preClose', async () => {
+    for (const c of clients) c.end();
+  });
+  app.addHook('onClose', async () => {
+    clearInterval(revisionTimer);
+    clearInterval(historyCleanup);
+    if (notifyTimer) clearTimeout(notifyTimer);
+    executions?.detach();
+    store.close();
+  });
+  return { app, store };
+}

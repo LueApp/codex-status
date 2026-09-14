@@ -1,0 +1,110 @@
+import type { EventData } from '../shared/events.js';
+
+// Only this file knows the codex exec JSONL item/event vocabulary.
+export interface EventAdapter {
+  parse(raw: unknown): EventData[];
+}
+export class ExecAdapter implements EventAdapter {
+  constructor(
+    private captureOutput = false,
+    private maxOutput = 4000,
+  ) {}
+  parse(raw: unknown): EventData[] {
+    if (!raw || typeof raw !== 'object') return [];
+    const e = raw as Record<string, any>;
+    const str = (v: unknown, max = 8000) => (typeof v === 'string' ? v.slice(0, max) : '');
+    if (e.type === 'thread.started') return [{ kind: 'thread', threadId: str(e.thread_id, 500) }];
+    if (e.type === 'turn.started') return [{ kind: 'started' }];
+    if (e.type === 'turn.completed') return [{ kind: 'turn-ended', failed: false }];
+    if (e.type === 'turn.failed')
+      return [
+        { kind: 'turn-ended', failed: true, message: str(e.error?.message) || 'Codex turn failed' },
+      ];
+    if (e.type === 'error')
+      return [{ kind: 'error', text: str(e.message) || 'Codex reported an error' }];
+    if (
+      !['item.started', 'item.updated', 'item.completed'].includes(e.type) ||
+      !e.item ||
+      typeof e.item !== 'object'
+    )
+      return [];
+    const i = e.item;
+    switch (i.type) {
+      case 'agent_message':
+        return e.type === 'item.completed' ? [{ kind: 'progress', text: str(i.text) }] : [];
+      case 'command_execution': {
+        const output = typeof i.aggregated_output === 'string' ? i.aggregated_output : '';
+        return [
+          {
+            kind: 'command',
+            itemId: str(i.id, 500),
+            command: str(i.command, 4000),
+            output: this.captureOutput ? str(output, this.maxOutput) : '',
+            truncated: output.length > (this.captureOutput ? this.maxOutput : 0),
+            status: str(i.status, 500),
+            exitCode: Number.isInteger(i.exit_code) ? i.exit_code : null,
+          },
+        ];
+      }
+      case 'file_change':
+        return [
+          {
+            kind: 'files',
+            status: str(i.status, 500),
+            changes: Array.isArray(i.changes)
+              ? i.changes
+                  .slice(0, 100)
+                  .map((c: any) => ({ path: str(c?.path, 500), kind: str(c?.kind, 500) }))
+              : [],
+          },
+        ];
+      case 'todo_list':
+        return [
+          {
+            kind: 'plan',
+            milestones: Array.isArray(i.items)
+              ? i.items
+                  .slice(0, 50)
+                  .map((m: any) => ({ text: str(m?.text, 500), completed: m?.completed === true }))
+              : [],
+          },
+        ];
+      case 'error':
+        return [{ kind: 'error', text: str(i.message) || 'Codex item error' }];
+      // Reasoning, tool arguments/results, environment and raw diffs are intentionally omitted.
+      default:
+        return [];
+    }
+  }
+}
+
+// Reject oversize JSONL lines without accumulating arbitrarily large command output.
+export async function* boundedLines(
+  stream: AsyncIterable<Buffer | string>,
+  maxBytes = 1024 * 1024,
+): AsyncGenerator<string | null> {
+  let parts: Buffer[] = [],
+    size = 0,
+    dropping = false;
+  for await (const value of stream) {
+    const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
+    let offset = 0;
+    while (offset < chunk.length) {
+      const end = chunk.indexOf(10, offset);
+      const part = chunk.subarray(offset, end < 0 ? chunk.length : end);
+      size += part.length;
+      if (size > maxBytes) {
+        dropping = true;
+        parts = [];
+      }
+      if (!dropping) parts.push(part);
+      if (end < 0) break;
+      yield dropping ? null : Buffer.concat(parts).toString('utf8');
+      parts = [];
+      size = 0;
+      dropping = false;
+      offset = end + 1;
+    }
+  }
+  if (size) yield dropping ? null : Buffer.concat(parts).toString('utf8');
+}

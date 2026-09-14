@@ -1,0 +1,166 @@
+import { randomUUID } from 'node:crypto';
+import type { Store } from './store.js';
+import type {
+  HistoryCursor,
+  HistoryJob,
+  HistoryPage,
+  SavedSession,
+  SessionRow,
+} from '../shared/sessions.js';
+
+export class SessionStore {
+  constructor(private store: Store) {
+    store.db.exec(`
+      CREATE TABLE IF NOT EXISTS sessions (collector TEXT NOT NULL, id TEXT NOT NULL, created TEXT NOT NULL, json TEXT NOT NULL, scan TEXT NOT NULL, synced TEXT NOT NULL, PRIMARY KEY(collector,id));
+      CREATE INDEX IF NOT EXISTS sessions_order ON sessions(created DESC,collector DESC,id DESC);
+      CREATE TABLE IF NOT EXISTS session_sync (collector TEXT PRIMARY KEY, completed TEXT);
+      CREATE TABLE IF NOT EXISTS history_jobs (id TEXT PRIMARY KEY, collector TEXT NOT NULL, session TEXT NOT NULL, cursor TEXT NOT NULL, created INTEGER NOT NULL, claimed INTEGER NOT NULL DEFAULT 0, result TEXT, error TEXT);
+      CREATE INDEX IF NOT EXISTS history_jobs_collector ON history_jobs(collector,created);`);
+    this.pruneHistory();
+  }
+  pruneHistory() {
+    this.store.db.prepare('DELETE FROM history_jobs WHERE created<?').run(Date.now() - 10 * 60000);
+  }
+  ingest(collector: string, scanId: string, sessions: SavedSession[], final: boolean) {
+    const db = this.store.db,
+      now = new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const session of sessions)
+        db.prepare(
+          'INSERT INTO sessions VALUES (?,?,?,?,?,?) ON CONFLICT(collector,id) DO UPDATE SET created=excluded.created,json=excluded.json,scan=excluded.scan,synced=excluded.synced',
+        ).run(collector, session.id, session.createdAt, JSON.stringify(session), scanId, now);
+      if (final) {
+        db.prepare('DELETE FROM sessions WHERE collector=? AND scan<>?').run(collector, scanId);
+        db.prepare(
+          'INSERT INTO session_sync VALUES (?,?) ON CONFLICT(collector) DO UPDATE SET completed=excluded.completed',
+        ).run(collector, now);
+      }
+      this.store.changed();
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  list(
+    search: string,
+    collector: string,
+    archived: 'all' | 'yes' | 'no',
+    cursor: { created: string; collector: string; id: string } | null,
+  ) {
+    const filter = `(?='' OR collector=?) AND (?='all' OR json_extract(json,'$.archived')=?) AND (?='' OR (json_extract(json,'$.title') || ' ' || json_extract(json,'$.preview') || ' ' || json_extract(json,'$.project') || ' ' || id) LIKE ?)`;
+    const args = [
+      collector,
+      collector,
+      archived,
+      archived === 'yes' ? 1 : 0,
+      search,
+      `%${search}%`,
+    ];
+    const total = Number(
+      this.store.db.prepare(`SELECT COUNT(*) AS n FROM sessions WHERE ${filter}`).get(...args)!.n,
+    );
+    const cursorFilter = cursor ? ' AND (created,collector,id) < (?,?,?)' : '';
+    const rows = this.store.db
+      .prepare(
+        `SELECT * FROM sessions WHERE ${filter}${cursorFilter} ORDER BY created DESC,collector DESC,id DESC LIMIT 41`,
+      )
+      .all(...args, ...(cursor ? [cursor.created, cursor.collector, cursor.id] : [])) as {
+      collector: string;
+      id: string;
+      created: string;
+      json: string;
+      synced: string;
+    }[];
+    const sessions: SessionRow[] = rows.slice(0, 40).map((r) => {
+      const task = this.store.db
+        .prepare(
+          "SELECT id FROM tasks WHERE collector=? AND json_extract(json,'$.threadId')=? ORDER BY created DESC LIMIT 1",
+        )
+        .get(r.collector, r.id);
+      return {
+        ...JSON.parse(r.json),
+        collectorId: r.collector,
+        syncedAt: r.synced,
+        monitoredTaskId: (task?.id as string) ?? null,
+      };
+    });
+    const last = rows[39];
+    return {
+      sessions,
+      total,
+      nextCursor:
+        rows.length > 40 ? { created: last.created, collector: last.collector, id: last.id } : null,
+      syncs: this.store.db
+        .prepare(
+          'SELECT collector AS collectorId, completed AS completedAt FROM session_sync ORDER BY collector',
+        )
+        .all(),
+    };
+  }
+  requestHistory(collector: string, session: string, cursor: HistoryCursor, refresh = false) {
+    const db = this.store.db,
+      now = Date.now();
+    db.prepare('DELETE FROM history_jobs WHERE created<?').run(now - 10 * 60000);
+    if (!db.prepare('SELECT id FROM sessions WHERE collector=? AND id=?').get(collector, session))
+      return null;
+    const encoded = JSON.stringify(cursor);
+    const existing = db
+      .prepare(
+        'SELECT id FROM history_jobs WHERE collector=? AND session=? AND cursor=? AND created>? ORDER BY created DESC LIMIT 1',
+      )
+      .get(collector, session, encoded, now - 30000);
+    if (existing && !refresh) return { id: existing.id as string };
+    if (
+      Number(
+        db.prepare('SELECT COUNT(*) AS n FROM history_jobs WHERE collector=?').get(collector)!.n,
+      ) >= 100 ||
+      Number(db.prepare('SELECT COUNT(*) AS n FROM history_jobs').get()!.n) >= 200
+    )
+      throw new Error('Too many history requests');
+    const id = randomUUID();
+    db.prepare(
+      'INSERT INTO history_jobs(id,collector,session,cursor,created) VALUES (?,?,?,?,?)',
+    ).run(id, collector, session, encoded, now);
+    return { id };
+  }
+  poll(collector: string): HistoryJob[] {
+    const db = this.store.db,
+      now = Date.now();
+    const jobs = db
+      .prepare(
+        'SELECT id,session,cursor FROM history_jobs WHERE collector=? AND result IS NULL AND error IS NULL AND created>? AND claimed<? ORDER BY created LIMIT 2',
+      )
+      .all(collector, now - 120000, now - 30000) as {
+      id: string;
+      session: string;
+      cursor: string;
+    }[];
+    for (const j of jobs) db.prepare('UPDATE history_jobs SET claimed=? WHERE id=?').run(now, j.id);
+    return jobs.map((j) => ({ id: j.id, sessionId: j.session, cursor: JSON.parse(j.cursor) }));
+  }
+  finish(collector: string, id: string, result: HistoryPage | null, error: string | null) {
+    const done = this.store.db
+      .prepare('UPDATE history_jobs SET result=?,error=? WHERE id=? AND collector=?')
+      .run(result ? JSON.stringify(result) : null, error, id, collector);
+    return Number(done.changes) > 0;
+  }
+  result(id: string) {
+    const r = this.store.db
+      .prepare('SELECT created,result,error FROM history_jobs WHERE id=?')
+      .get(id);
+    if (!r) return null;
+    return {
+      status: r.result
+        ? 'ready'
+        : r.error
+          ? 'error'
+          : Date.now() - Number(r.created) > 120000
+            ? 'expired'
+            : 'pending',
+      page: r.result ? JSON.parse(r.result as string) : null,
+      error: r.error ?? null,
+    };
+  }
+}

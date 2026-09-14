@@ -1,0 +1,94 @@
+# Verification record
+
+Executed locally on 2026-09-13–14. The original workspace was empty; no existing application or Nextcloud installation was modified.
+
+## Current exec + public-site workflow (version 0.3.0)
+
+The late workflow preference selected `codex exec`, so the interactive prototype was removed. `new`/`run` execute one prompt through JSON mode; `resume SESSION_ID` executes a follow-up prompt through `codex exec resume --json`. The WebSocket/TUI dependency is no longer part of the runtime.
+
+Verified locally:
+
+- **24 automated tests** pass, including new/resume argument positioning, authentication, one-use/origin-bound pairing, CORS/Host checks, operator-only remote execution, duplicate launch IDs, prompts kept off child argv and execution records, and redaction of split startup diagnostics.
+- A **real exec new/resume check** completed in approximately **41.4 seconds** with Codex 0.128.0. Both processes exited 0, reused the same session and dashboard task, and preserved the remembered token. Both used the requested bypass flag against a read-only configuration and performed explicit writes to isolated test files outside the repository. Evidence: `artifacts/real-exec-resume.json` (19 monitoring events). The temporary repository/databases were removed; its saved Codex conversation remains in local history.
+- The original dashboard browser flow passed: stable cards, pagination, literal log text, task/session views, desktop/mobile layouts, offline/reconnect and logout.
+- The **public-site browser check** passed bridge-unavailable guidance, denied installation, a checksum-verified `/handshake` → `/deploy` contract, one-use pairing, cross-origin authenticated SSE and password connection, new/resume forms and bypass selection, and absence of credentials from persistent browser storage. Native bridge execution and Codex runs were mocked in this browser check; actual exec behavior is covered separately.
+- The **distribution check** verified installer/archive hashes, the deployment script’s size below web2local’s 1 MiB limit, installation into an isolated temporary prefix, and boot/login of the packaged production runtime without development dependencies. It did not install user services. The runtime archive is approximately 5.8 MiB; the approved bootstrap is under 1 KiB and downloads that pinned archive.
+- Cloudflare settings are prepared for a Git-connected static Worker or Pages deployment. No Wrangler login/deploy, public tunnel, native web2local deployment, or Nextcloud change was performed.
+
+Current commands: `npm run site:build`, `npm test`, `npm run test:distribution`, `npm run test:browser`, `npm run test:site`; real Codex checks are opt-in. Public-flow screenshots are `artifacts/public-landing-desktop.png` and `artifacts/public-landing-mobile.png`. Remaining production checks are your Cloudflare/custom-domain route, native web2local approvals on the target machine, and remote HTTPS/SSH connectivity. Docker remains an optional legacy hosting path whose image build was blocked by registry timeouts.
+
+The following records describe earlier checkpoints; they do not change the current exec workflow.
+
+## Interactive sessions and catalog (version 0.2.0)
+
+The interactive wrapper was verified with the actual Codex 0.128.0 TUI in a PTY, an isolated temporary Git repository, a separate collector spool, and a loopback backend. The successful permissions-checked run took **40.2 seconds**:
+
+- Created a new interactive session with `--dangerously-bypass-approvals-and-sandbox` and ran the arithmetic test.
+- Confirmed the **App Server’s response**, not only CLI argument forwarding, reported `approvalPolicy=never` and `sandbox.type=dangerFullAccess`.
+- Closed the terminal normally, resumed the same Codex session ID with the same flag, and confirmed the same dashboard task was reused.
+- Confirmed Codex remembered `MAPLE-42` from the previous turn and returned it after resume.
+- Reconfirmed the effective bypass permissions on resume.
+- Cataloged **252 saved sessions** through the supported API, across source/provider/archive filters, and read six selected history entries for the smoke session.
+- Persisted 15 monitoring events. The task remained `review`, with no invented overall validation result.
+
+Evidence: `artifacts/real-interactive-session.json`. The smoke session is saved in Codex history, while the temporary repository and test databases were removed. No preexisting session was resumed for this test. Failed initial connection probes were resolved by excluding loopback from proxy routing; the final test uses an authenticated local bridge and the user’s actual Codex terminal.
+
+The automated suite now has **20 passing tests**, including new/resume argument handling, duplicate active monitoring claims, same-task resume, catalog pagination beyond 500 sessions, archived/source filtering, anchored history pagination, read-only RPC enforcement, redaction, and ownership/authentication of history jobs. Browser checks additionally passed session-list pagination/search and stored-history pagination on desktop/mobile, including literal script text without execution. Screenshots: `artifacts/sessions-desktop.png` and `artifacts/session-history-mobile.png`.
+
+Stored-history reads are snapshots. Passive liveness of independently launched terminals was not inferred. The installed turn-pagination method can omit items; the verified `thread/read` fallback is bounded to 16 MiB, and larger histories remain an explicit limitation.
+
+After restarting the local application and real collector with the new version, the authenticated Sessions API listed 252 sessions, with 40 on the first page and a continuation cursor. An authenticated browser-style history request then traveled through the running backend → outbound collector polling → local App Server → authenticated result ingestion path and returned six real history entries, including the remembered token. Anonymous catalog access returned 401. Configured credentials were absent from source, documentation and built browser assets. The Docker build was retried for this version and again failed at the Docker Hub metadata request; container runtime verification is still pending.
+
+## Initial exec integration (version 0.1.0)
+
+| Check | Result |
+| --- | --- |
+| Installed Codex | `codex-cli 0.128.0`; existing ChatGPT login |
+| Local runtime | Node `v24.15.0`, npm `11.12.1` |
+| Production frontend/backend build | Passed TypeScript check, Vite bundle, and backend/collector compilation |
+| Automated tests | **14 passed**, including real loopback HTTP and disk-backed restart/retry tests |
+| Browser | Passed in Chromium 153 via Playwright 1.63.0; desktop 1440×1050 and mobile 390×844 |
+| Real Codex integration | **Passed** using the installed CLI, actual wrapper, separate daemon, and isolated temporary Git repository/backend |
+| Dependency installation/audit | Exact versions resolved; installation reported zero known vulnerabilities |
+| Compose config | Production, tunnel profile, and local override validate with `docker compose … config --quiet` |
+| Docker image build | **Blocked before building**: Docker Hub registry metadata request timed out |
+| Cloudflare route/Access in production | **Not tested**: no account/server credentials or deployment details supplied |
+| Nextcloud navigation | Instructions prepared; no installation changes made |
+
+## Actual Codex events
+
+`npm run test:codex` ran an arithmetic test in a new temporary repository. The final successful check took approximately **26.4 seconds** and ingested **9 events**:
+
+```text
+created                 (launcher)
+thread                  (real thread.started)
+started                 (real turn.started)
+progress                (real user-facing agent message)
+command                 (real command started)
+command                 (real command completed, exit 0)
+progress                (real user-facing agent message)
+turn-ended              (real turn.completed)
+run-ended               (launcher observed process exit 0)
+```
+
+The command was `node --test arithmetic.test.cjs`. Codex reported a passing test. The application preserved **Review outcome** and **validation unavailable**; it did not turn a successful command/model turn into confirmed overall completion. The local daemon's authenticated heartbeat was received separately. Raw reasoning, full prompt, and credentials were not uploaded.
+
+Evidence is in the ignored local file `artifacts/real-codex-events.json`. The smoke script removed the temporary repository, backend database, and collector spool. The test used existing Codex authentication and did not resume or inspect any existing sessions.
+
+## Fixture-based and browser checks
+
+Fixtures cover plans, explicit input requests, file changes, failures, oversized/malformed JSONL, secrets, queue overflow, duplicate conflicts, old events, terminal-state recovery, partial acknowledgments, and authentication edge cases. These do not claim those event types were all observed in the real smoke run. Cloudflare tests sign real RSA JWTs with test keys; they verify signature, audience, issuer, expiration, email identity, and separation from collector access. They do not establish a working Cloudflare deployment.
+
+Browser checks sign in, apply large live command updates, verify that task-card position/height stays unchanged, inspect literal `<script>`/`<img>` log contents without executing them, page through 95 synthetic command events, switch task views, search, open/close dialogs, inspect machines/help, simulate browser offline/online, and sign out. There were no browser page errors. The test found and fixed a CSS collision affecting command pagination, and offline detection was strengthened with browser network events plus an SSE watchdog.
+
+Screenshots:
+
+- `artifacts/dashboard-desktop.png`
+- `artifacts/dashboard-mobile.png`
+- `artifacts/dashboard-details.png`
+
+## Remaining verification
+
+Docker Engine was available, but `docker build` could not fetch `node:24.15.0-bookworm-slim` from `registry-1.docker.io` because the connection timed out. The Dockerfile has not reached its build steps or runtime health check here. Retry the build on a host with working registry access before deployment.
+
+Fill the server and Cloudflare placeholders, build/run the image, confirm the volume and health check, and run the deployment guide's access/SSE checks through the real hostname. Nextcloud linking and backup/restore should be verified against the actual server topology. None of these limitations blocks the tested local Node application.

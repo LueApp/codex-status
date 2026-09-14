@@ -1,0 +1,13 @@
+node_modules/
+dist/
+web-dist/
+.env
+.collector.env
+.env.*.local
+data/
+artifacts/
+site-dist/
+.wrangler/
+*.sqlite*
+*.log
+secrets/
