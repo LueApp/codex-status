@@ -29,8 +29,10 @@ fi
 import {writeFileSync} from 'node:fs';
 const [app,config,units,node]=process.argv.slice(2);
 const quote=s=>'"'+s.replaceAll('\\','\\\\').replaceAll('"','\\"').replaceAll('%','%%')+'"';
+// These directives take a single literal path, not a quoted command-line word.
+const unitPath=s=>s.replaceAll('%','%%');
 for(const [name,entry,env,args] of [['codex-status','server/main.js','service.env',''],['codex-status-collector','collector/cli.js','collector.env',' daemon']]){
-const unit=`[Unit]\nDescription=Codex Status ${name.endsWith('collector')?'collector':'local service'}\nAfter=network-online.target\n\n[Service]\nType=simple\nWorkingDirectory=${app.replaceAll('%','%%')}\nEnvironmentFile=${quote(config+'/'+env)}\nEnvironmentFile=-${quote(config+'/network.env')}\nEnvironment=${quote('PATH='+process.env.PATH)}\nExecStart=${quote(node)} ${quote(app+'/dist/'+entry)}${args}\nRestart=on-failure\nRestartSec=5\nUMask=0077\n\n[Install]\nWantedBy=default.target\n`;
+const unit=`[Unit]\nDescription=Codex Status ${name.endsWith('collector')?'collector':'local service'}\nAfter=network-online.target\n\n[Service]\nType=simple\nWorkingDirectory=${unitPath(app)}\nEnvironmentFile=${unitPath(config+'/'+env)}\nEnvironmentFile=-${unitPath(config+'/network.env')}\nEnvironment=${quote('PATH='+process.env.PATH)}\nExecStart=${quote(node)} ${quote(app+'/dist/'+entry)}${args}\nRestart=on-failure\nRestartSec=5\nUMask=0077\n\n[Install]\nWantedBy=default.target\n`;
 writeFileSync(units+'/'+name+'.service',unit,{mode:0o600});}
 NODE
 if [[ "${CODEX_STATUS_NO_SERVICE:-0}" == 1 ]]; then
@@ -38,6 +40,11 @@ if [[ "${CODEX_STATUS_NO_SERVICE:-0}" == 1 ]]; then
   exit 0
 fi
 systemctl --user daemon-reload
+for service in codex-status codex-status-collector; do
+  if [[ "$service" == codex-status ]]; then env_name=service.env; else env_name=collector.env; fi
+  loaded_env="$(systemctl --user show "$service.service" --property=EnvironmentFiles --value)"
+  [[ "$loaded_env" == *"$config_dir/$env_name"* ]] || { echo 'systemd did not load the generated service configuration; setup stopped.' >&2; exit 1; }
+done
 systemctl --user enable --now codex-status.service codex-status-collector.service
 systemctl --user restart codex-status.service codex-status-collector.service
 echo 'Service started. Return to the website; it will verify the authenticated connection.'

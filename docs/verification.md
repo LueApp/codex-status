@@ -2,6 +2,14 @@
 
 Executed locally on 2026-09-13–14. The original workspace was empty; no existing application or Nextcloud installation was modified.
 
+## Native systemd installation fix (2026-09-14)
+
+A real web2local installation exposed a unit-generation bug: `EnvironmentFile` paths were wrapped in quotes. systemd treated those quotes as part of the path, ignored the files as non-absolute, and restarted both processes without their credentials. The earlier isolated runtime check used Node's `--env-file` option and did not exercise systemd's directive parsing.
+
+The generator now writes literal absolute paths for `EnvironmentFile`, retains argument quoting for `ExecStart`, and verifies that systemd registered both primary environment files before starting services. The distribution check now rejects non-absolute environment paths and checks generated directives with `systemd-analyze` when available.
+
+On the affected machine, the two unit files were backed up and corrected, systemd was reloaded, and both services were restarted successfully. They remained active with zero restarts. An authenticated request from the configured public origin confirmed operator access, a fresh collector heartbeat, and 235 saved sessions. Existing credentials and the browser's pending pairing record were preserved. The source build, distribution regression check, and 24 automated tests passed after the fix.
+
 ## Current exec + public-site workflow (version 0.3.0)
 
 The late workflow preference selected `codex exec`, so the interactive prototype was removed. `new`/`run` execute one prompt through JSON mode; `resume SESSION_ID` executes a follow-up prompt through `codex exec resume --json`. The WebSocket/TUI dependency is no longer part of the runtime.

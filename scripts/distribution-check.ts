@@ -1,9 +1,9 @@
 import { createServer } from 'node:http';
 import { mkdtempSync, mkdirSync, readFileSync, copyFileSync, chmodSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { parseEnv } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
@@ -44,6 +44,31 @@ try {
   install.stderr.on('data', (b) => (output += b));
   const code = await new Promise((r) => install.on('close', r));
   assert.equal(code, 0, output);
+  const units = ['codex-status.service', 'codex-status-collector.service'].map((name) =>
+    join(dir, 'units', name),
+  );
+  for (const unit of units) {
+    const paths = readFileSync(unit, 'utf8')
+      .split('\n')
+      .filter((line) => line.startsWith('EnvironmentFile='))
+      .map((line) => line.slice('EnvironmentFile='.length).replace(/^-/, '').replaceAll('%%', '%'));
+    assert.equal(paths.length, 2);
+    for (const path of paths)
+      assert.ok(
+        isAbsolute(path),
+        'systemd EnvironmentFile must contain a literal absolute path; enclosing quotes are part of the path',
+      );
+  }
+  const validation = spawnSync('systemd-analyze', ['verify', ...units], { encoding: 'utf8' });
+  if (!validation.error) {
+    const diagnostics = validation.stderr ?? '';
+    assert.ok(
+      !/codex-status(?:-collector)?\.service:\d+:.*(?:EnvironmentFile|path is not absolute|Invalid)/.test(
+        diagnostics,
+      ),
+      'systemd rejected a generated unit directive',
+    );
+  }
   const configPath = join(dir, 'config', 'service.env'),
     config = parseEnv(readFileSync(configPath, 'utf8'));
   service = spawn(
@@ -76,7 +101,7 @@ try {
   assert.ok(auth.authenticated);
   assert.ok(auth.canExecute);
   console.log(
-    'Distribution PASS: installer/runtime hashes, web2local size limit, isolated-prefix installation, and authenticated production runtime without dev dependencies. No user services were installed.',
+    'Distribution PASS: installer/runtime hashes, web2local size limit, literal systemd environment paths, isolated-prefix installation, and authenticated production runtime without dev dependencies. No user services were installed.',
   );
 } finally {
   service?.kill('SIGTERM');
