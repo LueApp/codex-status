@@ -1,6 +1,19 @@
 # Verification record
 
-Executed locally on 2026-09-13–14. The original workspace was empty; no existing application or Nextcloud installation was modified.
+Executed locally on 2026-09-13–15. The original workspace was empty; no existing application or Nextcloud installation was modified during initial setup.
+
+## Account-owned PCs (version 0.6.0, 2026-09-15)
+
+- Production/site builds, **49 automated tests**, the packaged-runtime installation check, and desktop/mobile browser suites pass. `test:site` includes the account browser flow through its existing npm lifecycle hook, so GitHub CI exercises it without a workflow permission change.
+- GitHub OAuth state and PKCE are exercised against a fixture provider. Invalid/missing state, callback replay and expired sessions fail; browser sessions are opaque HttpOnly cookies and provider tokens are not persisted. Worker fetch uses manual redirects because Cloudflare's runtime rejects the Node-style `redirect: error` setting; unexpected provider redirects cannot forward credentials.
+- Account pairing requires an authenticated claim plus explicit approval by the PC's local operator. Tests reject wrong-owner confirmation, reused/expired codes and unauthenticated local confirmation. An acknowledged cloud approval can be recovered after the PC restarts without duplicating the machine record.
+- Two independent users/PCs verify ownership checks for snapshots, sessions, execution and revocation, including after PC and relay restarts. Changing a machine ID cannot cross account boundaries. Tests cover forged agent credentials, concurrent quota enforcement, oversized requests, chunked Unicode responses, persistent transfer quotas and sign-out while a request body is still uploading.
+- Existing execution UUIDs still deduplicate submitted tasks and offline commands are not replayed. The remote transport keeps its strict endpoint allowlist, while each PC uses an independent Durable Object. Hidden overview tabs pause their five-second remote refresh; local SSE remains intact.
+- The browser test signs in through the fixture OAuth flow, requests account pairing, requires the PC's approval, and opens its dashboard from a phone-sized browser that cannot access the PC directly. New/resume tasks, directory/model/reasoning/bypass settings, refresh, reconnection and local revocation pass. Artifacts include `account-pair-approval.png`, `account-phone-machines.png`, and `remote-phone-dashboard.png` under `artifacts/`.
+- The Cloudflare deploy helper passes **dry-run packaging** with a placeholder D1 ID; no remote migrations or uploads run. Real local D1 applies the checked-in account schema in the integration tests. GitHub and Codex in the account checks are fixtures; real OAuth consent/cookies across GitHub and real Cloudflare/mobile-data connectivity remain production checks after owner configuration.
+- The installed local service was updated while idle to **0.6.0**. All three task records and both private configuration files were compared before/after and preserved. Authenticated account-pairing capability and health checks pass; no account was enrolled on the user's behalf. A private runtime backup was created under `~/.local/share/codex-status/backups/`.
+
+The first hosted release remains a bounded beta, with Linux installation support and explicit relay trust (TLS, not end-to-end encryption). GitHub OAuth setup, the D1 database/build ID, and runtime OAuth secrets are owner-managed prerequisites documented in [remote-control.md](remote-control.md). The full Docker image remains unverified here; the production Node runtime/archive passed installation tests. No Nextcloud or Cloudflare account configuration was changed.
 
 ## Phone remote control (version 0.5.0, 2026-09-14)
 

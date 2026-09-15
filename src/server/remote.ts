@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { z } from 'zod';
 import type { Store } from './store.js';
 import { serviceOrigin } from '../shared/connection.js';
 import {
@@ -7,13 +8,25 @@ import {
   REMOTE_CHUNK,
   REMOTE_FRAME_LIMIT,
   type RemoteStatus,
+  type RemoteOwner,
 } from '../shared/remote.js';
-
 interface RemoteConfig {
+  version: 2;
   relayUrl: string;
   deviceId: string;
   agentSecret: string;
+  owner: RemoteOwner;
+}
+interface Pairing {
+  relayUrl: string;
+  id: string;
   code: string;
+  expiresAt: number;
+  deviceId: string;
+  agentSecret: string;
+  pollSecret: string;
+  owner?: RemoteOwner;
+  status: 'pending' | 'claimed' | 'approved';
 }
 interface Job {
   abort: AbortController;
@@ -21,12 +34,16 @@ interface Job {
   wake?: () => void;
 }
 const digest = (s: string) => createHash('sha256').update(s).digest('hex');
+const ownerSchema = z.object({
+  id: z.string().regex(/^github:[0-9]+$/),
+  login: z.string().regex(/^[A-Za-z0-9-]{1,100}$/),
+});
 export class RemoteError extends Error {}
 
-// One outbound connection, integrated into the existing local service. No Codex
-// control port is exposed, and requests cannot choose an arbitrary destination.
 export class RemoteManager {
   private config: RemoteConfig | null;
+  private pairing: Pairing | null;
+  private legacy = false;
   private socket?: WebSocket;
   private retry?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>;
@@ -36,6 +53,7 @@ export class RemoteManager {
   private backoff = 1000;
   private state: RemoteStatus['state'] = 'disabled';
   private error?: string;
+  private polling?: Promise<void>;
   constructor(
     private store: Store,
     private origin: () => string,
@@ -43,20 +61,214 @@ export class RemoteManager {
     private machine: string,
   ) {
     store.db.exec(
-      'CREATE TABLE IF NOT EXISTS remote_control (id INTEGER PRIMARY KEY CHECK(id=1), json TEXT NOT NULL)',
+      'CREATE TABLE IF NOT EXISTS remote_control (id INTEGER PRIMARY KEY CHECK(id=1), json TEXT NOT NULL); CREATE TABLE IF NOT EXISTS remote_pairing (id INTEGER PRIMARY KEY CHECK(id=1), json TEXT NOT NULL)',
     );
     const row = store.db.prepare('SELECT json FROM remote_control WHERE id=1').get() as
       { json: string } | undefined;
-    this.config = row ? JSON.parse(row.json) : null;
+    const old = row ? JSON.parse(row.json) : null;
+    this.legacy = !!old && old.version !== 2;
+    this.config = old?.version === 2 ? old : null;
+    const pair = store.db.prepare('SELECT json FROM remote_pairing WHERE id=1').get() as
+      { json: string } | undefined;
+    this.pairing = pair ? JSON.parse(pair.json) : null;
   }
   status(): RemoteStatus {
     return {
       enabled: !!this.config,
       state: this.state,
-      relayUrl: this.config?.relayUrl,
-      code: this.config?.code,
+      relayUrl: this.config?.relayUrl ?? this.pairing?.relayUrl,
+      owner: this.config?.owner,
+      pairing: this.pairing
+        ? {
+            id: this.pairing.id,
+            code: this.pairing.code,
+            expiresAt: this.pairing.expiresAt,
+            owner: this.pairing.owner,
+            status: this.pairing.status,
+          }
+        : undefined,
+      migrationRequired: this.legacy,
       error: this.error,
     };
+  }
+  async refresh() {
+    if (this.pairing && this.pairing.expiresAt > Date.now()) {
+      this.polling ??= this.pollPair()
+        .catch(() => {
+          this.error = 'Cannot check the pairing yet. Confirm the relay is reachable.';
+        })
+        .finally(() => {
+          this.polling = undefined;
+        });
+      await this.polling;
+    }
+    return this.status();
+  }
+  private savePair(p: Pairing) {
+    if (this.pairing === p)
+      this.store.db
+        .prepare('INSERT OR REPLACE INTO remote_pairing VALUES (1,?)')
+        .run(JSON.stringify(p));
+  }
+  private async call(
+    relayUrl: string,
+    path: string,
+    input: unknown,
+    secret?: string,
+  ): Promise<unknown> {
+    try {
+      const response = await fetch(relayUrl + path, {
+        method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+        headers: {
+          'Content-Type': 'application/json',
+          ...(secret ? { Authorization: `Bearer ${secret}` } : {}),
+        },
+        body: JSON.stringify(input),
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        const errors: Record<number, string> = {
+          401: 'Pairing or machine credentials were rejected. Start pairing again.',
+          403: 'Access was denied. Check account access and the relay website.',
+          404: 'The relay is not configured for account pairing.',
+          409: 'Pairing changed, was already used, or the machine limit was reached.',
+          410: 'Pairing expired. Start a new pairing.',
+          429: 'The relay usage limit was reached. Try again later.',
+          503: 'The website owner needs to finish the relay and GitHub sign-in configuration.',
+        };
+        throw new RemoteError(
+          errors[response.status] ?? 'The relay could not complete the request.',
+        );
+      }
+      const text = await response.text();
+      if (text.length > 8192) throw new Error();
+      return JSON.parse(text);
+    } catch (e) {
+      if (e instanceof RemoteError) throw e;
+      throw new RemoteError(
+        'Cannot reach the account relay. Check its website address and configuration.',
+      );
+    }
+  }
+  async startPair(relayUrl: string) {
+    if (this.busy) throw new RemoteError('Remote access is being updated. Try again shortly.');
+    if (this.config)
+      throw new RemoteError('Disable remote access before pairing this PC with another account.');
+    if (this.pairing && this.pairing.expiresAt > Date.now()) return this.status();
+    this.busy = true;
+    try {
+      let url: string;
+      try {
+        url = serviceOrigin(relayUrl);
+      } catch {
+        throw new RemoteError(
+          'Use an HTTPS website origin without a path, or a loopback address for local testing.',
+        );
+      }
+      const deviceId = randomBytes(16).toString('hex'),
+        agentSecret = randomBytes(32).toString('hex'),
+        pollSecret = randomBytes(32).toString('hex');
+      const result = z
+        .object({
+          id: z.string().regex(/^[a-f0-9]{32}$/),
+          code: z.string().regex(/^[A-F0-9]{6}-[A-F0-9]{6}$/),
+          expiresAt: z
+            .number()
+            .int()
+            .min(Date.now())
+            .max(Date.now() + 630000),
+        })
+        .parse(
+          await this.call(url, '/remote/enrollment/start', {
+            deviceId,
+            name: this.machine.slice(0, 100),
+            agentHash: digest(agentSecret),
+            pollHash: digest(pollSecret),
+          }),
+        );
+      this.pairing = {
+        ...result,
+        relayUrl: url,
+        deviceId,
+        agentSecret,
+        pollSecret,
+        status: 'pending',
+      };
+      this.savePair(this.pairing);
+      this.error = undefined;
+      return this.status();
+    } finally {
+      this.busy = false;
+    }
+  }
+  private async pollPair() {
+    const p = this.pairing;
+    if (!p) return;
+    const result = z
+      .object({
+        status: z.enum(['pending', 'claimed', 'approved']),
+        owner: ownerSchema.nullable(),
+        expiresAt: z.number().int(),
+      })
+      .parse(await this.call(p.relayUrl, '/remote/enrollment/status', { id: p.id }, p.pollSecret));
+    if (this.pairing !== p) return;
+    p.status = result.status;
+    p.owner = result.owner ?? undefined;
+    this.savePair(p);
+    this.error = undefined;
+  }
+  async confirm(pairId: string, ownerId: string) {
+    if (this.busy) throw new RemoteError('Remote access is being updated. Try again shortly.');
+    this.busy = true;
+    try {
+      const p = this.pairing;
+      if (!p || p.id !== pairId) throw new RemoteError('This pairing is no longer current.');
+      await this.pollPair();
+      if (!p.owner || p.owner.id !== ownerId)
+        throw new RemoteError(
+          'The account does not match the confirmation. Check the account shown on this PC.',
+        );
+      const result = z
+        .object({ deviceId: z.literal(p.deviceId), owner: ownerSchema })
+        .parse(
+          await this.call(
+            p.relayUrl,
+            '/remote/enrollment/finish',
+            { id: p.id, ownerId },
+            p.pollSecret,
+          ),
+        );
+      if (result.owner.id !== ownerId)
+        throw new RemoteError('The account confirmation did not match.');
+      this.config = {
+        version: 2,
+        relayUrl: p.relayUrl,
+        deviceId: p.deviceId,
+        agentSecret: p.agentSecret,
+        owner: result.owner,
+      };
+      this.store.db.exec('BEGIN IMMEDIATE');
+      try {
+        this.store.db
+          .prepare('INSERT OR REPLACE INTO remote_control VALUES (1,?)')
+          .run(JSON.stringify(this.config));
+        this.store.db.prepare('DELETE FROM remote_pairing').run();
+        this.store.db.exec('COMMIT');
+      } catch (e) {
+        this.store.db.exec('ROLLBACK');
+        this.config = null;
+        throw e;
+      }
+      this.pairing = null;
+      this.legacy = false;
+      this.error = undefined;
+      if (this.running) this.connect();
+      return this.status();
+    } finally {
+      this.busy = false;
+    }
   }
   start() {
     this.running = true;
@@ -76,87 +288,48 @@ export class RemoteManager {
     this.jobs.clear();
     this.state = this.config ? 'connecting' : 'disabled';
   }
-  async enable(relayUrl: string, enrollmentKey: string) {
-    if (this.busy) throw new RemoteError('Remote access is being updated. Try again shortly.');
-    if (this.config) return this.status();
-    this.busy = true;
-    try {
-      const origin = serviceOrigin(relayUrl);
-      const deviceId = randomBytes(6).toString('hex'),
-        agentSecret = randomBytes(32).toString('base64url');
-      const code = `${deviceId}.${randomBytes(16).toString('base64url')}`;
-      let response: Response;
-      try {
-        response = await fetch(`${origin}/remote/register`, {
-          method: 'POST',
-          redirect: 'error',
-          signal: AbortSignal.timeout(15000),
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${enrollmentKey}` },
-          body: JSON.stringify({
-            id: deviceId,
-            name: this.machine,
-            agentHash: digest(agentSecret),
-            codeHash: digest(code),
-          }),
-        });
-      } catch {
-        throw new RemoteError(
-          'Cannot reach the relay. Check its website address and Cloudflare configuration.',
-        );
-      }
-      if (!response.ok) {
-        await response.body?.cancel();
-        throw new RemoteError(
-          response.status === 401
-            ? 'Enrollment key is incorrect.'
-            : 'The relay is unavailable or not configured. See the remote setup guide.',
-        );
-      }
-      const result = await response.json().catch(() => null);
-      if (!result || result.ok !== true)
-        throw new RemoteError(
-          'This website has no remote relay yet. Enable the Worker configuration first.',
-        );
-      this.config = { relayUrl: origin, deviceId, agentSecret, code };
-      this.store.db
-        .prepare('INSERT OR REPLACE INTO remote_control VALUES (1,?)')
-        .run(JSON.stringify(this.config));
-      this.error = undefined;
-      if (this.running) this.connect();
-      return this.status();
-    } finally {
-      this.busy = false;
-    }
-  }
   async disable() {
     if (this.busy) throw new RemoteError('Remote access is being updated. Try again shortly.');
     this.busy = true;
     try {
       const previous = this.config,
+        pair = this.pairing,
         wasRunning = this.running;
       this.config = null;
-      this.store.db.prepare('DELETE FROM remote_control').run();
+      this.pairing = null;
+      this.legacy = false;
+      this.store.db.exec('DELETE FROM remote_control; DELETE FROM remote_pairing;');
       this.stop();
       this.running = wasRunning;
       this.error = undefined;
-      if (previous) {
-        try {
-          const response = await fetch(`${previous.relayUrl}/remote/revoke`, {
-            method: 'POST',
-            redirect: 'error',
-            signal: AbortSignal.timeout(5000),
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${previous.agentSecret}`,
-            },
-            body: JSON.stringify({ id: previous.deviceId }),
-          });
-          await response.body?.cancel();
-          if (!response.ok) throw new Error();
-        } catch {
-          this.error =
-            'Access is disabled on this PC. The relay could not be reached to remove its old registration; the old code cannot control this PC.';
+      try {
+        if (previous)
+          await this.call(
+            previous.relayUrl,
+            '/remote/device/revoke',
+            { id: previous.deviceId },
+            previous.agentSecret,
+          );
+        else if (pair) {
+          try {
+            await this.call(
+              pair.relayUrl,
+              '/remote/enrollment/cancel',
+              { id: pair.id },
+              pair.pollSecret,
+            );
+          } catch {
+            await this.call(
+              pair.relayUrl,
+              '/remote/device/revoke',
+              { id: pair.deviceId },
+              pair.agentSecret,
+            );
+          }
         }
+      } catch {
+        this.error =
+          'Access is disabled on this PC. The relay could not remove the old record; remove it from your account when online.';
       }
       return this.status();
     } finally {
@@ -167,7 +340,7 @@ export class RemoteManager {
     if (!this.running || !this.config || this.socket) return;
     this.state = 'connecting';
     const config = this.config;
-    const url = new URL('/remote/agent', config.relayUrl);
+    const url = new URL(`/remote/machines/${config.deviceId}/agent`, config.relayUrl);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     const socket = new WebSocket(url);
     this.socket = socket;
@@ -242,7 +415,7 @@ export class RemoteManager {
     socket.addEventListener('error', () => {
       this.error = 'Cannot connect to the relay. Retrying automatically.';
     });
-    socket.addEventListener('close', () => {
+    socket.addEventListener('close', (event) => {
       if (this.socket !== socket) return;
       this.socket = undefined;
       clearInterval(this.heartbeat);
@@ -252,6 +425,11 @@ export class RemoteManager {
       }
       this.jobs.clear();
       this.state = this.config ? 'connecting' : 'disabled';
+      if (event.code === 1008) {
+        this.state = 'revoked';
+        this.error = 'Remote access was revoked or rejected. Disable it here and pair again.';
+        return;
+      }
       if (this.running && this.config) {
         this.retry = setTimeout(() => this.connect(), this.backoff + Math.random() * 300);
         this.backoff = Math.min(this.backoff * 2, 30000);

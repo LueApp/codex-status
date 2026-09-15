@@ -1,25 +1,74 @@
 import { useEffect, useState } from 'react';
-import { api, clearSession, clearRemoteBinding, setTarget, type AuthState } from './transport.js';
-import { remoteCodePattern, type RemoteStatus } from '../shared/remote.js';
-
-export function RemoteConnect({ onConnected }: { onConnected: (auth: AuthState) => void }) {
-  const [code, setCode] = useState(''),
+import { api, selectRemoteMachine, clearRemoteBinding, type AuthState } from './transport.js';
+import { remoteCodePattern, type RemoteStatus, type RemoteOwner } from '../shared/remote.js';
+interface Account {
+  configured: boolean;
+  user: RemoteOwner | null;
+  machines: {
+    id: string;
+    name: string;
+    online: boolean;
+    bytesUsed?: number;
+    bytesLimit?: number;
+  }[];
+  maxMachines?: number;
+}
+async function accountApi<T>(path: string, body?: unknown): Promise<T> {
+  const response = await fetch(path, {
+    method: body === undefined ? 'GET' : 'POST',
+    credentials: 'same-origin',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(12000),
+    headers:
+      body === undefined ? {} : { 'Content-Type': 'application/json', 'X-Codex-Status': '1' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const value = await response.json().catch(() => null);
+  if (!value) throw new Error('Account sign-in is not configured on this website yet.');
+  if (!response.ok) throw new Error(value.error ?? 'Request could not be completed.');
+  return value;
+}
+export function RemoteConnect({
+  onConnected,
+  onConnectLocal,
+}: {
+  onConnected: (auth: AuthState) => void;
+  onConnectLocal?: () => void;
+}) {
+  const [account, setAccount] = useState<Account | null>(null),
+    [error, setError] = useState(
+      new URLSearchParams(location.search).get('signin') === 'failed'
+        ? 'GitHub sign-in could not be completed. Try again or check the setup guide.'
+        : '',
+    ),
     [busy, setBusy] = useState(false),
-    [error, setError] = useState('');
-  const [paired, setPaired] = useState(false);
+    [code, setCode] = useState(''),
+    [notice, setNotice] = useState('');
+  const refresh = async () => {
+    const status = await accountApi<{ configured: boolean; accountPairing?: boolean }>(
+      '/remote/status',
+    ).catch(() => ({
+      configured: false,
+    }));
+    setAccount(
+      status.configured && 'accountPairing' in status && status.accountPairing
+        ? await accountApi<Account>('/remote/account')
+        : { configured: false, user: null, machines: [] },
+    );
+  };
   useEffect(() => {
-    const abort = new AbortController();
-    void fetch('/remote/status', { cache: 'no-store', signal: abort.signal })
-      .then((r) => r.json())
-      .then((s) => {
-        setPaired(!!s.paired);
-        if (s.paired && !s.online)
-          setError(
-            'Your paired PC is offline. Keep it awake with Codex Status running, then reconnect.',
-          );
-      })
-      .catch(() => {});
-    return () => abort.abort();
+    let mounted = true;
+    const update = () => {
+      if (mounted) void refresh().catch(() => {});
+    };
+    update();
+    const timer = setInterval(() => {
+      if (!document.hidden) update();
+    }, 15000);
+    return () => {
+      mounted = false;
+      clearInterval(timer);
+    };
   }, []);
   return (
     <section id="remote" className="connect-section remote-connect">
@@ -27,252 +76,387 @@ export function RemoteConnect({ onConnected }: { onConnected: (auth: AuthState) 
         <span className="eyebrow">YOUR PC, WHEREVER YOU ARE</span>
         <h2>Remote control</h2>
         <p>
-          On your phone or another computer? Enter your PC’s connection code to open its dashboard
-          over the internet.
+          Sign in to see your connected PCs. Open their dashboard from your phone or another
+          computer, on any network.
         </p>
         <p>
-          Before leaving your PC, connect locally and open <strong>Machines → Remote access</strong>{' '}
-          to enable it and copy the code. Keep the PC awake with Codex Status running.
+          On each PC, install or start the service, then open{' '}
+          <strong>Machines → Remote access</strong> and approve your account. Keep the PC awake and
+          online.
         </p>
         <a href="/guide.html#remote-control">First-time remote setup →</a>
       </div>
-      <form
-        className="connect-form"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          setBusy(true);
-          setError('');
-          try {
-            const value = code.trim();
-            if (!paired || value) {
-              if (!remoteCodePattern.test(value))
-                throw new Error('Paste the full connection code copied from your PC.');
-              // Pairing uses this website, never the saved address of a LAN machine.
-              const response = await fetch('/remote/pair', {
-                method: 'POST',
-                credentials: 'same-origin',
-                cache: 'no-store',
-                signal: AbortSignal.timeout(15000),
-                headers: { 'Content-Type': 'application/json', 'X-Codex-Status': '1' },
-                body: JSON.stringify({ code: value }),
-              });
-              const result = await response.json().catch(() => null);
-              if (!result)
-                throw new Error(
-                  'Remote control is not configured on this website yet. See the setup guide.',
-                );
-              if (!response.ok) throw new Error(result.error ?? 'Could not connect.');
-              setCode('');
-              setPaired(true);
-              setTarget(location.origin);
-              clearRemoteBinding();
-              clearSession();
-              if (!result.online)
-                throw new Error(
-                  'Code accepted, but your PC is offline. Keep it awake with Codex Status running, then refresh this page.',
-                );
-            }
-            setTarget(location.origin);
-            clearRemoteBinding();
-            clearSession();
-            const auth = await api<AuthState>('/api/auth');
-            if (!auth.authenticated || !auth.remote)
-              throw new Error('The remote connection could not be verified.');
-            onConnected(auth);
-          } catch (cause) {
-            setError((cause as Error).message);
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        <label htmlFor="remote-code">PC connection code</label>
-        <input
-          id="remote-code"
-          type="password"
-          autoComplete="off"
-          autoCapitalize="none"
-          spellCheck={false}
-          value={code}
-          onChange={(e) => setCode(e.target.value)}
-          placeholder={
-            paired ? 'Leave empty to reconnect, or paste another PC’s code' : 'Paste your PC’s code'
-          }
-          required={!paired}
-          maxLength={80}
-        />
-        <button className="primary-button" disabled={busy}>
-          {busy ? 'Connecting…' : paired && !code ? 'Reconnect to PC' : 'Connect remotely'}
-        </button>
+      <div className="connect-form account-panel">
+        {!account ? (
+          <p>Checking account sign-in…</p>
+        ) : !account.configured ? (
+          <>
+            <p>Account sign-in is not configured on this website yet.</p>
+            <a href="/guide.html#remote-control">Website owner setup instructions</a>
+          </>
+        ) : !account.user ? (
+          <>
+            <p>Connect your own PCs with your GitHub account.</p>
+            <a className="primary-button" href="/auth/github/start">
+              Sign in with GitHub
+            </a>
+            <small>
+              Uses your GitHub identity. Your Codex login and task files stay on your PC.
+            </small>
+          </>
+        ) : (
+          <>
+            <p>
+              Signed in as <strong>@{account.user.login}</strong>
+            </p>
+            <div className="remote-actions">
+              <a className="primary-button" href="#setup" onClick={onConnectLocal}>
+                Connect this PC
+              </a>
+              <button
+                onClick={async () => {
+                  try {
+                    await accountApi('/auth/logout', {});
+                    clearRemoteBinding();
+                    setNotice('');
+                    await refresh();
+                  } catch (e) {
+                    setError((e as Error).message);
+                  }
+                }}
+                disabled={busy}
+              >
+                Sign out of account
+              </button>
+            </div>
+            {account.machines.length === 0 ? (
+              <p>
+                No PCs connected yet. Start the service on your PC and approve pairing with this
+                account.
+              </p>
+            ) : (
+              <ul className="account-machines">
+                {account.machines.map((machine) => (
+                  <li key={machine.id}>
+                    <div>
+                      <strong>{machine.name}</strong>
+                      <small>
+                        {machine.online
+                          ? 'Online'
+                          : 'Offline · keep the PC awake and its service running'}
+                      </small>
+                    </div>
+                    {machine.bytesUsed !== undefined &&
+                      machine.bytesLimit !== undefined &&
+                      machine.bytesUsed >= machine.bytesLimit && (
+                        <small>Daily transfer limit reached. Resets at midnight UTC.</small>
+                      )}
+                    <div className="remote-actions">
+                      <button
+                        className="primary-button"
+                        disabled={busy || !machine.online}
+                        onClick={async () => {
+                          setBusy(true);
+                          setError('');
+                          try {
+                            selectRemoteMachine(machine.id);
+                            const auth = await api<AuthState>('/api/auth');
+                            if (!auth.authenticated || !auth.remote)
+                              throw new Error('The machine connection could not be verified.');
+                            onConnected(auth);
+                          } catch (e) {
+                            setError((e as Error).message);
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        Open {machine.name}
+                      </button>
+                      <button
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          setError('');
+                          try {
+                            await accountApi(`/remote/machines/${machine.id}/revoke`, {});
+                            await refresh();
+                            setNotice(
+                              'Remote access removed. Already started Codex tasks keep running.',
+                            );
+                          } catch (e) {
+                            setError((e as Error).message);
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        Disconnect {machine.name}
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <details className="pair-code-entry">
+              <summary>Pair using a code from your PC</summary>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setBusy(true);
+                  setError('');
+                  try {
+                    const value = code.trim();
+                    if (!remoteCodePattern.test(value))
+                      throw new Error('Enter the temporary pairing code shown on the PC.');
+                    const result = await accountApi<{ name: string }>('/remote/enrollment/claim', {
+                      code: value,
+                    });
+                    setCode('');
+                    setNotice(
+                      `Return to ${result.name} and approve @${account.user!.login}. Remote control starts only after that approval.`,
+                    );
+                    await refresh();
+                  } catch (e) {
+                    setError((e as Error).message);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                <label htmlFor="pair-code">PC pairing code</label>
+                <input
+                  id="pair-code"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  autoComplete="off"
+                  autoCapitalize="characters"
+                  spellCheck={false}
+                  maxLength={13}
+                  placeholder="ABC123-DEF456"
+                  required
+                />
+                <button className="primary-button" disabled={busy}>
+                  Request pairing
+                </button>
+              </form>
+            </details>
+          </>
+        )}
+        {notice && <p role="status">{notice}</p>}
         {error && (
           <p className="warning" role="alert">
             {error}
           </p>
         )}
-        <small>
-          The code gives access to run Codex on that PC. Keep it private. This browser stays signed
-          in for up to 12 hours.
-        </small>
-      </form>
+      </div>
     </section>
   );
 }
 
-export function RemotePanel() {
+export function RemotePanel({ supported = true }: { supported?: boolean }) {
   const [status, setStatus] = useState<RemoteStatus | null>(null),
-    [url, setUrl] = useState('https://codex-status.lue-app.com');
-  const [key, setKey] = useState(''),
-    [error, setError] = useState(''),
+    [url, setUrl] = useState('https://codex-status.lue-app.com'),
     [busy, setBusy] = useState(false),
-    [reveal, setReveal] = useState(false),
-    [copied, setCopied] = useState(false);
+    [error, setError] = useState(''),
+    [now, setNow] = useState(Date.now());
   useEffect(() => {
-    let stopped = false;
+    if (!supported) return;
+    let mounted = true;
     const update = () =>
       api<RemoteStatus>('/api/remote-control')
         .then((s) => {
-          if (!stopped) setStatus(s);
+          if (mounted) {
+            setStatus(s);
+            setNow(Date.now());
+          }
         })
         .catch(() => {
-          if (!stopped)
-            setError('Cannot read remote access settings. Reconnect to this PC and try again.');
+          if (mounted)
+            setError('Cannot read remote access settings. Reconnect to the local service.');
         });
     void update();
-    const timer = setInterval(update, 5000);
+    const timer = setInterval(() => {
+      if (!document.hidden) void update();
+    }, 5000);
     return () => {
-      stopped = true;
+      mounted = false;
       clearInterval(timer);
     };
-  }, []);
+  }, [supported]);
+  const disable = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      setStatus(await api<RemoteStatus>('/api/remote-control/disable', { method: 'POST' }));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const p = status?.pairing;
   return (
     <article className="info-card remote-panel">
       <h2>Remote access</h2>
-      <p>Connect from your phone using a private code, even on another network.</p>
-      {status?.enabled ? (
+      <p>Connect this PC to your account, then open its dashboard from your phone.</p>
+      {!supported ? (
+        <p>Update this PC’s Codex Status service to use account pairing.</p>
+      ) : !status ? (
+        <p>Loading remote settings…</p>
+      ) : status.enabled ? (
         <>
-          <p role="status">
+          <p>
             <strong>
-              {status.state === 'connected' ? 'Connected to the relay' : 'Connecting to the relay…'}
+              {status.state === 'connected'
+                ? 'Connected to the relay'
+                : status.state === 'revoked'
+                  ? 'Remote access was revoked'
+                  : 'Reconnecting to the relay…'}
             </strong>
           </p>
           <p>
-            Open{' '}
+            Linked to <strong>@{status.owner?.login}</strong>. On your phone, open{' '}
             <a href={status.relayUrl} target="_blank" rel="noreferrer">
               {status.relayUrl}
-            </a>{' '}
-            on your phone, choose Remote control, and enter this code.
+            </a>
+            , sign in with the same GitHub account, and select this PC.
           </p>
-          <label htmlFor="pc-code">Connection code</label>
-          <input
-            id="pc-code"
-            type={reveal ? 'text' : 'password'}
-            readOnly
-            value={status.code ?? ''}
-            autoComplete="off"
-          />
-          <div className="remote-actions">
-            <button
-              onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(status.code!);
-                  setCopied(true);
-                } catch {
-                  setReveal(true);
-                  setError('Copy is unavailable in this browser. Select and copy the code above.');
-                }
-              }}
-            >
-              {copied ? 'Copied' : 'Copy code'}
-            </button>
-            <button onClick={() => setReveal(!reveal)}>{reveal ? 'Hide code' : 'Show code'}</button>
-            <button
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true);
-                setError('');
-                try {
-                  setStatus(
-                    await api<RemoteStatus>('/api/remote-control/disable', { method: 'POST' }),
-                  );
-                  setReveal(false);
-                  setCopied(false);
-                } catch (e) {
-                  setError((e as Error).message);
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
-              Disable remote access
-            </button>
-          </div>
+          <button disabled={busy} onClick={disable}>
+            Disable remote access
+          </button>
           <small>
-            Keep this code private: anyone with it can run Codex on this PC. Disabling access
-            disconnects all remote browsers. Tasks already started keep running.
+            Disabling access disconnects remote browsers. Already started Codex tasks keep running.
           </small>
         </>
-      ) : status ? (
+      ) : p ? (
+        <>
+          {p.expiresAt <= now && p.status !== 'approved' ? (
+            <p>Pairing expired. Cancel it and start a new request.</p>
+          ) : p.owner ? (
+            <>
+              <p>
+                Account requesting access: <strong>@{p.owner.login}</strong>
+              </p>
+              <p>
+                Website: <strong>{status.relayUrl}</strong>
+              </p>
+              <small>GitHub account ID: {p.owner.id.replace('github:', '')}</small>
+              <p>
+                Approving lets this account view sessions and run Codex on this PC. Confirm that
+                this is your account.
+              </p>
+              <button
+                className="primary-button"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  setError('');
+                  try {
+                    setStatus(
+                      await api<RemoteStatus>('/api/remote-control/pair/confirm', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ pairId: p.id, ownerId: p.owner!.id }),
+                        signal: AbortSignal.timeout(25000),
+                      }),
+                    );
+                  } catch (e) {
+                    setError((e as Error).message);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                Approve @{p.owner.login}
+              </button>
+            </>
+          ) : (
+            <>
+              <p>
+                Sign in at{' '}
+                <a href={`${status.relayUrl}/#remote`} target="_blank" rel="noreferrer">
+                  {status.relayUrl}
+                </a>
+                , choose <strong>Pair using a code from your PC</strong>, and enter:
+              </p>
+              <label htmlFor="local-pair-code">Temporary pairing code</label>
+              <input id="local-pair-code" value={p.code} readOnly autoComplete="off" />
+              <button
+                onClick={() =>
+                  navigator.clipboard
+                    .writeText(p.code)
+                    .catch(() => setError('Select and copy the code above.'))
+                }
+              >
+                Copy pairing code
+              </button>
+              <p>
+                This request expires in ten minutes. Return here to approve the account after
+                claiming the code.
+              </p>
+            </>
+          )}
+          <div className="remote-actions">
+            <button disabled={busy} onClick={disable}>
+              Cancel pairing
+            </button>
+          </div>
+        </>
+      ) : (
         <form
           className="remote-setup"
           onSubmit={async (e) => {
             e.preventDefault();
             setBusy(true);
             setError('');
-            const enrollmentKey = key;
-            setKey('');
             try {
-              setStatus(
-                await api<RemoteStatus>('/api/remote-control/enable', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ relayUrl: url.trim(), enrollmentKey }),
-                  signal: AbortSignal.timeout(20000),
-                }),
-              );
-            } catch (cause) {
-              setError((cause as Error).message);
+              const next = await api<RemoteStatus>('/api/remote-control/pair/start', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ relayUrl: url.trim() }),
+                signal: AbortSignal.timeout(15000),
+              });
+              setStatus(next);
+              // A signed-in browser on the public site can claim its own request immediately.
+              // Enabling control still requires the explicit local account confirmation above.
+              if (next.pairing && next.relayUrl === location.origin) {
+                const a = await accountApi<Account>('/remote/account');
+                if (a.user) {
+                  await accountApi('/remote/enrollment/claim', { code: next.pairing.code });
+                  setStatus(await api<RemoteStatus>('/api/remote-control'));
+                }
+              }
+            } catch (e) {
+              setError((e as Error).message);
             } finally {
               setBusy(false);
             }
           }}
         >
+          {status.migrationRequired && (
+            <p>
+              Old shared-key access is disabled. Pair this PC with your account to reconnect; your
+              task history is preserved.
+            </p>
+          )}
           <label>
             Relay website
             <input type="url" value={url} onChange={(e) => setUrl(e.target.value)} required />
           </label>
-          <label>
-            Enrollment key
-            <input
-              type="password"
-              autoComplete="off"
-              value={key}
-              onChange={(e) => setKey(e.target.value)}
-              minLength={32}
-              maxLength={512}
-              required
-            />
-          </label>
-          <small>
-            One-time setup: use the enrollment key configured by the website owner in Cloudflare. It
-            is not saved on this PC.{' '}
-            <a
-              href="https://codex-status.lue-app.com/guide.html#remote-control"
-              target="_blank"
-              rel="noreferrer"
-            >
-              Setup guide
-            </a>
-          </small>
           <p>
-            Remote control sends dashboard traffic through the website’s Cloudflare relay using
-            encrypted connections. The relay can read that traffic. Task history stays on this PC.
+            Sign in on the website first for automatic pairing. You can also use a temporary code.
+            You will approve the account here before it gains access.
+          </p>
+          <p>
+            Dashboard traffic passes through the website’s Cloudflare relay over encrypted
+            connections. The relay can read that traffic. Task history and Codex credentials stay on
+            this PC.
           </p>
           <button className="primary-button" disabled={busy}>
-            {busy ? 'Enabling…' : 'Enable remote access'}
+            Connect this PC to my account
           </button>
         </form>
-      ) : (
-        <p>Loading remote settings…</p>
       )}
       {(error || status?.error) && (
         <p className="warning" role="alert">

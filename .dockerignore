@@ -12,5 +12,6 @@ site-dist
 secrets
 .dev.vars
 .dev.vars.*
+.wrangler.remote.generated.jsonc
 *.sqlite*
 *.log

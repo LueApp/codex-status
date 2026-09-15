@@ -1,6 +1,6 @@
 {
   "name": "codex-status",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -27,7 +27,8 @@
     "posttest:site": "npm run test:remote",
     "test:distribution": "node --import tsx scripts/distribution-check.ts",
     "demo": "node --env-file=.env --import tsx scripts/demo.ts",
-    "test:remote": "node --import tsx scripts/remote-browser-check.ts"
+    "test:remote": "node --import tsx scripts/remote-browser-check.ts",
+    "deploy:cloudflare": "node scripts/deploy-cloudflare.mjs"
   },
   "dependencies": {
     "@fastify/static": "10.1.3",

@@ -3,18 +3,47 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync, mkdirSync, copyFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { randomUUID } from 'node:crypto';
+import { request as httpRequest } from 'node:http';
+import { randomUUID, createHash } from 'node:crypto';
 import { buildApp, type AppConfig } from '../src/server/app.js';
 import { allowedRemoteRequest } from '../src/shared/remote.js';
-import { localRelay, until, post } from './remote-harness.js';
-
-test('remote transport exposes only the dashboard operations', () => {
+import { githubFixture, localRelay, login, post, read, until } from './remote-harness.js';
+const alice = { id: 101, login: 'alice' },
+  bob = { id: 202, login: 'bob' };
+const base = (): AppConfig => ({
+  dbPath: ':memory:',
+  mode: 'local',
+  viewerPassword: randomUUID(),
+  sessionSecret: randomUUID(),
+  collectors: { local: randomUUID() },
+});
+const control = (id: string, path = '/api/snapshot') => `/remote/machines/${id}${path}`;
+const digest = (s: string) => createHash('sha256').update(s).digest('hex');
+async function pair(
+  pc: Awaited<ReturnType<typeof buildApp>>,
+  origin: string,
+  cookie: string,
+  owner = 'github:101',
+) {
+  const start = await pc.remote.startPair(origin),
+    p = start.pairing!;
+  const claim = await post(origin, '/remote/enrollment/claim', { code: p.code }, cookie);
+  assert.equal(claim.status, 200);
+  await claim.body?.cancel();
+  const result = await pc.remote.confirm(p.id, owner);
+  assert.equal(result.owner?.id, owner);
+  await until(() => pc.remote.status().state === 'connected', 'PC failed to connect');
+  return JSON.parse(
+    (pc.store.db.prepare('SELECT json FROM remote_control').get() as { json: string }).json,
+  ).deviceId as string;
+}
+test('remote route allowlist excludes control administration, ingestion and arbitrary destinations', () => {
   assert.ok(
     allowedRemoteRequest('GET', '/api/tasks/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/events?limit=40'),
   );
   for (const path of [
     '/api/remote-control',
-    '/api/remote-control/enable',
+    '/api/remote-control/pair/confirm',
     '/api/ingest/events',
     '/api/login',
     '/api/pair',
@@ -24,38 +53,246 @@ test('remote transport exposes only the dashboard operations', () => {
     '/api/%73napshot',
     '/api/snapshot#x',
     '/api/snapshot\\x',
-  ]) {
-    assert.equal(allowedRemoteRequest('GET', path), false, path);
-    assert.equal(allowedRemoteRequest('POST', path), false, path);
-  }
-  assert.equal(allowedRemoteRequest('DELETE', '/api/snapshot'), false);
+  ])
+    for (const method of ['GET', 'POST'])
+      assert.equal(allowedRemoteRequest(method, path), false, path);
 });
-
 test(
-  'real local Worker and outbound agent: auth, SSE, launches, reconnect, restart and revoke',
-  { timeout: 90000 },
+  'OAuth uses state, PKCE, one-use callbacks, private cookies and expiring account sessions',
+  { timeout: 30000 },
   async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'codex-remote-')),
-      enrollment = randomUUID();
+    const dir = mkdtempSync(join(tmpdir(), 'codex-oauth-')),
+      g = githubFixture(),
+      r = await localRelay(dir, g);
+    try {
+      assert.equal((await read(r.origin, '/remote/status')).status, 200);
+      assert.equal(
+        (
+          await fetch(r.origin + '/auth/github/start', {
+            headers: { Origin: 'https://evil.test' },
+            redirect: 'manual',
+          })
+        ).status,
+        403,
+      );
+      const start = await fetch(r.origin + '/auth/github/start', { redirect: 'manual' }),
+        callback = g.authorize(start.headers.get('location')!, alice),
+        stateCookie = start.headers.get('set-cookie')!.split(';')[0];
+      const missing = await fetch(callback, { redirect: 'manual' });
+      assert.match(missing.headers.get('location')!, /signin=failed/);
+      assert.equal(g.exchanges, 0);
+      const accepted = await fetch(callback, {
+        redirect: 'manual',
+        headers: { Cookie: stateCookie },
+      });
+      assert.equal(
+        accepted.headers.get('location'),
+        '/#remote',
+        JSON.stringify({
+          exchanges: g.exchanges,
+          requests: g.requests,
+          users: await r.db.prepare('SELECT COUNT(*) AS n FROM users').first(),
+          states: await r.db.prepare('SELECT COUNT(*) AS n FROM oauth_states').first(),
+        }),
+      );
+      const set = accepted.headers.getSetCookie().find((c) => c.startsWith('dev_codex_account='))!;
+      assert.match(set, /HttpOnly; SameSite=Strict/);
+      const cookie = set.split(';')[0];
+      assert.equal(
+        (await (await read(r.origin, '/remote/account', cookie)).json()).user.id,
+        'github:101',
+      );
+      const replay = await fetch(callback, {
+        redirect: 'manual',
+        headers: { Cookie: stateCookie },
+      });
+      assert.match(replay.headers.get('location')!, /signin=failed/);
+      assert.equal(g.exchanges, 1);
+      const records = await r.db.prepare('SELECT * FROM sessions').all();
+      assert.ok(!JSON.stringify(records).includes(cookie.split('=')[1]));
+      assert.ok(!JSON.stringify(records).includes('fixture-provider-token'));
+      await r.db.prepare('UPDATE sessions SET expires_at=0').run();
+      assert.equal((await (await read(r.origin, '/remote/account', cookie)).json()).user, null);
+      const next = await login(r.origin, g, alice);
+      assert.equal((await post(r.origin, '/auth/logout', {}, next)).status, 200);
+      assert.equal((await (await read(r.origin, '/remote/account', next)).json()).user, null);
+    } finally {
+      await r.mf.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+test(
+  'pairing requires account claim and explicit local approval; wrong owners, replay and expired codes fail',
+  { timeout: 30000 },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'codex-pair-account-')),
+      g = githubFixture(),
+      r = await localRelay(dir, g),
+      pc = await buildApp(base());
+    try {
+      await pc.app.listen({ host: '127.0.0.1', port: 0 });
+      const a = await login(r.origin, g, alice),
+        b = await login(r.origin, g, bob),
+        start = await pc.remote.startPair(r.origin),
+        p = start.pairing!;
+      assert.equal(
+        (
+          await pc.app.inject({
+            method: 'POST',
+            url: '/api/remote-control/pair/confirm',
+            payload: { pairId: p.id, ownerId: 'github:101' },
+          })
+        ).statusCode,
+        401,
+      );
+      assert.equal(
+        (await post(r.origin, '/remote/enrollment/claim', { code: p.code })).status,
+        401,
+      );
+      assert.equal(
+        (await post(r.origin, '/remote/enrollment/claim', { code: p.code }, a)).status,
+        200,
+      );
+      assert.equal(
+        (await post(r.origin, '/remote/enrollment/claim', { code: p.code }, b)).status,
+        409,
+      );
+      assert.equal((await (await read(r.origin, '/remote/account', a)).json()).machines.length, 0);
+      assert.equal(pc.remote.status().enabled, false);
+      await assert.rejects(pc.remote.confirm(p.id, 'github:202'), /does not match/);
+      const id = JSON.parse(
+        (pc.store.db.prepare('SELECT json FROM remote_pairing').get() as { json: string }).json,
+      ).deviceId;
+      assert.equal((await read(r.origin, control(id), a)).status, 404);
+      const result = await pc.remote.confirm(p.id, 'github:101');
+      assert.equal(result.enabled, true);
+      await until(() => pc.remote.status().state === 'connected', 'PC not connected');
+      const publicStatus = JSON.stringify(await pc.remote.refresh());
+      assert.ok(!publicStatus.includes('agentSecret'));
+      assert.ok(!publicStatus.includes('pollSecret'));
+      assert.equal(
+        (await post(r.origin, '/remote/enrollment/claim', { code: p.code }, a)).status,
+        409,
+      );
+      assert.equal((await post(r.origin, '/remote/register', {}, a)).status, 410);
+      await pc.remote.disable();
+      const pending = (await pc.remote.startPair(r.origin)).pairing!;
+      await r.db.prepare('UPDATE pairings SET expires_at=0 WHERE id=?').bind(pending.id).run();
+      assert.equal(
+        (await post(r.origin, '/remote/enrollment/claim', { code: pending.code }, a)).status,
+        409,
+      );
+    } finally {
+      await pc.app.close();
+      await r.mf.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+test(
+  'two users cannot read, execute, revoke or enroll each other’s machines; ownership survives both restarts',
+  { timeout: 60000 },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'codex-account-isolation-')),
+      g = githubFixture();
+    let r = await localRelay(join(dir, 'relay'), g);
+    const ca = { ...base(), dbPath: join(dir, 'alice.sqlite') },
+      cb = base();
+    let one = await buildApp(ca);
+    const two = await buildApp(cb);
+    try {
+      await one.app.listen({ host: '127.0.0.1', port: 0 });
+      await two.app.listen({ host: '127.0.0.1', port: 0 });
+      one.store.heartbeat('one', 'Alice PC', 0, 0);
+      two.store.heartbeat('two', 'Bob PC', 0, 0);
+      const a = await login(r.origin, g, alice),
+        b = await login(r.origin, g, bob),
+        idA = await pair(one, r.origin, a),
+        idB = await pair(two, r.origin, b, 'github:202');
+      const snap = async (id: string, cookie: string) =>
+        await (await read(r.origin, control(id), cookie)).json();
+      assert.equal((await snap(idA, a)).collectors[0].machine, 'Alice PC');
+      assert.equal((await snap(idB, b)).collectors[0].machine, 'Bob PC');
+      assert.equal((await (await read(r.origin, '/remote/account', a)).json()).machines.length, 1);
+      for (const path of ['/api/snapshot', '/api/auth', '/api/sessions', '/api/executions'])
+        assert.equal((await read(r.origin, control(idA, path), b)).status, 404);
+      assert.equal(
+        (
+          await post(
+            r.origin,
+            control(idA, '/api/executions'),
+            { id: randomUUID(), mode: 'new', cwd: dir, prompt: 'Must not run' },
+            b,
+          )
+        ).status,
+        404,
+      );
+      assert.equal((await post(r.origin, `/remote/machines/${idA}/revoke`, {}, b)).status, 404);
+      assert.equal(
+        (await post(r.origin, control(idA, '/api/remote-control/pair/confirm'), {}, a)).status,
+        403,
+      );
+      assert.equal((await post(r.origin, control(idA, '/api/ingest/events'), {}, a)).status, 403);
+      assert.equal((await read(r.origin, control(idA, '/api/events'), a)).status, 403);
+      const forged = new WebSocket(
+        r.origin.replace('http:', 'ws:') + `/remote/machines/${idA}/agent`,
+      );
+      const rejected = new Promise<number>((resolve) =>
+        forged.addEventListener('close', (e) => resolve(e.code)),
+      );
+      forged.addEventListener('open', () =>
+        forged.send(JSON.stringify({ type: 'hello', deviceId: idA, token: 'wrong' })),
+      );
+      assert.equal(await rejected, 1008);
+      assert.equal((await snap(idA, a)).collectors[0].machine, 'Alice PC');
+      await one.app.close();
+      one = await buildApp(ca);
+      await one.app.listen({ host: '127.0.0.1', port: 0 });
+      await until(() => one.remote.status().state === 'connected', 'PC restart lost pairing');
+      const port = Number(new URL(r.origin).port);
+      await r.mf.dispose();
+      r = await localRelay(join(dir, 'relay'), g, port);
+      await until(
+        async () => (await read(r.origin, control(idA), a)).status === 200,
+        'Relay restart lost ownership',
+      );
+      await until(
+        async () => (await read(r.origin, control(idB), b)).status === 200,
+        'Second PC did not reconnect',
+      );
+      assert.equal((await snap(idA, a)).collectors[0].machine, 'Alice PC');
+      assert.equal((await read(r.origin, control(idA), b)).status, 404);
+      await post(r.origin, `/remote/machines/${idA}/revoke`, {}, a);
+      assert.equal((await read(r.origin, control(idA), a)).status, 404);
+      assert.equal((await snap(idB, b)).collectors[0].machine, 'Bob PC');
+    } finally {
+      await one.app.close();
+      await two.app.close();
+      await r.mf.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+test(
+  'account relay launches a fixture once, preserves settings, and does not queue offline commands',
+  { timeout: 45000 },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'codex-account-exec-')),
+      g = githubFixture(),
+      r = await localRelay(join(dir, 'relay'), g);
+    mkdirSync(join(dir, 'bin'));
+    copyFileSync('tests/fixtures/fake-codex.cjs', join(dir, 'bin/codex'));
+    chmodSync(join(dir, 'bin/codex'), 0o700);
     const previous = {
       PATH: process.env.PATH,
       CODEX_STATUS_FIXTURE_CWD: process.env.CODEX_STATUS_FIXTURE_CWD,
       CODEX_STATUS_FIXTURE_RECORD: process.env.CODEX_STATUS_FIXTURE_RECORD,
     };
-    mkdirSync(join(dir, 'bin'));
-    copyFileSync('tests/fixtures/fake-codex.cjs', join(dir, 'bin/codex'));
-    chmodSync(join(dir, 'bin/codex'), 0o700);
     process.env.PATH = join(dir, 'bin') + ':' + process.env.PATH;
     process.env.CODEX_STATUS_FIXTURE_CWD = dir;
     process.env.CODEX_STATUS_FIXTURE_RECORD = join(dir, 'calls');
-    let relay = await localRelay(join(dir, 'relay'), enrollment);
-    const config: AppConfig = {
-      dbPath: join(dir, 'pc.sqlite'),
-      mode: 'local',
-      viewerPassword: randomUUID(),
-      sessionSecret: randomUUID(),
-      collectors: { local: randomUUID() },
-    };
+    const config = base();
     config.execution = {
       enabled: true,
       collectorId: 'local',
@@ -64,153 +301,63 @@ test(
       spoolPath: join(dir, 'spool.sqlite'),
       backendUrl: 'http://127.0.0.1:1',
     };
-    let pc = await buildApp(config);
-    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    const pc = await buildApp(config);
     try {
       await pc.app.listen({ host: '127.0.0.1', port: 0 });
-      const origin = relay.origin;
-      assert.equal((await fetch(origin + '/api/snapshot')).status, 401);
-      assert.equal((await post(origin, '/remote/register', {})).status, 401);
-      assert.equal((await pc.app.inject({ url: '/api/remote-control' })).statusCode, 401);
-      assert.equal(
-        (
-          await pc.app.inject({
-            url: '/api/snapshot',
-            headers: { 'x-codex-remote-internal': 'guessed' },
-          })
-        ).statusCode,
-        401,
-      );
-      await assert.rejects(pc.remote.enable(origin, 'x'.repeat(32)), /incorrect/);
-      const status = await pc.remote.enable(origin, enrollment);
-      const code = status.code!;
-      await until(() => pc.remote.status().state === 'connected', 'PC failed to connect');
-      assert.equal(
-        (
-          await post(origin, '/remote/pair', {
-            code: code.slice(0, -1) + (code.endsWith('a') ? 'b' : 'a'),
-          })
-        ).status,
-        401,
-      );
-      const wrongOrigin = await fetch(origin + '/remote/pair', {
-        method: 'POST',
-        headers: {
-          Origin: 'https://evil.test',
-          'Content-Type': 'application/json',
-          'X-Codex-Status': '1',
-        },
-        body: JSON.stringify({ code }),
-      });
-      assert.equal(wrongOrigin.status, 403);
-      const pair = await post(origin, '/remote/pair', { code });
-      assert.equal(pair.status, 200);
-      assert.match(pair.headers.get('set-cookie')!, /HttpOnly; SameSite=Strict/);
-      const cookie = pair.headers.get('set-cookie')!.split(';')[0];
-      const get = async (path: string) => {
-        const response = await fetch(origin + path, {
-          headers: { Cookie: cookie },
-          signal: AbortSignal.timeout(10000),
-        });
-        return path === '/api/events'
-          ? response
-          : new Response(await response.arrayBuffer(), response);
-      };
-      const auth = await (await get('/api/auth')).json();
-      assert.equal(auth.remote, true);
-      assert.equal(auth.canExecute, true);
-      assert.equal(auth.canManageRemote, false);
-      for (const path of ['/api/remote-control', '/api/ingest/events', '/api/login'])
-        assert.equal((await get(path)).status, 403);
-      assert.equal(
-        (
-          await fetch(origin + '/api/executions', {
-            method: 'POST',
-            headers: { Cookie: cookie, 'Content-Type': 'application/json' },
-            body: '{}',
-          })
-        ).status,
-        403,
-      );
-      const snapshot = await get('/api/snapshot');
-      assert.equal(snapshot.status, 200);
-      assert.equal(snapshot.headers.get('set-cookie'), null);
-      assert.ok(!JSON.stringify(await snapshot.json()).includes(config.viewerPassword));
-      reader = (await get('/api/events')).body!.getReader();
-      assert.match(new TextDecoder().decode((await reader.read()).value), /event: snapshot/);
-      await reader.cancel();
-      reader = undefined;
+      const a = await login(r.origin, g, alice),
+        id = await pair(pc, r.origin, a);
       const run = {
         id: randomUUID(),
         mode: 'new',
         cwd: dir,
-        prompt: 'fixture remote prompt',
+        prompt: 'Private fixture prompt',
         bypass: true,
+        model: 'fixture-model',
+        reasoningEffort: 'high',
       };
-      const first = await post(origin, '/api/executions', run, cookie);
-      assert.equal(first.status, 200);
-      assert.equal((await first.json()).id, run.id);
-      assert.equal((await (await post(origin, '/api/executions', run, cookie)).json()).id, run.id);
+      const url = control(id, '/api/executions');
+      assert.equal((await post(r.origin, url, run, a)).status, 200);
+      assert.equal((await post(r.origin, url, run, a)).status, 200);
       await until(
-        async () => (await (await get('/api/executions')).json()).executions[0]?.status === 'ended',
-        'Fixture execution did not finish',
+        async () => (await (await read(r.origin, url, a)).json()).executions[0]?.status === 'ended',
+        'Fixture did not finish',
       );
-      assert.equal(readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n').length, 1);
-      assert.ok(
-        JSON.parse(readFileSync(join(dir, 'calls'), 'utf8').trim()).args.includes(
-          '--dangerously-bypass-approvals-and-sandbox',
-        ),
-      );
-      // Disconnect transports, not tasks. No commands are queued during the outage.
+      const calls = () =>
+        readFileSync(join(dir, 'calls'), 'utf8')
+          .trim()
+          .split('\n')
+          .map((v) => JSON.parse(v));
+      assert.equal(calls().length, 1);
+      assert.ok(calls()[0].args.includes('--dangerously-bypass-approvals-and-sandbox'));
+      assert.ok(calls()[0].args.includes('model_reasoning_effort="high"'));
       pc.remote.stop();
       await until(
-        async () => (await get('/api/snapshot')).status === 503,
-        'Offline PC still reachable',
+        async () => (await read(r.origin, control(id), a)).status === 503,
+        'PC not offline',
       );
-      assert.equal(
-        (await post(origin, '/api/executions', { ...run, id: randomUUID() }, cookie)).status,
-        503,
-      );
+      assert.equal((await post(r.origin, url, { ...run, id: randomUUID() }, a)).status, 503);
       pc.remote.start();
       await until(() => pc.remote.status().state === 'connected', 'PC did not reconnect');
-      assert.equal((await get('/api/snapshot')).status, 200);
-      assert.equal(readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n').length, 1);
-      // Both halves restart with their own persistent state; the same code/grant survives.
-      await pc.app.close();
-      pc = await buildApp(config);
-      await pc.app.listen({ host: '127.0.0.1', port: 0 });
-      await until(
-        () => pc.remote.status().state === 'connected',
-        'PC restart lost its configuration',
-      );
-      assert.equal(pc.remote.status().code, code);
-      const port = Number(new URL(origin).port);
-      await relay.mf.dispose();
-      relay = await localRelay(join(dir, 'relay'), enrollment, port);
-      await until(
-        async () => (await get('/api/auth')).status === 200,
-        'Relay restart lost its registration or grant',
-      );
-      assert.equal((await (await post(origin, '/api/executions', run, cookie)).json()).id, run.id);
-      assert.equal(readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n').length, 1);
-      await post(origin, '/api/logout', {}, cookie);
-      assert.equal((await get('/api/snapshot')).status, 401);
-      const next = await post(origin, '/remote/pair', { code });
-      assert.equal(next.status, 200);
-      await pc.remote.disable();
-      assert.equal((await post(origin, '/remote/pair', { code })).status, 401);
+      assert.equal(calls().length, 1);
+      const huge = await post(r.origin, url, { prompt: 'x'.repeat(256 * 1024) }, a);
+      assert.equal(huge.status, 413);
       assert.equal(
         (
-          await fetch(origin + '/api/snapshot', {
-            headers: { Cookie: next.headers.get('set-cookie')!.split(';')[0] },
+          await fetch(r.origin + url, {
+            method: 'POST',
+            headers: { Cookie: a, 'Content-Type': 'application/json' },
+            body: JSON.stringify(run),
           })
         ).status,
-        401,
+        403,
+      );
+      assert.equal(
+        (await read(r.origin, control(id, '/api/auth'), a)).headers.get('set-cookie'),
+        null,
       );
     } finally {
-      await reader?.cancel().catch(() => {});
       await pc.app.close();
-      await relay.mf.dispose();
+      await r.mf.dispose();
       for (const [key, value] of Object.entries(previous)) {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
@@ -219,101 +366,218 @@ test(
     }
   },
 );
-
 test(
-  'remote grants isolate machines; invalid agents cannot replace a connection and logout closes SSE',
+  'machine limits are enforced atomically and old unowned credentials remain disabled',
   { timeout: 30000 },
   async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'codex-relay-auth-')),
-      key = randomUUID();
-    const relay = await localRelay(dir, key);
-    const config: AppConfig = {
-      dbPath: ':memory:',
-      mode: 'local',
-      viewerPassword: randomUUID(),
-      sessionSecret: randomUUID(),
-      collectors: { local: randomUUID() },
-    };
-    const one = await buildApp(config),
-      two = await buildApp(config);
-    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    const dir = mkdtempSync(join(tmpdir(), 'codex-pair-limits-')),
+      g = githubFixture(),
+      r = await localRelay(dir, g, 0, false, { MAX_MACHINES_PER_USER: '1' });
+    const one = await buildApp(base()),
+      two = await buildApp(base());
     try {
       await one.app.listen({ host: '127.0.0.1', port: 0 });
       await two.app.listen({ host: '127.0.0.1', port: 0 });
-      one.store.heartbeat('one', 'First PC', 0, 0);
-      two.store.heartbeat('two', 'Second PC', 0, 0);
-      const first = await one.remote.enable(relay.origin, key),
-        second = await two.remote.enable(relay.origin, key);
-      await until(
-        () =>
-          one.remote.status().state === 'connected' && two.remote.status().state === 'connected',
-        'PCs did not connect',
+      const a = await login(r.origin, g, alice);
+      await pair(one, r.origin, a);
+      const p = (await two.remote.startPair(r.origin)).pairing!;
+      await post(r.origin, '/remote/enrollment/claim', { code: p.code }, a);
+      await assert.rejects(two.remote.confirm(p.id, 'github:101'), /machine limit/);
+      assert.equal(two.remote.status().enabled, false);
+      const records = await r.db.prepare('SELECT * FROM devices WHERE revoked_at IS NULL').all();
+      assert.equal(records.results.length, 1);
+      const legacyConfig = { ...base(), dbPath: join(dir, 'legacy.sqlite') };
+      let legacy = await buildApp(legacyConfig);
+      legacy.store.db.prepare('INSERT INTO remote_control VALUES (1,?)').run(
+        JSON.stringify({
+          relayUrl: r.origin,
+          deviceId: 'a'.repeat(12),
+          agentSecret: 'old-secret',
+          code: 'old-code',
+        }),
       );
-      const pair = async (code: string) =>
-        (await post(relay.origin, '/remote/pair', { code })).headers
-          .get('set-cookie')!
-          .split(';')[0];
-      const cookieOne = await pair(first.code!),
-        cookieTwo = await pair(second.code!);
-      const snap = async (cookie: string) =>
-        (await fetch(relay.origin + '/api/snapshot', { headers: { Cookie: cookie } })).json();
-      assert.equal((await snap(cookieOne)).collectors[0].machine, 'First PC');
-      assert.equal((await snap(cookieTwo)).collectors[0].machine, 'Second PC');
-      const changedTab = await fetch(relay.origin + '/api/auth', {
-        headers: { Cookie: cookieTwo, 'X-Codex-Remote-Device': first.code!.split('.')[0] },
-      });
-      assert.equal(
-        changedTab.status,
-        401,
-        'an existing tab cannot silently switch control to a different PC',
-      );
-      await changedTab.body?.cancel();
-      const attacker = new WebSocket(relay.origin.replace('http:', 'ws:') + '/remote/agent');
-      const rejected = new Promise<number>((resolve) =>
-        attacker.addEventListener('close', (e) => resolve(e.code)),
-      );
-      attacker.addEventListener('open', () =>
-        attacker.send(
-          JSON.stringify({
-            type: 'hello',
-            deviceId: first.code!.split('.')[0],
-            token: 'guessed-agent-secret',
-          }),
-        ),
-      );
-      assert.equal(await rejected, 1008);
-      assert.equal((await snap(cookieOne)).collectors[0].machine, 'First PC');
-      const huge = await post(
-        relay.origin,
-        '/api/executions',
-        { prompt: 'x'.repeat(256 * 1024) },
-        cookieOne,
-      );
-      assert.equal(huge.status, 400);
-      await huge.body?.cancel();
-      const stream = await fetch(relay.origin + '/api/events', {
-        headers: { Cookie: cookieOne },
-        signal: AbortSignal.timeout(15000),
-      });
-      reader = stream.body!.getReader();
-      assert.match(new TextDecoder().decode((await reader.read()).value), /First PC/);
-      const ended = reader.read().then(
-        (r) => r.done,
-        () => true,
-      );
-      const logout = await post(relay.origin, '/api/logout', {}, cookieOne);
-      await logout.body?.cancel();
-      assert.equal(await ended, true);
-      assert.equal(
-        (await fetch(relay.origin + '/api/auth', { headers: { Cookie: cookieOne } })).status,
-        401,
-      );
-      assert.equal((await snap(cookieTwo)).collectors[0].machine, 'Second PC');
+      await legacy.app.close();
+      legacy = await buildApp(legacyConfig);
+      await legacy.app.listen({ host: '127.0.0.1', port: 0 });
+      assert.equal(legacy.remote.status().enabled, false);
+      assert.equal(legacy.remote.status().migrationRequired, true);
+      await legacy.app.close();
     } finally {
-      await reader?.cancel().catch(() => {});
       await one.app.close();
       await two.app.close();
-      await relay.mf.dispose();
+      await r.mf.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'a lost pairing acknowledgment can be recovered without changing ownership or credentials',
+  { timeout: 30000 },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'codex-pair-ack-')),
+      g = githubFixture(),
+      r = await localRelay(join(dir, 'relay'), g);
+    const cfg = { ...base(), dbPath: join(dir, 'pc.sqlite') };
+    let pc = await buildApp(cfg);
+    try {
+      await pc.app.listen({ host: '127.0.0.1', port: 0 });
+      const a = await login(r.origin, g, alice),
+        p = (await pc.remote.startPair(r.origin)).pairing!;
+      await post(r.origin, '/remote/enrollment/claim', { code: p.code }, a);
+      const privatePair = JSON.parse(
+        (pc.store.db.prepare('SELECT json FROM remote_pairing').get() as { json: string }).json,
+      );
+      // Relay commits the approval, but the PC restarts before persisting the acknowledgment.
+      const response = await fetch(r.origin + '/remote/enrollment/finish', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + privatePair.pollSecret,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ id: p.id, ownerId: 'github:101' }),
+      });
+      assert.equal(response.status, 200);
+      await response.body?.cancel();
+      await pc.app.close();
+      pc = await buildApp(cfg);
+      await pc.app.listen({ host: '127.0.0.1', port: 0 });
+      assert.equal(pc.remote.status().enabled, false);
+      await pc.remote.confirm(p.id, 'github:101');
+      await until(
+        () => pc.remote.status().state === 'connected',
+        'Pairing acknowledgment not recovered',
+      );
+      const count = await r.db.prepare('SELECT COUNT(*) AS n FROM devices').first<{ n: number }>();
+      assert.equal(count?.n, 1);
+      assert.equal((await read(r.origin, control(privatePair.deviceId), a)).status, 200);
+    } finally {
+      await pc.app.close();
+      await r.mf.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'chunked Unicode responses survive backpressure and durable transfer quotas survive relay restarts',
+  { timeout: 45000 },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'codex-relay-quota-')),
+      g = githubFixture(),
+      overrides = { DAILY_RELAY_BYTES: '200000' };
+    let r = await localRelay(join(dir, 'relay'), g, 0, false, overrides);
+    const pc = await buildApp(base());
+    try {
+      await pc.app.listen({ host: '127.0.0.1', port: 0 });
+      const a = await login(r.origin, g, alice),
+        id = await pair(pc, r.origin, a);
+      const content = '中🙂'.repeat(16000);
+      pc.store.heartbeat('large', content, 0, 0);
+      const first = await read(r.origin, control(id), a);
+      assert.equal(first.status, 200);
+      assert.equal((await first.json()).collectors[0].machine, content);
+      // A second response crosses the budget mid-transfer; it must not complete as valid JSON.
+      await assert.rejects(async () => {
+        const second = await read(r.origin, control(id), a);
+        if (second.status !== 200) throw new Error('quota');
+        await second.json();
+      });
+      const port = Number(new URL(r.origin).port);
+      await r.mf.dispose();
+      r = await localRelay(join(dir, 'relay'), g, port, false, overrides);
+      await until(
+        () => pc.remote.status().state === 'connected',
+        'PC did not reconnect after quota interruption',
+      );
+      const status = await (await read(r.origin, '/remote/account', a)).json();
+      assert.ok(status.machines[0].bytesUsed >= 200000);
+      const limited = await read(r.origin, control(id), a);
+      assert.equal(limited.status, 429);
+    } finally {
+      await pc.app.close();
+      await r.mf.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'concurrent confirmations cannot exceed an account machine quota',
+  { timeout: 30000 },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'codex-racing-pairs-')),
+      g = githubFixture(),
+      r = await localRelay(dir, g, 0, false, { MAX_MACHINES_PER_USER: '1' }),
+      one = await buildApp(base()),
+      two = await buildApp(base());
+    try {
+      await one.app.listen({ host: '127.0.0.1', port: 0 });
+      await two.app.listen({ host: '127.0.0.1', port: 0 });
+      const a = await login(r.origin, g, alice);
+      const p = (await one.remote.startPair(r.origin)).pairing!,
+        q = (await two.remote.startPair(r.origin)).pairing!;
+      await post(r.origin, '/remote/enrollment/claim', { code: p.code }, a);
+      await post(r.origin, '/remote/enrollment/claim', { code: q.code }, a);
+      const result = await Promise.allSettled([
+        one.remote.confirm(p.id, 'github:101'),
+        two.remote.confirm(q.id, 'github:101'),
+      ]);
+      assert.equal(result.filter((r) => r.status === 'fulfilled').length, 1);
+      assert.equal(
+        (
+          await r.db
+            .prepare('SELECT COUNT(*) AS n FROM devices WHERE revoked_at IS NULL')
+            .first<{ n: number }>()
+        )?.n,
+        1,
+      );
+    } finally {
+      await one.app.close();
+      await two.app.close();
+      await r.mf.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'sign-out during a request upload prevents forwarding the command',
+  { timeout: 30000 },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'codex-upload-revoke-')),
+      g = githubFixture(),
+      r = await localRelay(dir, g),
+      pc = await buildApp(base());
+    let forwarded = 0;
+    pc.app.addHook('onRequest', async (req) => {
+      if (req.url === '/api/directories') forwarded++;
+    });
+    try {
+      await pc.app.listen({ host: '127.0.0.1', port: 0 });
+      const a = await login(r.origin, g, alice),
+        id = await pair(pc, r.origin, a);
+      let upload:ReturnType<typeof httpRequest>;
+    const sent=new Promise<number>((resolve,reject)=>{
+      upload=httpRequest(r.origin+control(id,'/api/directories'),{method:'POST',headers:{Origin:r.origin,Cookie:a,'X-Codex-Status':'1','Content-Type':'application/json'}},response=>{
+        response.resume();response.on('end',()=>resolve(response.statusCode!));
+      });
+      upload.on('error',reject);upload.setTimeout(15000,()=>upload.destroy(new Error('Upload timed out')));upload.write('{"path":');
+    });
+    void sent.catch(()=>{});
+    const counter = `${digest('daily-requests:github:101')}:${Math.floor(Date.now() / 86400000)}`;
+      await until(
+        async () =>
+          !!(await r.db.prepare('SELECT key FROM rate_limits WHERE key=?').bind(counter).first()),
+        'Upload did not reach the authorization gate',
+      );
+      await post(r.origin, '/auth/logout', {}, a);
+      upload!.end('"/tmp"}');
+    assert.equal(await sent,401);
+    assert.equal(forwarded, 0);
+    } finally {
+      await pc.app.close();
+      await r.mf.dispose();
       rmSync(dir, { recursive: true, force: true });
     }
   },

@@ -1,93 +1,136 @@
-# Remote control from your phone
+# Remote control with your account
 
-After one setup on the PC, open **https://codex-status.lue-app.com → Remote control**, paste its connection code, and connect. The phone can use mobile data or any other network. The PC must be awake, online, and running Codex Status 0.5.0 or later.
+Codex Status 0.6 lets each user pair their own PCs with a GitHub account. After pairing once, open **https://codex-status.lue-app.com → Remote control**, sign in, and select a PC. The phone can use mobile data or another network. It needs no web2local installation, Cloudflare account, enrollment key, or direct route to the PC.
 
-```mermaid
-flowchart LR
-  Phone[Phone browser] -->|HTTPS + private session cookie| Relay[Cloudflare Worker + Durable Object]
-  PC[Codex Status on PC] -->|Outbound authenticated WebSocket| Relay
-  PC -->|Loopback only| API[Dashboard API + SQLite]
-  API --> Codex[Local Codex exec]
-```
+The website owner configures the hosted service once. Each PC still needs Codex installed and signed in, Node 24.15+ (24.x), and the local Codex Status service. The current installer supports Linux. Each installation exposes the sessions/files available to its operating-system user; use separate OS users/service instances for separate people on a shared computer.
 
-## One-time Cloudflare setup by the website owner
+## User setup
 
-This repository prepares the configuration; perform deployment in the **Cloudflare dashboard**. No Cloudflare credentials are needed for local development.
+1. **On the PC**, open the website and choose **Remote control → Sign in with GitHub**.
+2. Choose **Connect this PC**. Use web2local to install/start the service and approve its native dialogs. Without web2local, use the downloadable installer and its instructions. An already installed service can also be connected using its local dashboard password.
+3. The dashboard opens **Machines → Remote access**. Press **Connect this PC to my account**. If you reached the dashboard through another entry point, open Machines manually.
+4. On the public website, your signed-in account claims the pairing request automatically. **On the PC**, check the displayed GitHub account name/ID and press **Approve @your-name**. Merely possessing the temporary code does not enable control.
+5. Wait for **Connected to the relay**. Later, sign in with the same account on the phone and open the PC from the machine list.
 
-In **Workers & Pages → codex-status → Settings → Build**, keep the GitHub repository `LueApp/codex-status`, production branch `main`, and repository root. Set:
+If you are using the local page at `http://127.0.0.1:4310`, it displays a temporary pairing code. Open the public website in another tab/device, sign in, choose **Pair using a code from your PC**, and enter the code. Return to the PC to approve the displayed account. A code expires after ten minutes and can be claimed only once. Cancel and restart if it was claimed by the wrong account or expired.
 
-| Setting | Value |
-| --- | --- |
-| Build command | `npm run site:build` |
-| Deploy command | `npx wrangler deploy --config wrangler.remote.jsonc` |
-| Node version | `24.15.0` (`NODE_VERSION`, if required) |
-| Custom domain | `codex-status.lue-app.com` |
-
-The remote configuration supplies the Worker entry point, static assets, `REMOTE_RELAY` Durable Object binding, and its SQLite migration. Cloudflare applies these on deployment. Keep this configuration on subsequent deployments so the binding and migration history remain intact. The original `wrangler.jsonc` is static-only and intentionally does **not** activate a relay. A Pages-only deployment cannot run this relay. Disable non-production deployment builds unless you configure a separate staging Worker and migration lifecycle; Durable Object Workers do not get ordinary preview URLs. [Cloudflare build settings](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)
-
-Under **Settings → Variables and Secrets → Add**, select **Secret**, use the name **`RELAY_ENROLLMENT_KEY`**, and enter a password-manager-generated random secret of at least 32 characters. Save/deploy it as a **runtime secret**, not a build variable. Keep a private copy: you enter it once on each PC. It is unrelated to a Cloudflare API token or an OpenAI key. Missing this secret disables new enrollments. Rotating it changes enrollment access; it does not revoke existing PCs. [Cloudflare runtime secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
-
-Deploy the latest commit in Cloudflare. Visit `https://codex-status.lue-app.com/remote/status`: before pairing, expect `configured: true`, `paired: false`, `online: false`. That endpoint contains no machine details or credentials. Keep the introductory website public. No per-PC hostname, router port, cloudflared installation, or Nextcloud change is needed.
-
-## Enable the PC
-
-1. On the PC, open the website and use **Start / connect existing service** with web2local, or sign in to its local dashboard at `http://127.0.0.1:4310`. Upgrade an older installation with **Install with web2local** while its tasks are idle.
-2. Open **Machines → Remote access**. Leave the relay website as `https://codex-status.lue-app.com`, enter the enrollment key, and press **Enable remote access**.
-3. Wait for **Connected to the relay**. Copy the connection code and save it privately before leaving. The enrollment key is cleared from the form and is not persisted on the PC.
-
-The existing backend service maintains the outbound WebSocket and reconnects automatically. There is no additional agent service to install. The ordinary collector still uploads to the local backend with its own existing credentials. Keep `HOST=127.0.0.1` and the existing `AUTH_MODE=local` configuration; the relay does not require replacing it with Cloudflare mode. Each PC has its own code.
-
-Installed Linux services can be started with:
+An existing Linux installation can be started with:
 
 ```bash
 systemctl --user start codex-status.service codex-status-collector.service
 ```
 
-The operating system must allow these services to remain running when you leave. Sleep suspends the connection. This version cannot wake a sleeping PC or configure OS power/session settings.
+Keep the PC awake and online. Closing the website does not stop the service or Codex tasks. OS sleep/user-session policies can stop connectivity; the tool does not wake a sleeping PC or change power settings.
 
-## Connect on the phone
+## What remote users can do
 
-1. Open **https://codex-status.lue-app.com**.
-2. Select **Remote control**, paste the PC connection code, and press **Connect remotely**.
-3. Use the normal dashboard: see progress and saved sessions, start a task in a chosen PC directory, or send a reply. Model, reasoning level, and the optional approval/sandbox bypass controls work as before.
+After account ownership is checked, the same local dashboard handles task progress, saved sessions/history, new tasks, replies, directories, model/reasoning selection, and the optional approval/sandbox bypass checkbox. Codex execution and authentication stay on that PC. Sessions belong to the connected installation; this release has one account owner per PC, with no sharing or remote ownership transfer.
 
-The phone needs neither web2local nor a direct connection to the PC. It gets a Secure, HttpOnly, SameSite=Strict cookie lasting up to 12 hours. Refreshing retains that connection. Codes are never put in URLs or browser storage; the cookie is unavailable to page JavaScript. Only one PC is selected per browser cookie. Sign out or switch machine and enter a different code to change PCs. Existing tabs bind requests to their selected PC and reject requests if another tab changes that cookie; reconnect explicitly before continuing.
+Remote overview updates refresh every **five seconds while the page is visible**. Hidden tabs pause overview polling. On a quota response, overview polling backs off to one minute and labels the limit. Direct/local dashboards continue to use SSE. Remote polling allows the relay to finish each request promptly rather than hold a permanent HTTP response open. Other views may make their own bounded requests when opened.
 
-The code grants operator access to that PC, including launching Codex with the permissions you choose. Keep it private. It remains valid until you disable access on the PC. **Disable remote access** closes remote connections and revokes the code and browser grants. Already launched Codex tasks continue. Enable again to create a fresh code. If the relay is unreachable during disabling, the PC disconnects immediately and forgets its credentials; the old relay registration can remain but can no longer reach this PC.
+The account session lasts up to 12 hours; sign in again after expiry. Only an opaque HttpOnly cookie authenticates the browser. A non-secret selected-machine ID is stored per tab so refresh works, and different tabs can select different PCs. Each API call checks the signed-in account against the selected machine. Switching accounts cannot give an old tab access to another person's machine.
 
-When the PC drops offline, an open dashboard keeps its last snapshot and shows **Reconnecting**. Requests fail while offline and are not queued for later execution. If the connection fails just after submitting a prompt, inspect the task before intentionally submitting a different request: execution may already have started. The application preserves request UUIDs for normal retries, and the backend deduplicates them across restarts.
+**Disconnect [PC]** on the account page or **Disable remote access** on the PC revokes access. Existing Codex tasks continue. Disabling locally disconnects immediately even when the relay cannot be reached; remove the old account record later if cleanup failed. Reconnecting a revoked PC requires a fresh local pairing approval.
 
-## Optional Cloudflare Access layer
+Commands fail while a PC is offline; they are never queued for execution when it returns. If submission loses its acknowledgment, inspect the task before intentionally submitting a new request. Normal retries preserve execution UUIDs, and the backend deduplicates them across restarts. A stopped connection does not change task outcome.
 
-Connection codes already authenticate remote users. For an additional personal identity check, create one self-hosted Access application with both public hostname/path entries `codex-status.lue-app.com/api/*` and `codex-status.lue-app.com/remote/pair`, allowing only your identity/email. Before pairing, open **https://codex-status.lue-app.com/api/auth** on the phone and finish the Access login; return to the homepage afterward. This gives same-origin requests the Access cookie. Keep `/`, static assets, `/remote/status`, `/remote/agent`, `/remote/register`, and `/remote/revoke` outside interactive Access: machine endpoints have their own secret authentication and cannot complete a browser login. Do not put a broad site-wide Access application over them unless you also design noninteractive machine authentication. [Access application hostname/path configuration](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/)
+## One-time setup by the website owner
 
-Collector credentials remain local and are never used for relay pairing. Do not change the existing collector to the public Worker URL: the relay rejects `/api/ingest/*`. The separate Tunnel/Access architecture in [deployment.md](deployment.md) is an alternative for directly hosting the backend, with separate viewer and ingestion Access audiences.
+This repository prepares and tests the deployment files. Configure deployment in the Cloudflare dashboard; no deployment or account creation is performed by local tests.
 
-## Data and limits
+### 1. Register GitHub sign-in
 
-HTTPS and WSS encrypt traffic on each network connection. **This is not end-to-end encryption: the relay operator and Cloudflare can read traffic in transit.** The PC remains the source of task/session data. The relay stores device names, hashed authentication secrets, and expiring browser grants; it does not persist prompts, commands, or dashboard responses. The PC stores its remote credentials in its private SQLite database, so protect database backups too.
+Create an OAuth App at **GitHub → Settings → Developer settings → OAuth Apps → New OAuth App**:
 
-Existing collector redaction and output limits apply before task data reaches the relay. Submitted prompts, working directories, and execution settings must reach the PC intact and are not redacted by the transport. No local dashboard password, collector token, or Codex login is uploaded to the relay. Relay logs must never be extended to dump request bodies, cookies, WebSocket frames, or authorization headers.
+| Field | Value |
+| --- | --- |
+| Application name | Codex Status |
+| Homepage URL | `https://codex-status.lue-app.com` |
+| Authorization callback URL | `https://codex-status.lue-app.com/auth/github/callback` |
 
-This first version uses one personal Durable Object hub: at most 64 registered PCs, 128 browser grants, 16 in-flight requests per PC and 128 overall. HTTP request bodies are capped at 256 KiB; responses at 32 MiB, except continuous SSE. Response chunks are 24 KiB with one outstanding credit per request, so a slow viewer applies backpressure. Socket/frame limits, heartbeat timeouts, request cancellation, and bounded reconnect delay constrain disconnected work. Idle sockets use the Durable Object WebSocket API and automatic ping replies; open SSE responses/timers can keep the object active. Cloudflare account limits and usage billing still apply. [Durable Object WebSockets](https://developers.cloudflare.com/durable-objects/best-practices/websockets/)
+Save its **Client ID** and generate a **Client secret**. This application requests public identity only, with no private-repository scope. Tokens are used once on the Worker to read the authenticated GitHub ID, then discarded. Account ownership uses the stable numeric GitHub ID, not a user-supplied email/name. Login uses state and PKCE; the callback is consumed once. [GitHub OAuth setup and flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)
 
-## Local verification
+### 2. Create the account database
+
+In **Cloudflare → Storage & Databases → D1**, create a database named `codex-status-accounts` and copy its **Database ID**. This ID is configuration, not a password. The database stores accounts, pairing requests, machine ownership and quotas. It does not store task histories or submitted prompts.
+
+### 3. Configure the Worker build
+
+In **Workers & Pages → codex-status → Settings → Build**:
+
+| Setting | Value |
+| --- | --- |
+| Git repository | `LueApp/codex-status` |
+| Production branch | `main` |
+| Build command | `npm run site:build` |
+| Deploy command | `npm run deploy:cloudflare` |
+| Node version | `24.15.0` (`NODE_VERSION` if needed) |
+| Build variable | `CODEX_STATUS_D1_DATABASE_ID` = the Database ID from step 2 |
+| Custom domain | `codex-status.lue-app.com` |
+
+The deploy script validates the ID, generates a temporary Wrangler configuration, applies the checked-in D1 migrations, and deploys the Worker/assets/Durable Object configuration. It stops on migration failure. No database ID needs to be committed to GitHub. The Cloudflare build token must allow this D1 migration and Worker deployment. The static-only `wrangler.jsonc` remains available but cannot provide account control. Pages-only hosting does not run this relay. [Cloudflare Git build configuration](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)
+
+### 4. Add runtime secrets and deploy
+
+Under the Worker's **Settings → Variables and Secrets**, add both as **Secret**:
+
+- `GITHUB_CLIENT_ID`: the Client ID from step 1.
+- `GITHUB_CLIENT_SECRET`: the Client secret from step 1.
+
+These are runtime settings, not frontend/build variables. Save/deploy them, then run the Git build with the settings above. The checked-in configuration sets `APP_ORIGIN=https://codex-status.lue-app.com`; the hostname and GitHub callback must match it exactly. If you use a different hostname, change that configuration and the GitHub registration together. [Cloudflare runtime secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
+
+Keep the introduction and application routes accessible to the public; the application checks account sessions and ownership. Cloudflare Access can protect a separate administrative site, but should not put an interactive Access login in front of this Worker's machine endpoints or public OAuth flow. This design does not require an Access seat for each application user.
+
+Check `/remote/status`: expect `configured: true` and `accountPairing: true`. That verifies the bindings/secrets are present and the D1 schema exists; the first real GitHub sign-in separately verifies the client credentials. Pair one PC, then test on mobile data. Do not enable non-production automatic deployments to this same database/hostname; staging needs separate bindings and an OAuth registration.
+
+## Beta limits and administration
+
+Defaults are deliberately bounded. Adjust the non-secret values in `wrangler.remote.jsonc` and deploy when raising limits:
+
+| Limit | Default |
+| --- | --- |
+| Registered accounts / active machines total | 100 / 300 |
+| Active machines per account | 3 |
+| Relayed API calls per account | 120/minute, 10,000/day |
+| Relayed API calls total (`DAILY_RELAY_REQUESTS`) | 50,000/day |
+| Account metadata requests | 60/minute/account |
+| New pairing requests | 5/minute/IP, 1,000/day total; at most 1,000 pending |
+| Pairing claims | 10/minute and 20/day/account |
+| OAuth requests | 15/minute/IP and 2,000/day total |
+| In-flight API calls per machine | 8 |
+| Transfer per machine (`DAILY_RELAY_BYTES`) | 256 MiB/day |
+| Request / response body | 256 KiB / 32 MiB |
+
+Daily counters reset at midnight UTC and survive restarts. Transfer quota counts relayed request bodies and response chunks, persisted before forwarding; it excludes protocol overhead. It can conservatively charge data whose delivery is interrupted. Existing users can still sign in when new-account capacity is full. These are application limits, not a hard ceiling on all Cloudflare charges or a replacement for infrastructure abuse protection.
+
+`BLOCKED_GITHUB_IDS` accepts a comma-separated list of numeric GitHub account IDs. Deploying that configuration denies those accounts login/control and new machine connections. It does not terminate already-running local Codex tasks. Each machine has a separate Durable Object; task execution remains on its PC. Hibernatable sockets and automatic heartbeat replies keep idle connections inexpensive, but actual request/storage usage is billable under your plan. Measure the deployed beta before increasing quotas. [Durable Object lifecycle](https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/), [pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)
+
+Expired login states/sessions, rate counters and stale pairing requests are pruned during sign-in/new pairing. Approved pairing records remain up to one day for acknowledgment recovery. Revoked machine rows are pruned after 30 days; their relay storage is scheduled for cleanup after 30 days. User IDs/logins remain as account records. The cloud stores hashed browser/machine credentials; a pending OAuth verifier is short-lived server-side state. Protect cloud access and backups.
+
+## Privacy and upgrade behavior
+
+TLS encrypts both network connections. **The website operator and Cloudflare can read relayed traffic; this is not end-to-end encryption.** The relay is trusted to route authorized requests. The local service only accepts an explicit dashboard API allowlist through this transport, and remote users cannot access its pairing-management or ingestion endpoints.
+
+Collector redaction and output bounds still apply to uploaded task data. Submitted prompts, directory choices and execution settings pass through intact to the PC. Cloud credentials, GitHub provider tokens, local dashboard passwords and collector credentials are not bundled for the browser. Permanent access credentials are never placed in URLs; temporary OAuth code/state parameters occur in the standard GitHub redirect and are immediately replaced by a clean homepage URL. Response caching is disabled, referrers are suppressed, and Worker observability is disabled by default to avoid request-URL logging. Do not add payload/token logging.
+
+**Version 0.5 shared enrollment keys and permanent connection codes are retired.** Upgrading the local service disables its old remote configuration and asks for account pairing. Existing task databases, Codex configuration, sessions and collector credentials are preserved. Old codes cannot claim a machine or assign ownership in the new relay. An upgrade should be done while execution is idle. Public sign-in remains unavailable until the owner finishes the new D1/OAuth setup.
+
+## Local verification and development
 
 ```bash
 npm ci
 npm run site:build
 npm test
 npx playwright install chromium
-npm run test:remote
+npm run test:site
 ```
 
-These commands run a local Cloudflare runtime and actual HTTP/WebSocket/SSE transports on loopback, with temporary databases and a fixture Codex executable. The mobile browser is blocked from directly accessing the PC service. Tests do not deploy to Cloudflare or run real model tasks.
+`test:site` also runs `test:remote` through its npm lifecycle hook. The account tests use real local Worker, D1, Durable Objects, WebSocket/HTTP transports and PC backends. GitHub and Codex are fixtures; the phone browser cannot directly access the PC. No live Cloudflare deployment or real GitHub account is needed.
 
-For a manual local relay preview, create a git-ignored `.dev.vars` file containing a throwaway `RELAY_ENROLLMENT_KEY`, then run:
+A packaging-only check, with a placeholder database ID, is:
 
 ```bash
-npm run site:build
-npx wrangler dev --local --ip 127.0.0.1 --port 8787 --config wrangler.remote.jsonc
+CODEX_STATUS_D1_DATABASE_ID=00000000-0000-0000-0000-000000000000 npm run deploy:cloudflare -- --dry-run
 ```
 
-Run the ordinary local backend/collector separately as described in the README. Sign in at `http://127.0.0.1:4310`, enable remote access using `http://127.0.0.1:8787` and that throwaway key, then pair another browser at the relay URL. Before switching to the production relay, disable the local one and re-enable with the production address/key. Never commit `.dev.vars` or use a production key in screenshots or test output.
+This skips remote migrations and upload. The generated configuration is removed afterward. For interactive local development with real GitHub login, use a separate OAuth App/callback for your loopback preview, local D1 migrations, and git-ignored `.dev.vars` secrets. Production authentication is not bypassed by a test-mode environment variable; only the test harness intercepts provider HTTP requests.

@@ -3,8 +3,30 @@ let base = location.origin,
   token = '';
 const tokens = new Map<string, string>();
 const remoteDevices = new Map<string, string>();
+try {
+  const device = sessionStorage.getItem('codex-status-active-device');
+  if (device && /^[a-f0-9]{32}$/.test(device)) remoteDevices.set(location.origin, device);
+} catch {
+  /* Storage is optional. */
+}
 export function clearRemoteBinding() {
   remoteDevices.delete(base);
+  try {
+    sessionStorage.removeItem('codex-status-active-device');
+  } catch {
+    /* Optional. */
+  }
+}
+export function selectRemoteMachine(id: string) {
+  if (!/^[a-f0-9]{32}$/.test(id)) throw new Error('Invalid machine');
+  setTarget(location.origin);
+  clearSession();
+  remoteDevices.set(base, id);
+  try {
+    sessionStorage.setItem('codex-status-active-device', id);
+  } catch {
+    /* Optional. */
+  }
 }
 export const target = () => base;
 export function setTarget(value: string) {
@@ -51,20 +73,20 @@ export async function request(path: string, options: RequestInit = {}) {
   const requestBase = base;
   const headers = new Headers(options.headers);
   const remoteDevice = remoteDevices.get(base);
-  if (remoteDevice) headers.set('X-Codex-Remote-Device', remoteDevice);
-  if (token) headers.set('Authorization', `Bearer ${token}`);
+  if (token && !remoteDevice) headers.set('Authorization', `Bearer ${token}`);
   if (options.method && options.method !== 'GET') headers.set('X-Codex-Status', '1');
-  const response = await fetch(new URL(path, base), {
+  const route = remoteDevice
+    ? path === '/api/logout'
+      ? '/auth/logout'
+      : `/remote/machines/${remoteDevice}${path}`
+    : path;
+  const response = await fetch(new URL(route, requestBase), {
     ...options,
     headers,
     credentials: base === location.origin ? 'same-origin' : 'omit',
     cache: 'no-store',
     signal: options.signal ?? AbortSignal.timeout(10000),
   });
-  if (path === '/api/auth' && response.ok) {
-    const device = response.headers.get('X-Codex-Remote-Device');
-    if (device) remoteDevices.set(requestBase, device);
-  }
   return response;
 }
 export async function api<T>(path: string, options?: RequestInit): Promise<T> {
@@ -88,6 +110,7 @@ export interface AuthState {
   canConfigureModels?: boolean;
   canBrowseDirectories?: boolean;
   canManageRemote?: boolean;
+  canPairAccounts?: boolean;
   remote?: boolean;
   collectorId?: string;
   machine?: string;
@@ -97,6 +120,7 @@ export function subscribe(
   onState: (state: string) => void,
   onAuthLost: () => void,
 ) {
+  if (remoteDevices.has(base)) return subscribeRemote(onEvent, onState, onAuthLost);
   let stopped = false,
     active: AbortController | null = null,
     lastMessage = Date.now();
@@ -162,5 +186,75 @@ export function subscribe(
     active?.abort();
     clearInterval(watchdog);
     window.removeEventListener('offline', offline);
+  };
+}
+
+function subscribeRemote(
+  onEvent: (event: string, data: string) => void,
+  onState: (state: string) => void,
+  onAuthLost: () => void,
+) {
+  let stopped = false,
+    active: AbortController | null = null,
+    inFlight = false,
+    wakeAfterFlight = false,
+    timer: ReturnType<typeof setTimeout> | undefined;
+  const poll = async () => {
+    if (stopped || inFlight) return;
+    if (document.hidden) {
+      onState('paused');
+      return;
+    }
+    inFlight = true;
+    const controller = new AbortController();
+    active = controller;
+    let nextDelay = 5000;
+    try {
+      const response = await request('/api/snapshot', {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+      });
+      if ([401, 403, 404].includes(response.status)) {
+        stopped = true;
+        onAuthLost();
+        return;
+      }
+      if (response.status === 429) {
+        onState('limited');
+        nextDelay = 60000;
+      } else if (!response.ok) throw new Error();
+      else {
+        const data = await response.text();
+        if (!stopped && !controller.signal.aborted) {
+          onEvent('snapshot', data);
+          onState('polling');
+        }
+      }
+    } catch {
+      if (!stopped && !document.hidden) onState('reconnecting');
+    } finally {
+      inFlight = false;
+    }
+    if (!stopped && !document.hidden) {
+      if (wakeAfterFlight) {
+        wakeAfterFlight = false;
+        void poll();
+      } else timer = setTimeout(poll, nextDelay);
+    }
+  };
+  const visibility = () => {
+    clearTimeout(timer);
+    if (document.hidden) {
+      active?.abort();
+      onState('paused');
+    } else if (inFlight) wakeAfterFlight = true;
+    else void poll();
+  };
+  document.addEventListener('visibilitychange', visibility);
+  void poll();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    active?.abort();
+    document.removeEventListener('visibilitychange', visibility);
   };
 }

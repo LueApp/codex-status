@@ -17,7 +17,7 @@ export function Landing({
   onBack,
 }: {
   initialAddress?: string;
-  onConnected: (auth: AuthState) => void;
+  onConnected: (auth: AuthState, remoteSetup?: boolean) => void;
   onBack?: () => void;
 }) {
   const [address, setAddress] = useState(
@@ -25,6 +25,7 @@ export function Landing({
   );
   const [password, setPassword] = useState(''),
     [bridge, setBridge] = useState<'checking' | 'ready' | 'missing'>('checking');
+  const [remoteSetup, setRemoteSetup] = useState(false);
   const [bridgePort, setBridgePort] = useState(7878),
     [servicePort, setServicePort] = useState(4310);
   const [errorArea, setErrorArea] = useState<'setup' | 'connect'>('setup');
@@ -44,11 +45,13 @@ export function Landing({
   };
   useEffect(() => {
     void check();
+    if (location.hash === '#remote')
+      requestAnimationFrame(() => document.getElementById('remote')?.scrollIntoView());
     return () => abort.current?.abort();
   }, []);
   const connected = (auth: AuthState) => {
     rememberConnection(target(), auth.machine ?? '');
-    onConnected(auth);
+    onConnected(auth, remoteSetup);
   };
   const setup = async (mode: 'install' | 'start' | 'download') => {
     if (busy) return;
@@ -145,7 +148,7 @@ export function Landing({
             </div>
           </div>
         </section>
-        <RemoteConnect onConnected={onConnected} />
+        <RemoteConnect onConnected={onConnected} onConnectLocal={() => setRemoteSetup(true)} />
         <section className="landing-values">
           <article>
             <span>01</span>

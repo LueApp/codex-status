@@ -151,7 +151,7 @@ export async function buildApp(config: AppConfig) {
     store.revision();
     return { ok: true };
   });
-  app.get('/api/health', async () => ({ service: 'codex-status', version: '0.5.0' }));
+  app.get('/api/health', async () => ({ service: 'codex-status', version: '0.6.0' }));
   app.get('/api/auth', async (req) => ({
     authenticated: await auth.viewer(req),
     mode: config.mode,
@@ -159,6 +159,7 @@ export async function buildApp(config: AppConfig) {
     canConfigureModels: !!config.execution?.enabled && (await auth.operator(req)),
     canBrowseDirectories: !!config.execution?.enabled && (await auth.operator(req)),
     canManageRemote: !auth.isRemote(req) && (await auth.operator(req)),
+    canPairAccounts: !auth.isRemote(req) && (await auth.operator(req)),
     remote: auth.isRemote(req),
     collectorId: (await auth.viewer(req)) ? config.execution?.collectorId : undefined,
     machine: (await auth.viewer(req)) ? config.execution?.machine : undefined,
@@ -166,15 +167,31 @@ export async function buildApp(config: AppConfig) {
   app.get('/api/remote-control', async (req, reply) => {
     if (!(await auth.operator(req)))
       return reply.code(403).send({ error: 'Local operator access required' });
-    return remote.status();
+    return remote.refresh();
   });
   app.post('/api/remote-control/enable', async (req, reply) => {
     if (!(await auth.operator(req)))
       return reply.code(403).send({ error: 'Local operator access required' });
-    const body = z
-      .object({ relayUrl: z.string().max(2000), enrollmentKey: z.string().min(32).max(512) })
+    return reply
+      .code(410)
+      .send({ error: 'Use account pairing. Shared enrollment keys are retired.' });
+  });
+  app.post('/api/remote-control/pair/start', async (req, reply) => {
+    if (!(await auth.operator(req)))
+      return reply.code(403).send({ error: 'Local operator access required' });
+    const { relayUrl } = z.object({ relayUrl: z.string().max(2000) }).parse(req.body);
+    return remote.startPair(relayUrl);
+  });
+  app.post('/api/remote-control/pair/confirm', async (req, reply) => {
+    if (!(await auth.operator(req)))
+      return reply.code(403).send({ error: 'Local operator access required' });
+    const { pairId, ownerId } = z
+      .object({
+        pairId: z.string().regex(/^[a-f0-9]{32}$/),
+        ownerId: z.string().regex(/^github:[0-9]+$/),
+      })
       .parse(req.body);
-    return remote.enable(body.relayUrl, body.enrollmentKey);
+    return remote.confirm(pairId, ownerId);
   });
   app.post('/api/remote-control/disable', async (req, reply) => {
     if (!(await auth.operator(req)))

@@ -3,7 +3,7 @@ export const REMOTE_BODY_LIMIT = 256 * 1024;
 export const REMOTE_CHUNK = 24 * 1024;
 export const REMOTE_FRAME_LIMIT = 400 * 1024;
 export const REMOTE_RESPONSE_LIMIT = 32 * 1024 * 1024;
-export const remoteCodePattern = /^[a-f0-9]{12}\.[A-Za-z0-9_-]{22}$/;
+export const remoteCodePattern = /^[A-Fa-f0-9]{6}-?[A-Fa-f0-9]{6}$/;
 export function allowedRemoteRequest(method: string, path: string) {
   if (path.length > 8192 || /[\r\n\\#]/.test(path)) return false;
   const pathname = path.split('?')[0];
@@ -31,8 +31,20 @@ export function allowedRemoteRequest(method: string, path: string) {
 }
 export interface RemoteStatus {
   enabled: boolean;
-  state: 'disabled' | 'connecting' | 'connected';
+  state: 'disabled' | 'connecting' | 'connected' | 'revoked';
   relayUrl?: string;
-  code?: string;
+  owner?: RemoteOwner;
+  pairing?: {
+    id: string;
+    code: string;
+    expiresAt: number;
+    owner?: RemoteOwner;
+    status: 'pending' | 'claimed' | 'approved';
+  };
+  migrationRequired?: boolean;
   error?: string;
+}
+export interface RemoteOwner {
+  id: string;
+  login: string;
 }

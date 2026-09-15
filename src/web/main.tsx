@@ -611,10 +611,10 @@ function App() {
     return (
       <Landing
         initialAddress={auth ? target() : undefined}
-        onConnected={(next) => {
+        onConnected={(next, remoteSetup) => {
           previousTarget.current = target();
           window.scrollTo(0, 0);
-          setSection('tasks');
+          setSection(remoteSetup ? 'machines' : 'tasks');
           setView('active');
           setQuery('');
           setMachine('all');
@@ -762,9 +762,15 @@ function App() {
             <span className="dot" />
             {feed === 'live'
               ? 'Live updates'
-              : feed === 'reconnecting'
-                ? 'Reconnecting to dashboard'
-                : 'Connecting…'}
+              : feed === 'polling'
+                ? 'Updates every 5 seconds'
+                : feed === 'limited'
+                  ? 'Update limit reached · retrying in 1 minute'
+                  : feed === 'paused'
+                    ? 'Updates paused while hidden'
+                    : feed === 'reconnecting'
+                      ? 'Reconnecting to dashboard'
+                      : 'Connecting…'}
           </span>
         </header>
         <main>
@@ -991,7 +997,7 @@ function App() {
             />
           ) : section === 'machines' ? (
             <div className="machine-grid">
-              {auth.canManageRemote && <RemotePanel />}
+              {auth.canManageRemote && <RemotePanel supported={!!auth.canPairAccounts} />}
               {auth.remote && (
                 <article className="info-card">
                   <h2>Connected remotely</h2>
