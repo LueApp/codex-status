@@ -1,5 +1,6 @@
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { memo } from 'react';
 
 function safeLink(value: string) {
   if (value.startsWith('#')) return value;
@@ -15,11 +16,20 @@ function safeLink(value: string) {
 
 // No raw-HTML plugin, no remote image fetches, and an explicit link protocol list.
 // Command output/errors are deliberately rendered by the existing plain-text views.
-export function Markdown({ children }: { children: string }) {
+export const Markdown = memo(function Markdown({
+  children,
+  inline = false,
+}: {
+  children: string;
+  inline?: boolean;
+}) {
+  const Wrapper = inline ? 'span' : 'div';
   return (
-    <div className="markdown-body">
+    <Wrapper className={inline ? 'markdown-inline' : 'markdown-body'}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        allowedElements={inline ? ['strong', 'em', 'del', 'code', 'a', 'br', 'img'] : undefined}
+        unwrapDisallowed={inline}
         urlTransform={(url, key) => (key === 'href' ? safeLink(url) : undefined)}
         components={{
           a: ({ href, children }) =>
@@ -42,8 +52,8 @@ export function Markdown({ children }: { children: string }) {
           ),
         }}
       >
-        {children}
+        {inline ? children.slice(0, 500) : children}
       </ReactMarkdown>
-    </div>
+    </Wrapper>
   );
-}
+});

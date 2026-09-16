@@ -20,6 +20,20 @@ const { app, store } = await buildApp({
   webRoot: resolve('web-dist'),
 });
 seedDemo(store);
+const previewId = 'd0000000-0000-4000-8000-000000000001';
+store.ingest('demo-studio', [
+  {
+    version: 1,
+    id: randomUUID(),
+    taskId: previewId,
+    seq: store.task(previewId)!.lastSeq + 1,
+    at: new Date().toISOString(),
+    data: {
+      kind: 'progress',
+      text: '**Cache ready.** Checking `thumbnails` before the regression suite.',
+    },
+  },
+]);
 const catalog = new SessionStore(store);
 store.heartbeat('test', 'fixture-laptop', 0, 0);
 catalog.ingest(
@@ -89,6 +103,7 @@ try {
   await page.screenshot({ path: 'artifacts/dashboard-desktop.png', fullPage: true });
   const card = page.locator('[data-task-id="d0000000-0000-4000-8000-000000000001"]');
   const initial = await card.boundingBox();
+  await expect(card.locator('.progress-text strong')).toHaveText('Cache ready.');
   const id = 'd0000000-0000-4000-8000-000000000001';
   const startSeq = store.task(id)!.lastSeq;
   const output =

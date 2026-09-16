@@ -189,7 +189,9 @@ function TaskCard({
         <strong title={t.stage}>{t.stage}</strong>
       </div>
       <p className="progress-text" title={t.latestProgress ?? undefined}>
-        {t.latestProgress ?? 'Waiting for a meaningful progress update.'}
+        <Markdown inline>
+          {t.latestProgress ?? 'Waiting for a meaningful progress update.'}
+        </Markdown>
       </p>
       <div
         className="milestones"

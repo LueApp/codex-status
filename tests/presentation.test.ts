@@ -138,6 +138,11 @@ test('Markdown renders readable structure without executable HTML, unsafe links,
   assert.doesNotMatch(html, /<(?:img|script|iframe)\b/);
   assert.doesNotMatch(html, /href="(?:javascript:|file:|data:)/);
   assert.doesNotMatch(html, /src="https:\/\/tracker/);
+  const compact = renderToStaticMarkup(
+    createElement(Markdown, { inline: true, children: '# **Summary**\n\n- First\n- Second' }),
+  );
+  assert.match(compact, /<strong>Summary<\/strong>/);
+  assert.doesNotMatch(compact, /<(?:h1|p|ul|li|div)\b/);
 });
 
 test('non-Git override is explicit, stays separate from sandbox bypass, and follows resume', () => {
