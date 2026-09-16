@@ -97,6 +97,7 @@ export class Executions {
       taskId: null,
       createdAt: new Date().toISOString(),
       exitCode: null,
+      turnStarted: false,
     };
     this.store.db
       .prepare('INSERT INTO executions VALUES (?,?,?)')
@@ -111,6 +112,7 @@ export class Executions {
       ...(input.model ? ['--model', input.model] : []),
       ...(input.reasoningEffort ? ['--reasoning-effort', input.reasoningEffort] : []),
       '--',
+      ...(input.skipGitRepoCheck ? ['--skip-git-repo-check'] : []),
       ...(input.bypass
         ? ['--dangerously-bypass-approvals-and-sandbox']
         : ['--sandbox', input.sandbox]),
@@ -164,6 +166,18 @@ export class Executions {
         typeof message.id === 'string'
       ) {
         record.taskId = message.id;
+        record.status = 'starting';
+        this.save(record);
+      }
+      if (
+        message &&
+        typeof message === 'object' &&
+        'type' in message &&
+        message.type === 'started' &&
+        'id' in message &&
+        message.id === record.taskId
+      ) {
+        record.turnStarted = true;
         record.status = 'running';
         this.save(record);
       }

@@ -68,6 +68,16 @@ Resume requires an explicit saved session UUID and a follow-up prompt; there is 
 
 Close another active terminal for that session before resuming. The spool rejects overlapping claims from this wrapper, but cannot establish whether an independently started Codex terminal is still using the same session. Reading a session in the browser never resumes it. No extra OpenAI API key or custom reporting skill is needed.
 
+## Titles, message formatting and non-Git folders
+
+An empty task title uses the first meaningful line of the original prompt. Explicit titles remain available. Saved-session previews omit the launcher’s reporting footer, and older generic task cards use the linked saved-session title when available. This changes dashboard presentation without renaming native Codex sessions or rewriting task events.
+
+Conversation messages and task details render Markdown headings, lists, tables, emphasis and fenced code. Commands, output and diagnostics remain plain text. Raw HTML is not executed, images are not fetched automatically, and only HTTP(S), mail and fragment links are clickable; local file paths remain text.
+
+If Codex reports `Not inside a trusted directory and --skip-git-repo-check was not specified`, choose a Git project folder or, for a folder you trust, enable **Allow this run outside a Git repository** in the run settings (under **Session settings** for replies). It is off by default, applies only to the submitted run, and is independent of the sandbox/approval bypass. The wrapper also accepts `--skip-git-repo-check` before or after its `--` separator for new and resumed runs. No `.git` directory or global trust setting is created automatically.
+
+Failed startup keeps the prompt and settings editable, even when a monitoring task ID was already allocated. A reply closes only when Codex reports that its turn started; uncertain runs still require inspection. The real CLI check is `npm run test:non-git -- --service-env`: it uses isolated temporary folders and a read-only sandbox, reproduces the default rejection, and verifies explicit resume in the same session.
+
 ## Browser execution
 
 On **Overview**, use **Follow up**, or choose **Reply** directly on a **Sessions** row. The compact reply form focuses the prompt and keeps **Send reply** visible. Press **Ctrl/⌘ + Enter** or **Send reply**; once monitoring registers the run, the form closes and returns to Overview without another confirmation step. Errors keep the reply text available. **Session settings** optionally exposes the folder, model/reasoning and existing permission controls. Their defaults are unchanged; bypass remains off unless selected. A running monitored task must finish before another exec run can resume that session. **New task** creates a separate session.

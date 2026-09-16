@@ -106,6 +106,8 @@ let deployedSource = '',
   launches: any[] = [];
 let rejectNextLaunch = false;
 let failNextLaunch = false;
+let rejectGit = false;
+let heldStart: any = null;
 try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1050 } }),
     page = await context.newPage(),
@@ -234,7 +236,7 @@ try {
     page
       .locator('.session-row')
       .filter({
-        has: page.getByRole('button', { name: 'Saved session for remote resume', exact: true }),
+        has: page.getByRole('button', { name: 'Overview follow-up task', exact: true }),
       })
       .getByRole('button', { name: 'Reply', exact: true }),
   ).toBeDisabled();
@@ -249,8 +251,34 @@ try {
   expect(deployedSource).not.toContain(password);
   expect(deployedSource).not.toContain(collectorToken);
   await page.route(`${service}/api/executions`, async (route) => {
-    if (route.request().method() !== 'POST') return route.continue();
+    if (route.request().method() !== 'POST') {
+      if (heldStart)
+        return route.fulfill({
+          headers: {
+            'access-control-allow-origin': siteOrigin,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ executions: [heldStart] }),
+        });
+      return route.continue();
+    }
     const body = route.request().postDataJSON();
+    if (rejectGit) {
+      rejectGit = false;
+      heldStart = {
+        id: body.id,
+        mode: body.mode,
+        status: 'starting',
+        turnStarted: false,
+        taskId: followUpTaskId,
+        exitCode: null,
+        createdAt: new Date().toISOString(),
+      };
+      return route.fulfill({
+        headers: { 'access-control-allow-origin': siteOrigin, 'content-type': 'application/json' },
+        body: JSON.stringify(heldStart),
+      });
+    }
     if (failNextLaunch) {
       failNextLaunch = false;
       return route.fulfill({
@@ -441,6 +469,38 @@ try {
   await page.getByRole('button', { name: 'Send reply', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(launches.at(-1).cwd).toBe('/work/reply folder');
+  // A monitor ID arrives before Codex passes its startup checks. Keep the draft open.
+  await overviewTask.getByRole('button', { name: 'Follow up', exact: true }).click();
+  await page.getByLabel('Your prompt', { exact: true }).fill('Retry this non-Git folder safely');
+  rejectGit = true;
+  await page.getByRole('button', { name: 'Send reply', exact: true }).click();
+  await expect(page.getByText('Starting Codex…', { exact: true })).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(1);
+  heldStart = {
+    ...heldStart,
+    status: 'failed',
+    exitCode: 1,
+    error: 'Not inside a trusted directory and --skip-git-repo-check was not specified.',
+  };
+  await expect(page.getByRole('alert')).toContainText('Git-repository check');
+  await expect(page.getByLabel('Your prompt', { exact: true })).toHaveValue(
+    'Retry this non-Git folder safely',
+  );
+  await expect(page.getByLabel('Your prompt', { exact: true })).toBeEnabled();
+  await page
+    .getByRole('checkbox', { name: 'Allow this run outside a Git repository', exact: true })
+    .check();
+  await expect(
+    page.getByRole('checkbox', { name: 'Bypass approvals and sandbox', exact: true }),
+  ).not.toBeChecked();
+  const rejectedId = heldStart.id;
+  heldStart = null;
+  await page.screenshot({ path: 'artifacts/non-git-resume-retry.png' });
+  await page.getByRole('button', { name: 'Send reply', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(launches.at(-1).skipGitRepoCheck).toBe(true);
+  expect(launches.at(-1).bypass).toBe(false);
+  expect(launches.at(-1).id).not.toBe(rejectedId);
   await page.getByRole('button', { name: '+ New task', exact: true }).click();
   await expect(page.getByLabel('Working directory', { exact: true })).toBeFocused();
   await page.getByLabel('Task title', { exact: true }).fill('A remote task');
@@ -467,7 +527,7 @@ try {
   await page
     .locator('.session-row')
     .filter({
-      has: page.getByRole('button', { name: 'Saved session for remote resume', exact: true }),
+      has: page.getByRole('button', { name: 'Overview follow-up task', exact: true }),
     })
     .getByRole('button', { name: 'Reply', exact: true })
     .click();

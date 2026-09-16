@@ -13,6 +13,7 @@ import './style.css';
 import './landing.css';
 import { api, subscribe, clearSession, target, setTarget, type AuthState } from './transport.js';
 import { Landing } from './Landing.js';
+import { Markdown } from './Markdown.js';
 import { RemotePanel } from './RemoteControl.js';
 import { RunForm, type ResumeTarget } from './RunForm.js';
 import { Sessions } from './Sessions.js';
@@ -299,13 +300,14 @@ function EventContent({ e }: { e: TaskEvent }) {
       return <p>Codex turn started.</p>;
     case 'progress':
     case 'input':
+      return <Markdown>{d.text}</Markdown>;
     case 'error':
     case 'notice':
       return <p className="preserve-text">{d.text}</p>;
     case 'report':
       return (
         <>
-          <p className="preserve-text">{d.text}</p>
+          <Markdown>{d.text}</Markdown>
           <small>Reported locally{d.status ? ` · ${labels[d.status]}` : ''}</small>
           {d.validation && <p>Validation: {d.validation}</p>}
         </>
@@ -446,7 +448,7 @@ function TaskDetail({
           <section className="detail-summary">
             <span className="eyebrow">WHERE THINGS STAND</span>
             <h3>{task.stage}</h3>
-            <p className="preserve-text">{task.latestProgress ?? 'No progress update provided.'}</p>
+            <Markdown>{task.latestProgress ?? 'No progress update provided.'}</Markdown>
             <ModelSettings settings={task.modelSettings} />
             <p className="muted">
               Codex runtime: {task.codexVersion ?? 'Not recorded for this run'}
@@ -460,7 +462,9 @@ function TaskDetail({
                 {task.input ?? 'Not reported. Exec does not provide interactive approval prompts.'}
               </dd>
               <dt>Outcome / latest Codex message</dt>
-              <dd className="preserve-text">{task.outcome ?? 'Not provided'}</dd>
+              <dd>
+                <Markdown>{task.outcome ?? 'Not provided'}</Markdown>
+              </dd>
               <dt>Validation</dt>
               <dd>
                 {task.validation ??

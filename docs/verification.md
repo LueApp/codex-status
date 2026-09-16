@@ -1,6 +1,16 @@
 # Verification record
 
-Executed locally on 2026-09-13–15. The original workspace was empty; no existing application or Nextcloud installation was modified during initial setup.
+Executed locally on 2026-09-13–16. The original workspace was empty; no existing application or Nextcloud installation was modified during initial setup.
+
+## Session names, Markdown and resume startup (version 0.6.1, 2026-09-16)
+
+- Empty title fields previously produced identical `Codex task` cards; saved previews could also include the appended reporting instructions. New task names use the original prompt's first nonempty line after redaction, and explicit titles are preserved. Existing generic cards use linked session metadata as a display fallback. Native sessions and historical task events are not renamed or rewritten.
+- User/assistant messages and task details render Markdown with headings, lists, tables, task lists and code blocks. Commands, output and diagnostics remain text. Tests exercise HTML/script strings, unsafe links, automatic image blocking, desktop/mobile layout and pagination. The two Markdown packages are build dependencies and do not expand the installed backend's production dependencies.
+- The reported resume failed Codex's Git check in `/home/lue/agent-ws`. The browser now exposes an opt-in **Allow this run outside a Git repository** setting, independently of sandbox bypass. The wrapper positions `--skip-git-repo-check` correctly for new/resume. It changes neither global trust configuration nor the working folder's Git metadata.
+- A monitor task ID was allocated before Codex's startup check, so the old reply form could close early or lock a failed draft. Execution records now distinguish native `turn.started` from monitor creation. Failed startup keeps the draft/settings editable with a fresh retry ID, including when a task ID already exists. Late polling responses cannot overwrite a newer attempt.
+- **53 automated tests**, production/site builds, distribution checks and desktop/mobile browser suites pass. The browser regression holds a monitored request in startup, then delivers the exact Git-check failure, verifies draft recovery, selects the opt-in setting and retries without enabling sandbox bypass. Screenshots include `markdown-history-desktop.png`, `session-history-mobile.png`, and `non-git-resume-retry.png` in `artifacts/`.
+- **Real Codex verification:** `npm run test:non-git -- --service-env` used the installed service's `/home/lue/.npm/bin/codex` **0.154.0**, an isolated temporary repository and sibling non-Git folder. A new session succeeded; resume without the override reproduced the Git-check rejection before a turn started; explicit non-Git resume succeeded in the same session and recalled the earlier marker. The read-only sandbox was selected and approval/sandbox bypass was not used. Evidence: `artifacts/non-git-smoke.json`. The user's failed Google Play request was not replayed.
+- The idle installed service and collector were updated to **0.6.1**. All four stored task records and private configuration files were preserved byte-for-byte. Authenticated capability/snapshot checks pass, and the dashboard now has zero generic `Codex task` display titles for those records. A private runtime backup was saved before replacement. Live GitHub login remains deferred as requested; its existing fixture regressions pass.
 
 ## Account-owned PCs (version 0.6.0, 2026-09-15)
 

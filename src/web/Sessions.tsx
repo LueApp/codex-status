@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Markdown } from './Markdown.js';
 import { api } from './api.js';
 import type { Collector } from '../shared/events.js';
 import type { SessionRow, HistoryCursor, HistoryPage } from '../shared/sessions.js';
@@ -205,6 +206,8 @@ function SessionHistory({
                 </div>
                 {entry.kind === 'command' ? (
                   <pre className="command">{entry.text}</pre>
+                ) : ['user', 'assistant', 'plan'].includes(entry.kind) ? (
+                  <Markdown>{entry.text}</Markdown>
                 ) : (
                   <p className="preserve-text">{entry.text}</p>
                 )}

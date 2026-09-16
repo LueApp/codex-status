@@ -16,6 +16,7 @@ export const executionSchema = z
     model: modelIdSchema.optional(),
     reasoningEffort: effortSchema.optional(),
     bypass: z.boolean().default(false),
+    skipGitRepoCheck: z.boolean().optional(),
     sandbox: z.enum(['read-only', 'workspace-write']).default('workspace-write'),
   })
   .refine((v) => (v.mode === 'new' ? !!v.cwd : !!v.sessionId), {
@@ -30,4 +31,8 @@ export interface ExecutionRecord {
   createdAt: string;
   exitCode: number | null;
   error?: string | null;
+  turnStarted?: boolean;
+}
+export function isGitRepositoryError(text: string) {
+  return /not inside a trusted directory/i.test(text) && /--skip-git-repo-check/.test(text);
 }

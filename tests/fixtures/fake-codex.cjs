@@ -51,6 +51,13 @@ if (args[0] === 'app-server') {
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (data) => (prompt += data));
   process.stdin.on('end', () => {
+    if (prompt.startsWith('REQUIRE_GIT_CHECK') && !args.includes('--skip-git-repo-check')) {
+      process.stderr.write(
+        'Not inside a trusted directory and --skip-git-repo-check was not specified.\n',
+      );
+      process.exitCode = 1;
+      return;
+    }
     if (prompt.split('\n\n<codex_status_reporting>')[0] === 'FAIL_SPLIT') {
       const secret = process.env.CODEX_STATUS_FIXTURE_SECRET;
       process.stderr.write(secret.slice(0, 8));

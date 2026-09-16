@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Store } from './store.js';
+import type { Task } from '../shared/events.js';
+import { promptTitle, sessionTitle, userPrompt } from '../shared/titles.js';
 import type {
   HistoryCursor,
   HistoryJob,
@@ -16,7 +18,20 @@ export class SessionStore {
       CREATE TABLE IF NOT EXISTS session_sync (collector TEXT PRIMARY KEY, completed TEXT);
       CREATE TABLE IF NOT EXISTS history_jobs (id TEXT PRIMARY KEY, collector TEXT NOT NULL, session TEXT NOT NULL, cursor TEXT NOT NULL, created INTEGER NOT NULL, claimed INTEGER NOT NULL DEFAULT 0, result TEXT, error TEXT);
       CREATE INDEX IF NOT EXISTS history_jobs_collector ON history_jobs(collector,created);`);
+    store.db.exec(
+      "CREATE INDEX IF NOT EXISTS tasks_thread ON tasks(collector,json_extract(json,'$.threadId'))",
+    );
     this.pruneHistory();
+  }
+  displayTask(task: Task): Task {
+    if (task.title !== 'Codex task' || !task.threadId) return task;
+    const row = this.store.db
+      .prepare('SELECT json FROM sessions WHERE collector=? AND id=?')
+      .get(task.collectorId, task.threadId);
+    if (!row) return task;
+    const saved = JSON.parse(row.json as string) as SavedSession;
+    const title = promptTitle(saved.title || saved.preview);
+    return title && !['Codex task', 'Untitled session'].includes(title) ? { ...task, title } : task;
   }
   pruneHistory() {
     this.store.db.prepare('DELETE FROM history_jobs WHERE created<?').run(Date.now() - 10 * 60000);
@@ -49,7 +64,7 @@ export class SessionStore {
     archived: 'all' | 'yes' | 'no',
     cursor: { created: string; collector: string; id: string } | null,
   ) {
-    const filter = `(?='' OR collector=?) AND (?='all' OR json_extract(json,'$.archived')=?) AND (?='' OR (json_extract(json,'$.title') || ' ' || json_extract(json,'$.preview') || ' ' || json_extract(json,'$.project') || ' ' || id) LIKE ?)`;
+    const filter = `(?='' OR collector=?) AND (?='all' OR json_extract(json,'$.archived')=?) AND (?='' OR (json_extract(json,'$.title') || ' ' || json_extract(json,'$.preview') || ' ' || json_extract(json,'$.project') || ' ' || id || ' ' || COALESCE((SELECT json_extract(t.json,'$.title') FROM tasks t WHERE t.collector=sessions.collector AND json_extract(t.json,'$.threadId')=sessions.id ORDER BY t.created DESC LIMIT 1),'')) LIKE ?)`;
     const args = [
       collector,
       collector,
@@ -76,11 +91,21 @@ export class SessionStore {
     const sessions: SessionRow[] = rows.slice(0, 40).map((r) => {
       const task = this.store.db
         .prepare(
-          "SELECT id FROM tasks WHERE collector=? AND json_extract(json,'$.threadId')=? ORDER BY created DESC LIMIT 1",
+          "SELECT id,json_extract(json,'$.title') AS title FROM tasks WHERE collector=? AND json_extract(json,'$.threadId')=? ORDER BY created DESC LIMIT 1",
         )
         .get(r.collector, r.id);
+      const saved = JSON.parse(r.json) as SavedSession;
+      const title =
+        task?.title && task.title !== 'Codex task'
+          ? (task.title as string)
+          : sessionTitle(
+              saved.title.includes('<codex_status_reporting>') ? undefined : saved.title,
+              saved.preview || saved.title,
+            );
       return {
-        ...JSON.parse(r.json),
+        ...saved,
+        title,
+        preview: userPrompt(saved.preview, true),
         collectorId: r.collector,
         syncedAt: r.synced,
         monitoredTaskId: (task?.id as string) ?? null,

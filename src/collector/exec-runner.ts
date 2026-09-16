@@ -11,6 +11,7 @@ import { takeModelFlag, requestedModelSettings } from './model-flags.js';
 import { SessionSettingsReader } from './session-settings.js';
 import { directoryChoice, resumeDirectory } from './resume-directory.js';
 import type { EventData } from '../shared/events.js';
+import { sessionTitle } from '../shared/titles.js';
 
 const bypassFlag = '--dangerously-bypass-approvals-and-sandbox';
 export function execArguments(cwd: string, flags: string[], sessionId?: string) {
@@ -26,6 +27,7 @@ export function execArguments(cwd: string, flags: string[], sessionId?: string) 
     );
   if (sessionId) z.string().uuid().parse(sessionId);
   const bypass = flags.includes(bypassFlag);
+  const skipGit = flags.includes('--skip-git-repo-check');
   const { model, rest } = takeModelFlag(flags);
   const common = [
     'exec',
@@ -33,7 +35,7 @@ export function execArguments(cwd: string, flags: string[], sessionId?: string) 
     'never',
     '-C',
     cwd,
-    ...rest.filter((flag) => flag !== bypassFlag),
+    ...rest.filter((flag) => flag !== bypassFlag && flag !== '--skip-git-repo-check'),
   ];
   // Resume has its own --json and bypass options in the installed CLI. Parent-only
   // settings (such as --sandbox and --profile) stay before the resume subcommand.
@@ -43,6 +45,7 @@ export function execArguments(cwd: string, flags: string[], sessionId?: string) 
     ...(model ? ['--model', model] : []),
     '--json',
     ...(bypass ? [bypassFlag] : []),
+    ...(skipGit ? ['--skip-git-repo-check'] : []),
     ...(sessionId ? [sessionId] : []),
     '-',
   ];
@@ -66,7 +69,7 @@ export async function resumeMetadata(sessionId: string, spoolPath?: string) {
           directoryChoice(spoolPath, sessionId),
         ),
       ),
-      title: typeof thread.name === 'string' ? thread.name : 'Resumed Codex session',
+      title: sessionTitle(thread.name, thread.preview),
     };
   } finally {
     rpc.close();
@@ -184,6 +187,8 @@ export async function runExec(options: {
           spool.rememberDirectory(threadId, cwd);
         }
         if (event.kind === 'plan' && event.milestones.length) sawPlan = true;
+        if (event.kind === 'started' && process.send && process.connected)
+          process.send({ type: 'started', id }, () => {});
         emit(
           event.kind === 'started'
             ? {

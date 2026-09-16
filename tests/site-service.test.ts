@@ -349,6 +349,44 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
     assert.equal(execution.status, 'failed');
     assert.ok(!execution.error.includes(process.env.CODEX_STATUS_FIXTURE_SECRET!));
     assert.match(execution.error, /REDACTED/);
+    const outsideGit = {
+      ...body,
+      id: randomUUID(),
+      mode: 'resume',
+      sessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      prompt: 'REQUIRE_GIT_CHECK',
+      bypass: false,
+    };
+    await app.inject({ method: 'POST', url: '/api/executions', headers, payload: outsideGit });
+    for (let i = 0; i < 100; i++) {
+      execution = (await app.inject({ url: '/api/executions', headers }))
+        .json()
+        .executions.find((r: any) => r.id === outsideGit.id);
+      if (execution.status === 'failed') break;
+      await delay(100);
+    }
+    assert.equal(execution.status, 'failed');
+    assert.ok(execution.taskId);
+    assert.equal(
+      execution.turnStarted,
+      false,
+      'a monitor task ID must not mean a Codex turn started',
+    );
+    assert.match(execution.error, /--skip-git-repo-check/);
+    const trustedRetry = { ...outsideGit, id: randomUUID(), skipGitRepoCheck: true };
+    await app.inject({ method: 'POST', url: '/api/executions', headers, payload: trustedRetry });
+    for (let i = 0; i < 100; i++) {
+      execution = (await app.inject({ url: '/api/executions', headers }))
+        .json()
+        .executions.find((r: any) => r.id === trustedRetry.id);
+      if (execution.status === 'ended') break;
+      await delay(100);
+    }
+    assert.equal(execution.status, 'ended');
+    assert.equal(execution.turnStarted, true);
+    const gitCall = JSON.parse(readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n').at(-1)!);
+    assert.ok(gitCall.args.indexOf('--skip-git-repo-check') > gitCall.args.indexOf('resume'));
+    assert.ok(!gitCall.args.includes('--dangerously-bypass-approvals-and-sandbox'));
     assert.equal(
       (
         await app.inject({

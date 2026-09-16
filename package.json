@@ -1,6 +1,6 @@
 {
   "name": "codex-status",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "private": true,
   "type": "module",
   "engines": {
@@ -28,7 +28,8 @@
     "test:distribution": "node --import tsx scripts/distribution-check.ts",
     "demo": "node --env-file=.env --import tsx scripts/demo.ts",
     "test:remote": "node --import tsx scripts/remote-browser-check.ts",
-    "deploy:cloudflare": "node scripts/deploy-cloudflare.mjs"
+    "deploy:cloudflare": "node scripts/deploy-cloudflare.mjs",
+    "test:non-git": "node --import tsx scripts/smoke-non-git.ts"
   },
   "dependencies": {
     "@fastify/static": "10.1.3",
@@ -47,6 +48,8 @@
     "esbuild": "0.28.2",
     "miniflare": "5.20260911.0-alpha",
     "prettier": "3.9.6",
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1",
     "tsx": "4.23.13",
     "typescript": "7.0.2",
     "vite": "8.3.0",

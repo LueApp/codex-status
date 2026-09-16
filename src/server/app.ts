@@ -58,7 +58,10 @@ export async function buildApp(config: AppConfig) {
   const timeout = config.heartbeatTimeoutMs ?? 35000;
   const clients = new Set<ServerResponse>();
   let notifyTimer: ReturnType<typeof setTimeout> | undefined;
-  const snapshot = () => store.snapshot(timeout);
+  const snapshot = () => {
+    const value = store.snapshot(timeout);
+    return { ...value, tasks: value.tasks.map((task) => sessions.displayTask(task)) };
+  };
   let lastRevision = store.revision();
   const revisionTimer = setInterval(() => {
     const current = store.revision();
@@ -151,13 +154,14 @@ export async function buildApp(config: AppConfig) {
     store.revision();
     return { ok: true };
   });
-  app.get('/api/health', async () => ({ service: 'codex-status', version: '0.6.0' }));
+  app.get('/api/health', async () => ({ service: 'codex-status', version: '0.6.1' }));
   app.get('/api/auth', async (req) => ({
     authenticated: await auth.viewer(req),
     mode: config.mode,
     canExecute: !!config.execution?.enabled && (await auth.operator(req)),
     canConfigureModels: !!config.execution?.enabled && (await auth.operator(req)),
     canBrowseDirectories: !!config.execution?.enabled && (await auth.operator(req)),
+    canSkipGitRepoCheck: !!config.execution?.enabled && (await auth.operator(req)),
     canManageRemote: !auth.isRemote(req) && (await auth.operator(req)),
     canPairAccounts: !auth.isRemote(req) && (await auth.operator(req)),
     remote: auth.isRemote(req),
@@ -293,7 +297,8 @@ export async function buildApp(config: AppConfig) {
   app.get('/api/snapshot', async () => snapshot());
   app.get('/api/tasks/:id', async (req, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-    return store.task(id) ?? reply.code(404).send({ error: 'Task not found' });
+    const task = store.task(id);
+    return task ? sessions.displayTask(task) : reply.code(404).send({ error: 'Task not found' });
   });
   app.get('/api/sessions', async (req) => {
     const q = z

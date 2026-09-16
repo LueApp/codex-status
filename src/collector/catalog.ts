@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { CatalogRpc } from './app-server.js';
 import { SessionSettingsReader } from './session-settings.js';
 import { sanitize } from './redact.js';
+import { sessionTitle, userPrompt } from '../shared/titles.js';
 import {
   sessionSchema,
   type SavedSession,
@@ -32,10 +33,12 @@ export function sessionSummary(
   machine: string,
   redact: (text: string) => string,
 ): SavedSession {
+  const preview = redact(userPrompt(typeof raw.preview === 'string' ? raw.preview : '', true));
+  const name = redact(userPrompt(typeof raw.name === 'string' ? raw.name : ''));
   return sessionSchema.parse({
     id: raw.id,
-    title: redact(raw.name || raw.preview || 'Untitled session').slice(0, 500),
-    preview: redact(typeof raw.preview === 'string' ? raw.preview : '').slice(0, 1000),
+    title: sessionTitle(name, preview),
+    preview: preview.slice(0, 1000),
     project: redact(
       basename(typeof raw.cwd === 'string' ? raw.cwd : '') || 'Unknown project',
     ).slice(0, 500),
@@ -91,6 +94,7 @@ export function historyPage(
             .filter((v: any) => v?.type === 'text')
             .map((v: any) => v.text)
             .join('\n');
+          text = userPrompt(text);
           break;
         case 'agentMessage':
           kind = 'assistant';

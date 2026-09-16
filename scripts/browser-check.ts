@@ -48,7 +48,11 @@ const historyFixture = {
         items: Array.from({ length: 85 }, (_, i) => ({
           id: `history-${i}`,
           type: 'agentMessage',
-          text: `Historical message ${i} <script>window.__historyExecuted=true</script>`,
+          text:
+            `Historical message ${i} <script>window.__historyExecuted=true</script>` +
+            (i === 84 || i === 44
+              ? '\n\n## Verified result\n\n**Readable Markdown** and `inline code`.\n\n- [x] One check\n- Another item\n\n| Check | Result |\n| --- | --- |\n| Rendering | OK |\n\n```js\nconst message = \"safe\";\n```\n\n[Unsafe](javascript:alert%281%29) ![No remote request](https://tracker.invalid/pixel)'
+              : ''),
         })),
       },
     ],
@@ -72,6 +76,11 @@ try {
   const page = await context.newPage();
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  let imageRequests = 0;
+  await page.route('https://tracker.invalid/**', (route) => {
+    imageRequests++;
+    return route.abort();
+  });
   await page.goto(`http://127.0.0.1:${port}`);
   await page.getByLabel('Dashboard password').fill(password);
   await page.getByRole('button', { name: 'Open dashboard' }).click();
@@ -156,6 +165,17 @@ try {
   await expect(page.locator('.timeline-event')).toHaveCount(40);
   await expect(page.locator('.timeline-event').first()).toContainText('Historical message 84');
   expect(await page.evaluate(() => (window as any).__historyExecuted)).toBeUndefined();
+  await expect(page.locator('.timeline-event').first().locator('strong')).toHaveText(
+    'Readable Markdown',
+  );
+  await expect(page.locator('.timeline-event').first().locator('table')).toContainText('Rendering');
+  await expect(page.locator('.timeline-event').first().locator('pre code')).toContainText(
+    'const message',
+  );
+  await expect(page.locator('.timeline-event img')).toHaveCount(0);
+  await expect(page.locator('.timeline-event a[href^=javascript]')).toHaveCount(0);
+  expect(imageRequests).toBe(0);
+  await page.screenshot({ path: 'artifacts/markdown-history-desktop.png' });
   await page.getByRole('button', { name: 'Older messages', exact: true }).click();
   await expect(page.locator('.timeline-event').first()).toContainText('Historical message 44', {
     timeout: 15000,

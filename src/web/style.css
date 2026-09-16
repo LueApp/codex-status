@@ -1909,3 +1909,106 @@ pre.command {
   display: inline-block;
   margin: 12px 0 0 16px;
 }
+
+.markdown-body {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.markdown-body > :first-child {
+  margin-top: 0;
+}
+.markdown-body > :last-child {
+  margin-bottom: 0;
+}
+.markdown-body p {
+  font-size: inherit;
+  color: inherit;
+  margin: 0.6em 0;
+}
+.markdown-body h1,
+.markdown-body h2 {
+  font-size: 1.3em;
+  margin: 1em 0 0.5em;
+}
+.markdown-body h3,
+.markdown-body h4,
+.markdown-body h5,
+.markdown-body h6 {
+  font-size: 1.1em;
+  margin: 1em 0 0.5em;
+}
+.markdown-body ul,
+.markdown-body ol {
+  padding-left: 1.5em;
+  margin: 0.65em 0;
+}
+.markdown-body li {
+  margin: 0.25em 0;
+}
+.markdown-body a {
+  color: var(--teal);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.markdown-body :not(pre) > code {
+  font-size: 0.95em;
+  background: #eef2ef;
+  padding: 0.1em 0.3em;
+  border-radius: 4px;
+}
+.markdown-body pre {
+  max-width: 100%;
+  max-height: 24rem;
+  overflow: auto;
+  white-space: pre;
+  background: #f3f6f4;
+  border: 1px solid var(--line);
+  padding: 12px;
+  border-radius: 8px;
+}
+.markdown-body pre code {
+  white-space: pre;
+  font-size: 12px;
+}
+.markdown-body blockquote {
+  border-left: 3px solid #b9d3c5;
+  margin: 1em 0;
+  padding-left: 1em;
+  color: #596d62;
+}
+.markdown-body .markdown-table {
+  overflow-x: auto;
+  max-width: 100%;
+  margin: 1em 0;
+}
+.markdown-body table {
+  border-collapse: collapse;
+  min-width: 100%;
+}
+.markdown-body th,
+.markdown-body td {
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  text-align: left;
+}
+.markdown-body th {
+  background: #f3f6f4;
+}
+.markdown-body .task-list-item {
+  list-style: none;
+}
+.markdown-body input[type='checkbox'] {
+  margin-right: 0.5em;
+}
+.markdown-image {
+  color: var(--muted);
+  font-style: italic;
+}
+.run-error p {
+  margin: 0 0 8px;
+}
+.run-error button {
+  text-decoration: underline;
+}

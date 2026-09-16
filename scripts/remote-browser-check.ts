@@ -198,7 +198,7 @@ try {
   await page.getByRole('button', { name: 'Sessions', exact: true }).click();
   await page
     .locator('.session-row')
-    .filter({ has: page.getByRole('button', { name: 'Fixture saved session', exact: true }) })
+    .filter({ has: page.getByRole('button', { name: 'Phone relay fixture', exact: true }) })
     .getByRole('button', { name: 'Reply', exact: true })
     .click();
   await page.getByLabel('Your prompt', { exact: true }).fill('Continue this fixture session.');

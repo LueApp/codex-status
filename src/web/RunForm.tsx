@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, type AuthState } from './transport.js';
-import type { ExecutionRecord } from '../shared/execution.js';
+import { isGitRepositoryError, type ExecutionRecord } from '../shared/execution.js';
+import { promptTitle } from '../shared/titles.js';
 import { ModelControls } from './ModelControls.js';
 import { DirectoryField } from './DirectoryField.js';
 export interface ResumeTarget {
@@ -32,12 +33,14 @@ export function RunForm({
     [savedCwd, setSavedCwd] = useState(target.cwd ?? ''),
     [title, setTitle] = useState(target.title ?? ''),
     [bypass, setBypass] = useState(false),
+    [skipGitRepoCheck, setSkipGitRepoCheck] = useState(false),
     [sandbox, setSandbox] = useState('workspace-write');
   const [model, setModel] = useState(target.model ?? ''),
     [effort, setEffort] = useState(target.reasoningEffort ?? '');
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [record, setRecord] = useState<ExecutionRecord | null>(null);
+  const [failedRecord, setFailedRecord] = useState<ExecutionRecord | null>(null);
   const cwd = cwdOverride ?? savedCwd;
   useEffect(() => {
     dialog.current?.showModal();
@@ -45,27 +48,52 @@ export function RunForm({
     else form.current?.querySelector<HTMLInputElement>('[aria-label="Working directory"]')?.focus();
   }, []);
   useEffect(() => {
-    if (!target.sessionId || !record) return;
-    if (record.status === 'failed' && !record.taskId) {
+    if (!record) return;
+    if (record.status === 'failed') {
       setError(record.error ?? 'Codex could not start. Check the session and folder, then retry.');
+      setFailedRecord(record);
       setRecord(null);
       requestId.current = crypto.randomUUID();
-    } else if (record.taskId && !['failed', 'unknown'].includes(record.status)) {
+    } else if (
+      target.sessionId &&
+      record.taskId &&
+      (record.turnStarted === true ||
+        (record.turnStarted === undefined && ['running', 'ended'].includes(record.status)))
+    ) {
       onClose();
       onReplySent();
     }
   }, [record, target.sessionId, onClose, onReplySent]);
   useEffect(() => {
-    if (!record || !['starting', 'running'].includes(record.status) || record.taskId) return;
+    if (
+      !record ||
+      !['starting', 'running'].includes(record.status) ||
+      record.turnStarted === true ||
+      (record.turnStarted === undefined && record.taskId)
+    )
+      return;
+    const abort = new AbortController();
+    let stopped = false,
+      pending = false;
     const timer = setInterval(() => {
-      api<{ executions: ExecutionRecord[] }>('/api/executions')
+      if (pending) return;
+      pending = true;
+      api<{ executions: ExecutionRecord[] }>('/api/executions', { signal: abort.signal })
         .then((r) => {
           const current = r.executions.find((e) => e.id === record.id);
-          if (current) setRecord(current);
+          if (current && !stopped)
+            setRecord((previous) => (previous?.id === record.id ? current : previous));
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          pending = false;
+        });
     }, 1000);
-    return () => clearInterval(timer);
+    return () => {
+      stopped = true;
+      abort.abort();
+      clearInterval(timer);
+    };
   }, [record]);
   const identityFields = (
     <>
@@ -79,7 +107,7 @@ export function RunForm({
             setTitle(e.target.value);
             requestId.current = crypto.randomUUID();
           }}
-          placeholder="A short, useful name"
+          placeholder={promptTitle(prompt) || 'Leave blank to use the first line of your prompt'}
           maxLength={500}
         />
       </label>
@@ -158,6 +186,26 @@ export function RunForm({
         Bypass approvals and sandbox
       </label>
       <small>This passes --dangerously-bypass-approvals-and-sandbox to Codex.</small>
+      {auth.canSkipGitRepoCheck && (
+        <>
+          <label className="bypass-choice">
+            <input
+              type="checkbox"
+              checked={skipGitRepoCheck}
+              disabled={busy || !!record}
+              onChange={(e) => {
+                setSkipGitRepoCheck(e.target.checked);
+                requestId.current = crypto.randomUUID();
+              }}
+            />
+            Allow this run outside a Git repository
+          </label>
+          <small>
+            Only use for a folder you trust. Skips the Git check for this run; your sandbox and
+            approval settings still apply.
+          </small>
+        </>
+      )}
       {!bypass && (
         <label>
           Sandbox
@@ -222,6 +270,7 @@ export function RunForm({
               e.preventDefault();
               setBusy(true);
               setError('');
+              setFailedRecord(null);
               try {
                 const result = await api<ExecutionRecord>('/api/executions', {
                   method: 'POST',
@@ -234,6 +283,9 @@ export function RunForm({
                     cwd: target.sessionId ? cwdOverride || undefined : cwd || undefined,
                     title: title || undefined,
                     bypass,
+                    ...(auth.canSkipGitRepoCheck && skipGitRepoCheck
+                      ? { skipGitRepoCheck: true }
+                      : {}),
                     sandbox,
                     model: auth.canConfigureModels ? model || undefined : undefined,
                     reasoningEffort: auth.canConfigureModels ? effort || undefined : undefined,
@@ -269,9 +321,32 @@ export function RunForm({
               </>
             )}
             {error && (
-              <p className="warning" role="alert">
-                {error}
-              </p>
+              <div className="warning run-error" role="alert">
+                <p>
+                  {isGitRepositoryError(error)
+                    ? 'Codex rejected this folder because the Git-repository check is enabled. Choose a Git project folder, or select “Allow this run outside a Git repository” for a folder you trust.'
+                    : error}
+                </p>
+                {isGitRepositoryError(error) && !auth.canSkipGitRepoCheck && (
+                  <p>
+                    Update the machine service to enable the option for a trusted non-Git folder.
+                  </p>
+                )}
+                {failedRecord?.turnStarted && (
+                  <p>The turn had already started. Inspect its progress before retrying.</p>
+                )}
+                {failedRecord?.taskId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onTask(failedRecord.taskId!);
+                    }}
+                  >
+                    View failed attempt
+                  </button>
+                )}
+              </div>
             )}
             {record ? (
               <div className="launch-result">
@@ -316,7 +391,10 @@ export function RunForm({
               </div>
             )}
             {target.sessionId && !record && (
-              <details className="run-options reply-settings">
+              <details
+                className="run-options reply-settings"
+                open={isGitRepositoryError(error) || undefined}
+              >
                 <summary>Session settings</summary>
                 {settingsFields}
               </details>

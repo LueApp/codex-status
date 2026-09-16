@@ -11,6 +11,7 @@ import { SessionCatalog } from './catalog.js';
 import { historyJobSchema } from '../shared/sessions.js';
 import { modelIdSchema, effortSchema } from '../shared/models.js';
 import { workingDirectory, DirectoryError } from './working-directory.js';
+import { promptTitle } from '../shared/titles.js';
 
 async function main() {
   process.umask(0o077);
@@ -36,6 +37,7 @@ async function main() {
       model: { type: 'string', short: 'm' },
       'reasoning-effort': { type: 'string' },
       'dangerously-bypass-approvals-and-sandbox': { type: 'boolean' },
+      'skip-git-repo-check': { type: 'boolean' },
       'prompt-file': { type: 'string' },
       'no-progress-instructions': { type: 'boolean' },
       task: { type: 'string' },
@@ -51,6 +53,7 @@ async function main() {
     );
   if (values['dangerously-bypass-approvals-and-sandbox'])
     codexFlags.push('--dangerously-bypass-approvals-and-sandbox');
+  if (values['skip-git-repo-check']) codexFlags.push('--skip-git-repo-check');
   if (values.model) codexFlags.push('--model', modelIdSchema.parse(values.model));
   if (values['reasoning-effort'])
     codexFlags.push(
@@ -217,7 +220,11 @@ async function main() {
       redact,
       data: {
         kind: 'created',
-        title: (values.title ?? session?.title ?? 'Codex task').slice(0, 500),
+        title: (
+          redact(values.title?.trim() || session?.title || '') ||
+          promptTitle(redact(prompt)) ||
+          'Codex task'
+        ).slice(0, 500),
         objective: values.objective ?? 'Objective not provided',
         project: values.project ?? basename(cwd),
         machine,
