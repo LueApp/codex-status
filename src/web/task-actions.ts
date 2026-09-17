@@ -3,6 +3,17 @@ import type { Task } from '../shared/events.js';
 export function isOpenTask(task: Task) {
   return ['running', 'needs_input', 'review'].includes(task.status);
 }
+export function reviewAction(task: Task, auth: { canReviewTasks?: boolean; collectorId?: string }) {
+  if (!auth.canReviewTasks || task.demo || ['failed', 'interrupted'].includes(task.status))
+    return null;
+  const action = task.status === 'completed' ? ('reopen' as const) : ('done' as const);
+  const label = action === 'done' ? 'Done' : 'Reopen';
+  if (task.collectorId !== auth.collectorId)
+    return { action, label, reason: `Connect to ${task.machine} to review this task.` };
+  if (!task.endedAt || task.status === 'running')
+    return { action, label, reason: 'Wait for the current Codex run to finish.' };
+  return { action, label, reason: undefined };
+}
 
 export function followUpAction(task: Task, auth: { canExecute?: boolean; collectorId?: string }) {
   if (!auth.canExecute || task.demo) return null;

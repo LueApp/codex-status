@@ -98,6 +98,7 @@ export class Executions {
       createdAt: new Date().toISOString(),
       exitCode: null,
       turnStarted: false,
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     };
     this.store.db
       .prepare('INSERT INTO executions VALUES (?,?,?)')

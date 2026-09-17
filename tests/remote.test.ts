@@ -230,6 +230,17 @@ test(
       );
       assert.equal((await post(r.origin, `/remote/machines/${idA}/revoke`, {}, b)).status, 404);
       assert.equal(
+        (
+          await post(
+            r.origin,
+            control(idA, `/api/tasks/${randomUUID()}/review`),
+            { id: randomUUID(), action: 'done', expectedSeq: 1 },
+            b,
+          )
+        ).status,
+        404,
+      );
+      assert.equal(
         (await post(r.origin, control(idA, '/api/remote-control/pair/confirm'), {}, a)).status,
         403,
       );
@@ -557,15 +568,30 @@ test(
       await pc.app.listen({ host: '127.0.0.1', port: 0 });
       const a = await login(r.origin, g, alice),
         id = await pair(pc, r.origin, a);
-      let upload:ReturnType<typeof httpRequest>;
-    const sent=new Promise<number>((resolve,reject)=>{
-      upload=httpRequest(r.origin+control(id,'/api/directories'),{method:'POST',headers:{Origin:r.origin,Cookie:a,'X-Codex-Status':'1','Content-Type':'application/json'}},response=>{
-        response.resume();response.on('end',()=>resolve(response.statusCode!));
+      let upload: ReturnType<typeof httpRequest>;
+      const sent = new Promise<number>((resolve, reject) => {
+        upload = httpRequest(
+          r.origin + control(id, '/api/directories'),
+          {
+            method: 'POST',
+            headers: {
+              Origin: r.origin,
+              Cookie: a,
+              'X-Codex-Status': '1',
+              'Content-Type': 'application/json',
+            },
+          },
+          (response) => {
+            response.resume();
+            response.on('end', () => resolve(response.statusCode!));
+          },
+        );
+        upload.on('error', reject);
+        upload.setTimeout(15000, () => upload.destroy(new Error('Upload timed out')));
+        upload.write('{"path":');
       });
-      upload.on('error',reject);upload.setTimeout(15000,()=>upload.destroy(new Error('Upload timed out')));upload.write('{"path":');
-    });
-    void sent.catch(()=>{});
-    const counter = `${digest('daily-requests:github:101')}:${Math.floor(Date.now() / 86400000)}`;
+      void sent.catch(() => {});
+      const counter = `${digest('daily-requests:github:101')}:${Math.floor(Date.now() / 86400000)}`;
       await until(
         async () =>
           !!(await r.db.prepare('SELECT key FROM rate_limits WHERE key=?').bind(counter).first()),
@@ -573,8 +599,8 @@ test(
       );
       await post(r.origin, '/auth/logout', {}, a);
       upload!.end('"/tmp"}');
-    assert.equal(await sent,401);
-    assert.equal(forwarded, 0);
+      assert.equal(await sent, 401);
+      assert.equal(forwarded, 0);
     } finally {
       await pc.app.close();
       await r.mf.dispose();

@@ -3,6 +3,7 @@ import { mkdirSync, chmodSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { eventSchema, type EventData, type TaskEvent } from '../shared/events.js';
+export class ReviewConflict extends Error {}
 
 export class Spool {
   db: DatabaseSync;
@@ -20,6 +21,7 @@ export class Spool {
       CREATE INDEX IF NOT EXISTS queue_task ON queue(task,seq);
       CREATE TABLE IF NOT EXISTS run_threads (thread TEXT PRIMARY KEY, task TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS thread_directories (thread TEXT PRIMARY KEY, cwd TEXT NOT NULL, at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS task_reviews (request TEXT PRIMARY KEY, task TEXT NOT NULL, action TEXT NOT NULL, expected_seq INTEGER NOT NULL, event TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
       INSERT OR IGNORE INTO meta VALUES ('dropped',0);`);
   }
@@ -95,6 +97,46 @@ export class Spool {
     }[];
     let size = 0;
     return rows.filter((r) => (size += r.bytes) <= 768 * 1024).map((r) => JSON.parse(r.json));
+  }
+  reviewTask(
+    input: { id: string; taskId: string; action: 'done' | 'reopen'; expectedSeq: number },
+    validate: () => void,
+  ) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const previous = this.db.prepare('SELECT * FROM task_reviews WHERE request=?').get(input.id);
+      if (previous) {
+        if (
+          previous.task !== input.taskId ||
+          previous.action !== input.action ||
+          Number(previous.expected_seq) !== input.expectedSeq
+        )
+          throw new ReviewConflict('This action ID was already used for a different request.');
+        this.db.exec('COMMIT');
+        return JSON.parse(previous.event as string) as TaskEvent;
+      }
+      const run = this.db.prepare('SELECT seq,active FROM runs WHERE id=?').get(input.taskId);
+      if (!run)
+        throw new ReviewConflict(
+          'The local collector has no record of this task. Connect to its original machine.',
+        );
+      if (Number(run.active) !== 0)
+        throw new ReviewConflict(
+          'Wait for the current Codex run to finish before changing its review status.',
+        );
+      if (Number(run.seq) !== input.expectedSeq)
+        throw new ReviewConflict('New task updates are waiting to sync. Refresh and try again.');
+      validate();
+      const event = this.enqueue(input.taskId, { kind: 'review', action: input.action });
+      this.db
+        .prepare('INSERT INTO task_reviews VALUES (?,?,?,?,?)')
+        .run(input.id, input.taskId, input.action, input.expectedSeq, JSON.stringify(event));
+      this.db.exec('COMMIT');
+      return event;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
   rememberDirectory(threadId: string, cwd: string, at = Date.now()) {
     this.db

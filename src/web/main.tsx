@@ -17,7 +17,7 @@ import { Markdown } from './Markdown.js';
 import { RemotePanel } from './RemoteControl.js';
 import { RunForm, type ResumeTarget } from './RunForm.js';
 import { Sessions } from './Sessions.js';
-import { followUpAction, isOpenTask } from './task-actions.js';
+import { followUpAction, isOpenTask, reviewAction } from './task-actions.js';
 import { ModelSettings, settingsSummary } from './ModelSettings.js';
 
 const labels: Record<Status, string> = {
@@ -149,6 +149,10 @@ function TaskCard({
   onOpen,
   onFollowUp,
   followUpReason,
+  review,
+  onReview,
+  reviewBusy,
+  reviewError,
 }: {
   task: Task;
   collector?: Collector;
@@ -157,6 +161,10 @@ function TaskCard({
   onOpen: () => void;
   onFollowUp?: () => void;
   followUpReason?: string;
+  review?: ReturnType<typeof reviewAction>;
+  onReview?: () => void;
+  reviewBusy?: string | null;
+  reviewError?: string;
 }) {
   const completed = t.milestones?.filter((m) => m.completed) ?? [];
   const remaining = t.milestones?.filter((m) => !m.completed) ?? [];
@@ -283,8 +291,28 @@ function TaskCard({
               Follow up
             </button>
           )}
+          {review && onReview && (
+            <button
+              className="review-button"
+              onClick={onReview}
+              disabled={!!reviewBusy || !!review.reason}
+              title={
+                review.reason ??
+                (review.action === 'done'
+                  ? 'Move to Finished. Does not stop Codex or change validation results.'
+                  : 'Move back to Active without starting Codex.')
+              }
+            >
+              {reviewBusy === t.id ? 'Saving…' : review.label}
+            </button>
+          )}
         </div>
       </footer>
+      {reviewError && (
+        <p className="review-inline-error" role="alert">
+          {reviewError}
+        </p>
+      )}
     </article>
   );
 }
@@ -306,6 +334,14 @@ function EventContent({ e }: { e: TaskEvent }) {
     case 'error':
     case 'notice':
       return <p className="preserve-text">{d.text}</p>;
+    case 'review':
+      return (
+        <p>
+          {d.action === 'done'
+            ? 'Marked done in the dashboard. Recorded results are unchanged.'
+            : 'Reopened in the dashboard. No Codex run was started.'}
+        </p>
+      );
     case 'report':
       return (
         <>
@@ -374,11 +410,19 @@ function TaskDetail({
   close,
   onFollowUp,
   followUpReason,
+  review,
+  onReview,
+  reviewBusy,
+  reviewError,
 }: {
   task: Task;
   close: () => void;
   onFollowUp?: () => void;
   followUpReason?: string;
+  review?: ReturnType<typeof reviewAction>;
+  onReview?: () => void;
+  reviewBusy?: string | null;
+  reviewError?: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState('timeline');
@@ -442,6 +486,28 @@ function TaskDetail({
               </button>
               <small>
                 {followUpReason ?? 'Continue this task with another prompt in the same session.'}
+              </small>
+            </div>
+          )}
+          {review && onReview && (
+            <div className="detail-review">
+              <button
+                className="review-button"
+                disabled={!!reviewBusy || !!review.reason}
+                onClick={onReview}
+              >
+                {reviewBusy === task.id ? 'Saving…' : review.label}
+              </button>
+              {reviewError && (
+                <p className="warning" role="alert">
+                  {reviewError}
+                </p>
+              )}
+              <small>
+                {review.reason ??
+                  (review.action === 'done'
+                    ? 'Move this task to Finished after reviewing the result.'
+                    : 'Return to Active without starting Codex.')}
               </small>
             </div>
           )}
@@ -574,6 +640,14 @@ function App() {
   const [connectionVersion, setConnectionVersion] = useState(0);
   const [launch, setLaunch] = useState<ResumeTarget | null>(null);
   const [replySentAt, setReplySentAt] = useState(0);
+  const [reviewBusy, setReviewBusy] = useState<string | null>(null);
+  const [reviewError, setReviewError] = useState<{ taskId: string; text: string } | null>(null);
+  const [reviewNotice, setReviewNotice] = useState<{ text: string; view: string } | null>(null);
+  const reviewRequests = useRef(
+    new Map<string, { id: string; action: 'done' | 'reopen'; expectedSeq: number }>(),
+  );
+  const connectionRef = useRef(connectionVersion);
+  connectionRef.current = connectionVersion;
   useEffect(() => {
     if (!selected || snapshot?.tasks.some((t) => t.id === selected)) return;
     const abort = new AbortController();
@@ -606,7 +680,9 @@ function App() {
         if (event === 'snapshot') {
           const next: Snapshot = JSON.parse(data);
           offset.current = Date.parse(next.now) - Date.now();
-          setSnapshot(next);
+          setSnapshot((current) =>
+            !current || next.revision >= current.revision ? next : current,
+          );
         }
       },
       setFeed,
@@ -630,6 +706,10 @@ function App() {
           setSnapshot(null);
           setSelected(null);
           setOpenedTask(null);
+          setReviewBusy(null);
+          setReviewError(null);
+          setReviewNotice(null);
+          reviewRequests.current.clear();
           setSetup(false);
           setConnectionVersion((v) => v + 1);
         }}
@@ -685,6 +765,76 @@ function App() {
   const selectedTask =
     tasks.find((t) => t.id === selected) ?? (openedTask?.id === selected ? openedTask : undefined);
   const selectedFollowUp = selectedTask ? followUpAction(selectedTask, auth) : null;
+  const applyReview = async (task: Task) => {
+    const action = reviewAction(task, auth);
+    if (!action || action.reason || reviewBusy) return;
+    const version = connectionVersion;
+    const previous = reviewRequests.current.get(task.id);
+    const request =
+      previous && previous.action === action.action && previous.expectedSeq === task.lastSeq
+        ? previous
+        : { id: crypto.randomUUID(), action: action.action, expectedSeq: task.lastSeq };
+    reviewRequests.current.set(task.id, request);
+    setReviewBusy(task.id);
+    setReviewError(null);
+    setReviewNotice(null);
+    try {
+      const result = await api<{ task: Task; revision: number }>(`/api/tasks/${task.id}/review`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+      });
+      if (
+        connectionRef.current !== version ||
+        reviewRequests.current.get(task.id)?.id !== request.id
+      )
+        return;
+      setSnapshot((current) =>
+        !current || current.revision > result.revision
+          ? current
+          : {
+              ...current,
+              revision: result.revision,
+              tasks: current.tasks.map((t) => (t.id === task.id ? result.task : t)),
+            },
+      );
+      setOpenedTask((current) =>
+        current?.id === task.id && current.lastSeq <= result.task.lastSeq ? result.task : current,
+      );
+      setSelected((current) => (current === task.id ? null : current));
+      const done = result.task.status === 'completed';
+      setReviewNotice({
+        text: done
+          ? 'Marked done. Your task history is saved.'
+          : request.action === 'reopen' && result.task.status === 'review'
+            ? 'Task is back in Active. No Codex run was started.'
+            : 'Task has newer activity. Showing its latest status.',
+        view: isOpenTask(result.task) ? 'active' : 'finished',
+      });
+    } catch (error) {
+      if (
+        connectionRef.current !== version ||
+        reviewRequests.current.get(task.id)?.id !== request.id
+      )
+        return;
+      setReviewError({ taskId: task.id, text: (error as Error).message });
+      // Reconcile stale tabs or a lost acknowledgment without replaying the action.
+      void api<Snapshot>('/api/snapshot')
+        .then((next) => {
+          if (connectionRef.current === version)
+            setSnapshot((current) =>
+              !current || next.revision >= current.revision ? next : current,
+            );
+        })
+        .catch(() => {});
+    } finally {
+      if (
+        connectionRef.current === version &&
+        reviewRequests.current.get(task.id)?.id === request.id
+      )
+        setReviewBusy((current) => (current === task.id ? null : current));
+    }
+  };
   const followUp = (task: Task) => {
     const action = followUpAction(task, auth);
     if (!action || action.reason || !task.threadId) return;
@@ -823,7 +973,31 @@ function App() {
             </p>
           )}
           {taskError && <p className="warning">{taskError}</p>}
-          {feed !== 'live' && snapshot && (
+          {reviewError && !selected && !list.some((task) => task.id === reviewError.taskId) && (
+            <p className="warning" role="alert">
+              {reviewError.text}
+            </p>
+          )}
+          {reviewNotice && (
+            <div className="review-notice" role="status">
+              <span>{reviewNotice.text}</span>
+              <button
+                onClick={() => {
+                  setSection('tasks');
+                  setView(reviewNotice.view);
+                  setQuery('');
+                  setMachine('all');
+                  setReviewNotice(null);
+                }}
+              >
+                {reviewNotice.view === 'finished' ? 'View Finished' : 'View Active'}
+              </button>
+              <button aria-label="Dismiss review notice" onClick={() => setReviewNotice(null)}>
+                ×
+              </button>
+            </div>
+          )}
+          {feed === 'reconnecting' && snapshot && (
             <div className="banner warning">
               Dashboard connection interrupted. Showing the last received state while reconnecting.
             </div>
@@ -952,6 +1126,10 @@ function App() {
                     onOpen={() => setSelected(t.id)}
                     onFollowUp={followUpAction(t, auth) ? () => followUp(t) : undefined}
                     followUpReason={followUpAction(t, auth)?.reason}
+                    review={reviewAction(t, auth)}
+                    reviewError={reviewError?.taskId === t.id ? reviewError.text : undefined}
+                    onReview={() => void applyReview(t)}
+                    reviewBusy={reviewBusy}
                   />
                 ))}
               </div>
@@ -1135,6 +1313,10 @@ function App() {
           close={() => setSelected(null)}
           onFollowUp={selectedFollowUp ? () => followUp(selectedTask) : undefined}
           followUpReason={selectedFollowUp?.reason}
+          reviewError={reviewError?.taskId === selectedTask.id ? reviewError.text : undefined}
+          review={reviewAction(selectedTask, auth)}
+          onReview={() => void applyReview(selectedTask)}
+          reviewBusy={reviewBusy}
         />
       )}
       {replySentAt > 0 && clock - replySentAt < 6000 && (

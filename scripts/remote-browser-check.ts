@@ -173,6 +173,12 @@ try {
   await page.getByRole('button', { name: 'Open Browser fixture PC', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
   await expect(page.locator('.feed-status')).toHaveText('Updates every 5 seconds');
+  await expect(
+    page.getByText(
+      'Dashboard connection interrupted. Showing the last received state while reconnecting.',
+      { exact: true },
+    ),
+  ).toHaveCount(0);
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
   await page.getByRole('button', { name: '+ New task', exact: true }).click();
@@ -207,6 +213,61 @@ try {
   expect(calls()[1].args).toContain('resume');
   expect(calls()[1].args).toContain(sessionId);
   await expect(page.getByRole('dialog')).toHaveCount(0);
+  await until(
+    () =>
+      pc.store.snapshot(35000).tasks[0]?.status === 'review' &&
+      Number(spool.db.prepare('SELECT active FROM runs LIMIT 1').get()?.active) === 0,
+    'Fixture run did not finish',
+  );
+  const taskId = pc.store.snapshot(35000).tasks[0].id;
+  await until(
+    () =>
+      pc.store.task(taskId)!.lastSeq ===
+      Number(spool.db.prepare('SELECT seq FROM runs WHERE id=?').get(taskId)!.seq),
+    'Latest events were not delivered',
+  );
+  await page.reload();
+  const taskCard = page.locator(`[data-task-id="${taskId}"]`);
+  await expect(taskCard.getByRole('button', { name: 'Done', exact: true })).toBeEnabled({
+    timeout: 10000,
+  });
+  const evidenceBefore = pc.store.task(taskId)!;
+  const doneReply = page.waitForResponse(
+    (r) => r.url().endsWith('/review') && r.request().method() === 'POST',
+  );
+  await taskCard.getByRole('button', { name: 'Done', exact: true }).click();
+  const doneResponse = await doneReply;
+  expect(doneResponse.status(), JSON.stringify(await doneResponse.json())).toBe(200);
+  await expect(taskCard).toHaveCount(0);
+  await expect(
+    page.getByText('Marked done. Your task history is saved.', { exact: true }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'View Finished', exact: true }).click();
+  await expect(taskCard.getByRole('button', { name: 'Reopen', exact: true })).toBeVisible();
+  await page.screenshot({ path: 'artifacts/done-mobile.png', fullPage: true });
+  await page.reload();
+  await page.getByRole('button', { name: /^Finished/ }).click();
+  await expect(taskCard.getByRole('button', { name: 'Reopen', exact: true })).toBeVisible();
+  expect(pc.store.task(taskId)!.outcome).toBe(evidenceBefore.outcome);
+  expect(pc.store.task(taskId)!.endedAt).toBe(evidenceBefore.endedAt);
+  await taskCard.getByRole('button', { name: 'Reopen', exact: true }).click();
+  await page.getByRole('button', { name: 'View Active', exact: true }).click();
+  await expect(taskCard.getByRole('button', { name: 'Done', exact: true })).toBeVisible();
+  expect(calls()).toHaveLength(2);
+  // The same control is available inside task details on the local desktop.
+  await setup.getByRole('button', { name: /^Overview/ }).click();
+  const desktopCard = setup.locator(`[data-task-id="${taskId}"]`);
+  await expect(desktopCard.locator('.stage strong')).toHaveText('Reopened for review');
+  await desktopCard.getByRole('button', { name: 'View details', exact: true }).click();
+  await setup.getByRole('dialog').getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(setup.getByRole('dialog')).toHaveCount(0);
+  await expect(desktopCard).toHaveCount(0);
+  await setup.getByRole('button', { name: 'View Finished', exact: true }).click();
+  await desktopCard.getByRole('button', { name: 'Reopen', exact: true }).click();
+  await setup.getByRole('button', { name: 'View Active', exact: true }).click();
+  await setup.screenshot({ path: 'artifacts/done-desktop.png', fullPage: true });
+  await setup.getByRole('button', { name: 'Machines', exact: true }).click();
+  await expect(taskCard).toBeVisible({ timeout: 10000 });
   pc.remote.stop();
   await expect(page.locator('.feed-status')).toHaveText(/Reconnecting/, { timeout: 10000 });
   await expect(page.getByRole('button', { name: 'Phone relay fixture', exact: true })).toBeVisible({
@@ -231,7 +292,7 @@ try {
   ).toHaveCount(0);
   expect(errors).toEqual([]);
   console.log(
-    'Account browser PASS: GitHub sign-in fixture, explicit PC account approval, phone access without LAN, refresh, bounded updates, new/resume, folder/model/reasoning/bypass, reconnect, revocation and private browser storage. Worker/HTTP/WebSocket are real local transports; Codex is a fixture.',
+    'Account browser PASS: GitHub sign-in fixture, explicit PC account approval, phone access without LAN, refresh, bounded updates, new/resume, folder/model/reasoning/bypass, Done/Reopen without execution, reconnect, revocation and private browser storage. Worker/HTTP/WebSocket are real local transports; Codex is a fixture.',
   );
 } finally {
   clearInterval(collector);

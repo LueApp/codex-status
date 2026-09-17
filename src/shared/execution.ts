@@ -32,6 +32,7 @@ export interface ExecutionRecord {
   exitCode: number | null;
   error?: string | null;
   turnStarted?: boolean;
+  sessionId?: string;
 }
 export function isGitRepositoryError(text: string) {
   return /not inside a trusted directory/i.test(text) && /--skip-git-repo-check/.test(text);

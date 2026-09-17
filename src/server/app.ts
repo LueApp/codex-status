@@ -3,6 +3,8 @@ import staticPlugin from '@fastify/static';
 import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { RemoteManager, RemoteError } from './remote.js';
+import { reviewRequest, reviewTask } from './task-review.js';
+import { ReviewConflict } from '../collector/spool.js';
 import { z } from 'zod';
 import type { ServerResponse, OutgoingHttpHeaders } from 'node:http';
 import { eventSchema } from '../shared/events.js';
@@ -154,7 +156,7 @@ export async function buildApp(config: AppConfig) {
     store.revision();
     return { ok: true };
   });
-  app.get('/api/health', async () => ({ service: 'codex-status', version: '0.6.1' }));
+  app.get('/api/health', async () => ({ service: 'codex-status', version: '0.6.2' }));
   app.get('/api/auth', async (req) => ({
     authenticated: await auth.viewer(req),
     mode: config.mode,
@@ -162,6 +164,7 @@ export async function buildApp(config: AppConfig) {
     canConfigureModels: !!config.execution?.enabled && (await auth.operator(req)),
     canBrowseDirectories: !!config.execution?.enabled && (await auth.operator(req)),
     canSkipGitRepoCheck: !!config.execution?.enabled && (await auth.operator(req)),
+    canReviewTasks: !!config.execution && (await auth.operator(req)),
     canManageRemote: !auth.isRemote(req) && (await auth.operator(req)),
     canPairAccounts: !auth.isRemote(req) && (await auth.operator(req)),
     remote: auth.isRemote(req),
@@ -299,6 +302,25 @@ export async function buildApp(config: AppConfig) {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const task = store.task(id);
     return task ? sessions.displayTask(task) : reply.code(404).send({ error: 'Task not found' });
+  });
+  app.post('/api/tasks/:id/review', async (req, reply) => {
+    if (!config.execution || !(await auth.operator(req)))
+      return reply.code(403).send({ error: 'Operator access on the task’s machine is required.' });
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const task = store.task(id);
+    if (!task) return reply.code(404).send({ error: 'Task not found' });
+    if (task.collectorId !== config.execution.collectorId || task.demo)
+      return reply
+        .code(403)
+        .send({ error: 'Connect to the original machine to review this task.' });
+    try {
+      const reviewed = reviewTask(store, config.execution, id, reviewRequest.parse(req.body));
+      broadcast();
+      return { task: sessions.displayTask(reviewed), revision: store.revision() };
+    } catch (error) {
+      if (error instanceof ReviewConflict) return reply.code(409).send({ error: error.message });
+      throw error;
+    }
   });
   app.get('/api/sessions', async (req) => {
     const q = z

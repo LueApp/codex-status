@@ -20,13 +20,14 @@ export function allowedRemoteRequest(method: string, path: string) {
   }
   return (
     method === 'POST' &&
-    [
-      '/api/executions',
-      '/api/execution-options',
-      '/api/directories',
-      '/api/session-location',
-      '/api/sessions/history',
-    ].includes(pathname)
+    (/^\/api\/tasks\/[a-f0-9-]{36}\/review$/.test(pathname) ||
+      [
+        '/api/executions',
+        '/api/execution-options',
+        '/api/directories',
+        '/api/session-location',
+        '/api/sessions/history',
+      ].includes(pathname))
   );
 }
 export interface RemoteStatus {

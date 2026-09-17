@@ -1,6 +1,14 @@
 # Verification record
 
-Executed locally on 2026-09-13–16. The original workspace was empty; no existing application or Nextcloud installation was modified during initial setup.
+Executed locally on 2026-09-13–17. The original workspace was empty; no existing application or Nextcloud installation was modified during initial setup.
+
+## Done and Reopen (version 0.6.2, 2026-09-17)
+
+- Task cards and details offer **Done** after the Codex run ends. It moves the task to Finished; **Reopen** returns it to Active without launching Codex. Outcomes, validation, milestones, messages and Codex activity timestamps are preserved. The timeline records the user's action separately from model progress.
+- Operator authentication, original-machine ownership, sequence checks and the collector's active-run lock protect the action. A pending resume also blocks Done before its child process reports a task ID. Review events use the collector's durable sequence and request receipts, so duplicate delivery, a lost response, restart or retry cannot apply an old Done action over newer activity.
+- **56 automated tests**, production/site builds, distribution checks and desktop/mobile browser suites pass. Tests cover authentication, cross-account denial, stale snapshots, active/pending runs, duplicate request IDs, restart recovery and later Codex activity reopening a completed task. No new Codex run was needed for this dashboard-state change.
+- Browser checks exercise Done, reload persistence and Reopen through the actual local Worker/D1/WebSocket/backend/spool path from a phone-sized browser, then repeat through desktop task details. Reopen does not add a Codex execution. GitHub and Codex remain fixtures in these checks; production OAuth and Cloudflare connectivity are not claimed. Screenshots: `artifacts/done-mobile.png` and `artifacts/done-desktop.png`. Healthy remote polling no longer displays an interrupted-connection banner.
+- The idle installed service and collector were updated to **0.6.2** after checking both execution records and collector run locks. All five stored task records and both private configuration files were preserved. Health and authenticated review capability checks pass. A private runtime backup was saved under `~/.local/share/codex-status/backups/`; no real task was marked done during verification. Both the PC service and hosted relay need the new version for remote review actions. No Cloudflare deployment or Nextcloud change was made.
 
 ## Session names, Markdown and resume startup (version 0.6.1, 2026-09-16)
 

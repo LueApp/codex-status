@@ -54,6 +54,7 @@ export const eventDataSchema = z.discriminatedUnion('kind', [
   }),
   z.object({ kind: z.literal('error'), text: message }),
   z.object({ kind: z.literal('notice'), text: message }),
+  z.object({ kind: z.literal('review'), action: z.enum(['done', 'reopen']) }),
   z.object({
     kind: z.literal('report'),
     status: z.enum(['running', 'needs_input', 'completed']).optional(),
@@ -172,6 +173,13 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
     missingEvents: task.missingEvents + Math.max(0, event.seq - task.lastSeq - 1),
   };
   switch (d.kind) {
+    case 'review':
+      t.status = d.action === 'done' ? 'completed' : 'review';
+      t.stage = d.action === 'done' ? 'Marked done in dashboard' : 'Reopened for review';
+      t.input = null;
+      // A user's review is not fresh Codex activity or additional execution time.
+      t.activityAt = task.activityAt;
+      break;
     case 'settings':
       t.modelSettings = d.settings;
       break;

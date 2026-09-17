@@ -137,9 +137,9 @@ Wrapped exec runs provide live structured events. Sessions started directly in C
 | Review outcome | The turn or process ended; overall completion is not confirmed. |
 | Failed | A failed turn or nonzero/unknown process exit was observed. |
 | Monitoring interrupted | The launcher was interrupted or its local lease expired; execution may be unknown. |
-| Completed | Completion was explicitly recorded with a local report. |
+| Completed | Completion was explicitly recorded with Done or a local report. |
 
-Active includes running, input-requested work, and turns awaiting outcome review, so they remain available for follow-up. Needs attention includes input, review, errors/interruption and active tasks without a recent collector heartbeat. Finished distinguishes ended runs from reported completions. Task cards remain stable while bounded command details update separately.
+Active includes running, input-requested work, and turns awaiting outcome review, so they remain available for follow-up. After reviewing an ended run, click **Done** on its card or in task details to move it into **Finished**. **Reopen** moves it back to Active without running Codex. These actions preserve messages, milestones, validation results, elapsed time and task history. They are available to an operator connected to the task’s original machine; running work and unsynchronized updates cannot be marked done. Both the machine service and the hosted relay must be updated for remote use. Needs attention includes input, review, errors/interruption and active tasks without a recent collector heartbeat. Finished distinguishes ended runs from reported completions. Task cards remain stable while bounded command details update separately.
 
 ### Automatic plans and progress
 
