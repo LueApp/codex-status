@@ -188,6 +188,7 @@ try {
   await page.getByLabel('Model', { exact: true }).selectOption('fixture-model');
   await page.getByLabel('Reasoning level', { exact: true }).selectOption('high');
   await page.getByRole('checkbox', { name: 'Bypass approvals and sandbox' }).check();
+  await page.getByRole('checkbox', { name: 'Allow this run outside a Git repository' }).check();
   await page.getByRole('button', { name: 'Run task', exact: true }).click();
   await until(() => calls().length === 1, 'Phone did not submit the fixture task');
   expect(calls()[0].args).toContain('--dangerously-bypass-approvals-and-sandbox');
@@ -201,6 +202,7 @@ try {
     page.getByText('Turn ended · review outcome', { exact: true }).first(),
   ).toBeVisible();
   await page.screenshot({ path: 'artifacts/remote-phone-dashboard.png', fullPage: true });
+  await page.reload();
   await page.getByRole('button', { name: 'Sessions', exact: true }).click();
   await page
     .locator('.session-row')
@@ -208,10 +210,15 @@ try {
     .getByRole('button', { name: 'Reply', exact: true })
     .click();
   await page.getByLabel('Your prompt', { exact: true }).fill('Continue this fixture session.');
+  await expect(
+    page.getByText('Reply settings: Bypass on · Non-Git allowed', { exact: true }),
+  ).toBeVisible();
   await page.getByRole('button', { name: 'Send reply', exact: true }).click();
   await until(() => calls().length === 2, 'Phone did not resume the fixture session');
   expect(calls()[1].args).toContain('resume');
   expect(calls()[1].args).toContain(sessionId);
+  expect(calls()[1].args).toContain('--dangerously-bypass-approvals-and-sandbox');
+  expect(calls()[1].args).toContain('--skip-git-repo-check');
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await until(
     () =>
@@ -231,6 +238,45 @@ try {
   await expect(taskCard.getByRole('button', { name: 'Done', exact: true })).toBeEnabled({
     timeout: 10000,
   });
+  await taskCard.getByRole('button', { name: 'Follow up', exact: true }).click();
+  await expect(
+    page.getByText('Reply settings: Bypass on · Non-Git allowed', { exact: true }),
+  ).toBeVisible();
+  await page.screenshot({ path: 'artifacts/reply-settings-mobile.png' });
+  await page.getByText('Session settings', { exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Bypass approvals and sandbox' }).uncheck();
+  await page.getByRole('checkbox', { name: 'Allow this run outside a Git repository' }).uncheck();
+  await page.getByLabel('Sandbox', { exact: true }).selectOption('read-only');
+  await page
+    .getByLabel('Your prompt', { exact: true })
+    .fill('Continue with the overrides disabled.');
+  await page.getByRole('button', { name: 'Send reply', exact: true }).click();
+  await until(() => calls().length === 3, 'Updated reply settings were not submitted');
+  expect(calls()[2].args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
+  expect(calls()[2].args).not.toContain('--skip-git-repo-check');
+  expect(calls()[2].args).toContain('read-only');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await until(
+    () =>
+      Number(spool.db.prepare('SELECT active FROM runs WHERE id=?').get(taskId)!.active) === 0 &&
+      pc.store.task(taskId)!.lastSeq ===
+        Number(spool.db.prepare('SELECT seq FROM runs WHERE id=?').get(taskId)!.seq),
+    'Changed-settings run did not finish syncing',
+  );
+  await page.reload();
+  await taskCard.getByRole('button', { name: 'Follow up', exact: true }).click();
+  await expect(
+    page.getByText('Reply settings: Bypass off · Git check on · Read only', { exact: true }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Close run form', exact: true }).click();
+  await page.getByRole('button', { name: '+ New task', exact: true }).click();
+  await expect(
+    page.getByRole('checkbox', { name: 'Bypass approvals and sandbox' }),
+  ).not.toBeChecked();
+  await expect(
+    page.getByRole('checkbox', { name: 'Allow this run outside a Git repository' }),
+  ).not.toBeChecked();
+  await page.getByRole('button', { name: 'Close run form', exact: true }).click();
   const evidenceBefore = pc.store.task(taskId)!;
   const doneReply = page.waitForResponse(
     (r) => r.url().endsWith('/review') && r.request().method() === 'POST',
@@ -253,7 +299,7 @@ try {
   await taskCard.getByRole('button', { name: 'Reopen', exact: true }).click();
   await page.getByRole('button', { name: 'View Active', exact: true }).click();
   await expect(taskCard.getByRole('button', { name: 'Done', exact: true })).toBeVisible();
-  expect(calls()).toHaveLength(2);
+  expect(calls()).toHaveLength(3);
   // The same control is available inside task details on the local desktop.
   await setup.getByRole('button', { name: /^Overview/ }).click();
   const desktopCard = setup.locator(`[data-task-id="${taskId}"]`);

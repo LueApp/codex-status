@@ -3,7 +3,11 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import type { Store } from './store.js';
-import type { ExecutionRecord, ExecutionRequest } from '../shared/execution.js';
+import {
+  runSettingsSchema,
+  type ExecutionRecord,
+  type ExecutionRequest,
+} from '../shared/execution.js';
 import { configuredRedactor } from '../collector/redact.js';
 import { modelOptions } from '../collector/models.js';
 import type { ModelOptions } from '../shared/models.js';
@@ -58,6 +62,17 @@ export class Executions {
       }[]
     ).map((r) => JSON.parse(r.json) as ExecutionRecord);
   }
+  replySettings(sessionId: string) {
+    const row = this.store.db
+      .prepare(
+        "SELECT json FROM executions WHERE json_extract(json,'$.sessionId')=? ORDER BY rowid DESC LIMIT 1",
+      )
+      .get(sessionId);
+    // Older releases did not record these choices. Never infer permission from
+    // machine defaults, another session, or a successful command.
+    const parsed = runSettingsSchema.safeParse(row && JSON.parse(row.json as string).runSettings);
+    return parsed.success ? parsed.data : null;
+  }
   async launch(input: ExecutionRequest) {
     if (!this.config.enabled) throw new Error('Execution is disabled on this service');
     const digest = createHash('sha256').update(JSON.stringify(input)).digest('hex');
@@ -98,6 +113,11 @@ export class Executions {
       createdAt: new Date().toISOString(),
       exitCode: null,
       turnStarted: false,
+      runSettings: {
+        bypass: input.bypass,
+        skipGitRepoCheck: input.skipGitRepoCheck ?? false,
+        sandbox: input.sandbox,
+      },
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     };
     this.store.db
@@ -158,6 +178,21 @@ export class Executions {
     child.stdin?.on('error', () => {});
     child.stdin?.end(input.prompt);
     child.on('message', (message: unknown) => {
+      if (
+        message &&
+        typeof message === 'object' &&
+        'type' in message &&
+        message.type === 'session' &&
+        'taskId' in message &&
+        message.taskId === record.taskId &&
+        'id' in message &&
+        typeof message.id === 'string' &&
+        /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(message.id) &&
+        (!input.sessionId || input.sessionId === message.id)
+      ) {
+        record.sessionId = message.id;
+        this.save(record);
+      }
       if (
         message &&
         typeof message === 'object' &&

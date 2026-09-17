@@ -396,8 +396,32 @@ try {
   await expect(overviewTask.getByRole('button', { name: 'Follow up', exact: true })).toBeEnabled();
   expect((await overviewTask.boundingBox())?.height).toBe(initialPosition?.height);
   expect((await overviewTask.boundingBox())?.y).toBe(initialPosition?.y);
+  await page.route(
+    `${service}/api/executions?sessionId=*`,
+    async (route) => {
+      await route.fulfill({
+        status: 503,
+        headers: { 'access-control-allow-origin': siteOrigin },
+        json: { error: 'Fixture reconnect' },
+      });
+    },
+    { times: 1 },
+  );
   await overviewTask.getByRole('button', { name: 'Follow up', exact: true }).click();
   await expect(page.getByLabel('Your prompt', { exact: true })).toBeFocused();
+  await expect(page.getByRole('alert')).toContainText(
+    'Could not load this session’s reply settings',
+  );
+  await expect(page.getByRole('button', { name: 'Send reply', exact: true })).toBeDisabled();
+  await page.getByLabel('Your prompt', { exact: true }).fill('Keep this draft during reconnect');
+  const countBeforeRetry = launches.length;
+  await page.keyboard.press('Control+Enter');
+  expect(launches.length).toBe(countBeforeRetry);
+  await page.getByRole('button', { name: 'Retry settings', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Send reply', exact: true })).toBeEnabled();
+  await expect(page.getByLabel('Your prompt', { exact: true })).toHaveValue(
+    'Keep this draft during reconnect',
+  );
   await expect(page.getByRole('button', { name: 'Send reply', exact: true })).toBeVisible();
   await expect(page.getByLabel('Model', { exact: true })).not.toBeVisible();
   await expect(page.getByLabel('Working directory', { exact: true })).not.toBeVisible();
@@ -546,6 +570,7 @@ try {
     const body = await response.json();
     delete body.canConfigureModels;
     delete body.canBrowseDirectories;
+    delete body.canRememberRunSettings;
     await route.fulfill({ response, body: JSON.stringify(body) });
   });
   await expect(page.getByLabel('Dashboard password', { exact: true })).toBeVisible();

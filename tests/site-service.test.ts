@@ -314,6 +314,19 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
     }
     assert.equal(execution.status, 'ended');
     assert.ok(execution.taskId);
+    assert.equal(execution.sessionId, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    const settingsUrl = `/api/executions?sessionId=${execution.sessionId}`;
+    assert.deepEqual((await app.inject({ url: settingsUrl, headers })).json().replySettings, {
+      bypass: true,
+      skipGitRepoCheck: false,
+      sandbox: 'workspace-write',
+    });
+    assert.equal((await app.inject({ url: settingsUrl })).statusCode, 401);
+    assert.equal(
+      (await app.inject({ url: settingsUrl, headers: { authorization: `Bearer ${viewer}` } }))
+        .statusCode,
+      403,
+    );
     const calls = readFileSync(join(dir, 'calls'), 'utf8')
       .trim()
       .split('\n')
@@ -387,6 +400,11 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
     const gitCall = JSON.parse(readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n').at(-1)!);
     assert.ok(gitCall.args.indexOf('--skip-git-repo-check') > gitCall.args.indexOf('resume'));
     assert.ok(!gitCall.args.includes('--dangerously-bypass-approvals-and-sandbox'));
+    assert.deepEqual((await app.inject({ url: settingsUrl, headers })).json().replySettings, {
+      bypass: false,
+      skipGitRepoCheck: true,
+      sandbox: 'workspace-write',
+    });
     assert.equal(
       (
         await app.inject({

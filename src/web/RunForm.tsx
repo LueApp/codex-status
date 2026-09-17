@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, type AuthState } from './transport.js';
-import { isGitRepositoryError, type ExecutionRecord } from '../shared/execution.js';
+import {
+  isGitRepositoryError,
+  runSettingsSchema,
+  type ExecutionRecord,
+} from '../shared/execution.js';
 import { promptTitle } from '../shared/titles.js';
 import { ModelControls } from './ModelControls.js';
 import { DirectoryField } from './DirectoryField.js';
@@ -41,6 +45,36 @@ export function RunForm({
     [error, setError] = useState(''),
     [record, setRecord] = useState<ExecutionRecord | null>(null);
   const [failedRecord, setFailedRecord] = useState<ExecutionRecord | null>(null);
+  const rememberSettings = !!target.sessionId && !!auth.canRememberRunSettings;
+  const [settingsReady, setSettingsReady] = useState(!rememberSettings),
+    [settingsError, setSettingsError] = useState(''),
+    [settingsRetry, setSettingsRetry] = useState(0);
+  useEffect(() => {
+    if (!rememberSettings) return;
+    const abort = new AbortController();
+    setSettingsReady(false);
+    setSettingsError('');
+    api<{ replySettings: unknown }>(
+      `/api/executions?sessionId=${encodeURIComponent(target.sessionId!)}`,
+      {
+        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(10000)]),
+      },
+    )
+      .then((result) => {
+        if (abort.signal.aborted) return;
+        const saved =
+          result.replySettings === null ? null : runSettingsSchema.parse(result.replySettings);
+        setBypass(saved?.bypass ?? false);
+        setSkipGitRepoCheck(saved?.skipGitRepoCheck ?? false);
+        setSandbox(saved?.sandbox ?? 'workspace-write');
+        setSettingsReady(true);
+      })
+      .catch(() => {
+        if (!abort.signal.aborted)
+          setSettingsError('Could not load this session’s reply settings. Retry before sending.');
+      });
+    return () => abort.abort();
+  }, [rememberSettings, target.sessionId, settingsRetry]);
   const cwd = cwdOverride ?? savedCwd;
   useEffect(() => {
     dialog.current?.showModal();
@@ -176,7 +210,7 @@ export function RunForm({
       <label className="bypass-choice">
         <input
           type="checkbox"
-          disabled={busy || !!record}
+          disabled={busy || !!record || !settingsReady}
           checked={bypass}
           onChange={(e) => {
             setBypass(e.target.checked);
@@ -192,7 +226,7 @@ export function RunForm({
             <input
               type="checkbox"
               checked={skipGitRepoCheck}
-              disabled={busy || !!record}
+              disabled={busy || !!record || !settingsReady}
               onChange={(e) => {
                 setSkipGitRepoCheck(e.target.checked);
                 requestId.current = crypto.randomUUID();
@@ -201,8 +235,8 @@ export function RunForm({
             Allow this run outside a Git repository
           </label>
           <small>
-            Only use for a folder you trust. Skips the Git check for this run; your sandbox and
-            approval settings still apply.
+            Only use for a folder you trust. Skips the Git check; your sandbox and approval settings
+            still apply.
           </small>
         </>
       )}
@@ -211,7 +245,7 @@ export function RunForm({
           Sandbox
           <select
             aria-label="Sandbox"
-            disabled={busy || !!record}
+            disabled={busy || !!record || !settingsReady}
             value={sandbox}
             onChange={(e) => {
               setSandbox(e.target.value);
@@ -222,6 +256,12 @@ export function RunForm({
             <option value="read-only">Read only</option>
           </select>
         </label>
+      )}
+      {auth.canRememberRunSettings && (
+        <small>
+          These choices are saved when you send and reused for replies to this session. You can turn
+          them off here.
+        </small>
       )}
     </>
   );
@@ -263,11 +303,12 @@ export function RunForm({
                 !event.nativeEvent.isComposing
               ) {
                 event.preventDefault();
-                if (!busy && !record) form.current?.requestSubmit();
+                if (!busy && !record && settingsReady) form.current?.requestSubmit();
               }
             }}
             onSubmit={async (e) => {
               e.preventDefault();
+              if (!settingsReady) return;
               setBusy(true);
               setError('');
               setFailedRecord(null);
@@ -283,9 +324,7 @@ export function RunForm({
                     cwd: target.sessionId ? cwdOverride || undefined : cwd || undefined,
                     title: title || undefined,
                     bypass,
-                    ...(auth.canSkipGitRepoCheck && skipGitRepoCheck
-                      ? { skipGitRepoCheck: true }
-                      : {}),
+                    ...(auth.canSkipGitRepoCheck ? { skipGitRepoCheck } : {}),
                     sandbox,
                     model: auth.canConfigureModels ? model || undefined : undefined,
                     reasoningEffort: auth.canConfigureModels ? effort || undefined : undefined,
@@ -314,6 +353,21 @@ export function RunForm({
               </>
             )}
             {promptField}
+            {rememberSettings &&
+              (settingsError ? (
+                <div className="warning" role="alert">
+                  <p>{settingsError}</p>
+                  <button type="button" onClick={() => setSettingsRetry((value) => value + 1)}>
+                    Retry settings
+                  </button>
+                </div>
+              ) : (
+                <small role="status">
+                  {settingsReady
+                    ? `Reply settings: Bypass ${bypass ? 'on' : 'off'} · ${skipGitRepoCheck ? 'Non-Git allowed' : 'Git check on'}${bypass ? '' : sandbox === 'read-only' ? ' · Read only' : ' · Project changes allowed'}`
+                    : 'Loading saved reply settings…'}
+                </small>
+              ))}
             {!target.sessionId && (
               <>
                 <small>Codex is asked to maintain a plan and report progress by default.</small>
@@ -384,7 +438,7 @@ export function RunForm({
               </div>
             ) : (
               <div className="run-submit">
-                <button className="primary-button" disabled={busy}>
+                <button className="primary-button" disabled={busy || !settingsReady}>
                   {busy ? 'Submitting…' : target.sessionId ? 'Send reply' : 'Run task'}
                 </button>
                 <small>Ctrl / ⌘ + Enter to send</small>

@@ -156,7 +156,7 @@ export async function buildApp(config: AppConfig) {
     store.revision();
     return { ok: true };
   });
-  app.get('/api/health', async () => ({ service: 'codex-status', version: '0.6.2' }));
+  app.get('/api/health', async () => ({ service: 'codex-status', version: '0.6.3' }));
   app.get('/api/auth', async (req) => ({
     authenticated: await auth.viewer(req),
     mode: config.mode,
@@ -164,6 +164,7 @@ export async function buildApp(config: AppConfig) {
     canConfigureModels: !!config.execution?.enabled && (await auth.operator(req)),
     canBrowseDirectories: !!config.execution?.enabled && (await auth.operator(req)),
     canSkipGitRepoCheck: !!config.execution?.enabled && (await auth.operator(req)),
+    canRememberRunSettings: !!config.execution?.enabled && (await auth.operator(req)),
     canReviewTasks: !!config.execution && (await auth.operator(req)),
     canManageRemote: !auth.isRemote(req) && (await auth.operator(req)),
     canPairAccounts: !auth.isRemote(req) && (await auth.operator(req)),
@@ -236,7 +237,15 @@ export async function buildApp(config: AppConfig) {
     const token = await auth.issue(req.headers.origin);
     return { ok: true, session: token };
   });
-  app.get('/api/executions', async () => ({ executions: executions?.list() ?? [] }));
+  app.get('/api/executions', async (req, reply) => {
+    const { sessionId } = z.object({ sessionId: z.string().uuid().optional() }).parse(req.query);
+    if (sessionId) {
+      if (!executions || !config.execution?.enabled || !(await auth.operator(req)))
+        return reply.code(403).send({ error: 'Operator access is required for reply settings.' });
+      return { replySettings: executions.replySettings(sessionId) };
+    }
+    return { executions: executions?.list() ?? [] };
+  });
   app.post('/api/directories', async (req, reply) => {
     if (!config.execution?.enabled || !(await auth.operator(req)))
       return reply

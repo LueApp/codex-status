@@ -185,6 +185,8 @@ export async function runExec(options: {
           console.log(`Codex session ${event.threadId}`);
           threadId = event.threadId;
           spool.rememberDirectory(threadId, cwd);
+          if (process.send && process.connected)
+            process.send({ type: 'session', taskId: id, id: threadId }, () => {});
         }
         if (event.kind === 'plan' && event.milestones.length) sawPlan = true;
         if (event.kind === 'started' && process.send && process.connected)

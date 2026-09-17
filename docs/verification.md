@@ -2,6 +2,14 @@
 
 Executed locally on 2026-09-13–17. The original workspace was empty; no existing application or Nextcloud installation was modified during initial setup.
 
+## Remember reply permissions (version 0.6.3, 2026-09-17)
+
+- Replies load the session’s last dashboard-submitted bypass, non-Git and sandbox choices from the connected machine’s database. New sessions start with both switches off. Explicitly disabling either switch persists for later replies. Old executions without recorded settings return no preference; no historical permission or global setting is inferred.
+- New-session IDs are recorded from the wrapper’s existing structured thread event. Operator-only settings reads use the existing authenticated executions route, including through the account relay. No credentials or browser-local preferences were added, and no Codex argument semantics changed.
+- **57 automated tests**, production/site builds, distribution verification and desktop/mobile browser suites pass. Coverage includes new-session settings capture, separate sessions, explicit off, retrieval beyond the 40 most recent runs, restart persistence, authentication, and a failed settings lookup retaining the draft and blocking button/keyboard submission until retry succeeds.
+- The account browser checks create a task with both flags, reload, send a reply without reopening settings and verify both actual child arguments. A subsequent reply disables both switches and selects read-only; another reload preserves those choices, while a new session still has both switches off. Worker/D1/WebSocket/backend transport is real local software; Codex and GitHub are fixtures. Screenshot: `artifacts/reply-settings-mobile.png`. No model task or production OAuth check was needed for this preference change.
+- The installed PC service was left running on 0.6.2 because its execution records and collector spool showed an active Codex run. Apply 0.6.3 after that run ends. No user task was resumed, restarted or modified during verification; no Cloudflare or Nextcloud changes were made.
+
 ## Done and Reopen (version 0.6.2, 2026-09-17)
 
 - Task cards and details offer **Done** after the Codex run ends. It moves the task to Finished; **Reopen** returns it to Active without launching Codex. Outcomes, validation, milestones, messages and Codex activity timestamps are preserved. The timeline records the user's action separately from model progress.

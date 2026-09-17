@@ -1,5 +1,11 @@
 import { z } from 'zod';
 import { modelIdSchema, effortSchema } from './models.js';
+export const runSettingsSchema = z.object({
+  bypass: z.boolean(),
+  skipGitRepoCheck: z.boolean(),
+  sandbox: z.enum(['read-only', 'workspace-write']),
+});
+export type RunSettings = z.infer<typeof runSettingsSchema>;
 export const executionSchema = z
   .object({
     id: z.string().uuid(),
@@ -33,6 +39,7 @@ export interface ExecutionRecord {
   error?: string | null;
   turnStarted?: boolean;
   sessionId?: string;
+  runSettings?: RunSettings;
 }
 export function isGitRepositoryError(text: string) {
   return /not inside a trusted directory/i.test(text) && /--skip-git-repo-check/.test(text);
