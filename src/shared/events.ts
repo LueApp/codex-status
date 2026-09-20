@@ -51,6 +51,7 @@ export const eventDataSchema = z.discriminatedUnion('kind', [
     kind: z.literal('run-ended'),
     exitCode: z.number().int().nullable(),
     interrupted: z.boolean(),
+    stopped: z.boolean().optional(),
   }),
   z.object({ kind: z.literal('error'), text: message }),
   z.object({ kind: z.literal('notice'), text: message }),
@@ -73,8 +74,10 @@ export const eventSchema = z.object({
 });
 export type EventData = z.infer<typeof eventDataSchema>;
 export type TaskEvent = z.infer<typeof eventSchema>;
-export type Status = 'running' | 'needs_input' | 'review' | 'failed' | 'interrupted' | 'completed';
+export type Status =
+  'running' | 'needs_input' | 'review' | 'failed' | 'interrupted' | 'stopped' | 'completed';
 export interface Task {
+  stopControl?: { id: string; stopping: boolean };
   id: string;
   collectorId: string;
   title: string;
@@ -227,7 +230,11 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
       break;
     case 'run-ended':
       t.endedAt = event.at;
-      if (d.interrupted) {
+      if (d.stopped) {
+        t.status = 'stopped';
+        t.stage = 'Stopped by user';
+        t.input = null;
+      } else if (d.interrupted) {
         t.status = 'interrupted';
         t.stage = 'Launcher interrupted';
       } else if (d.exitCode !== 0) {

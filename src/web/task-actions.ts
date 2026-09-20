@@ -4,7 +4,11 @@ export function isOpenTask(task: Task) {
   return ['running', 'needs_input', 'review'].includes(task.status);
 }
 export function reviewAction(task: Task, auth: { canReviewTasks?: boolean; collectorId?: string }) {
-  if (!auth.canReviewTasks || task.demo || ['failed', 'interrupted'].includes(task.status))
+  if (
+    !auth.canReviewTasks ||
+    task.demo ||
+    ['failed', 'interrupted', 'stopped'].includes(task.status)
+  )
     return null;
   const action = task.status === 'completed' ? ('reopen' as const) : ('done' as const);
   const label = action === 'done' ? 'Done' : 'Reopen';

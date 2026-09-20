@@ -81,6 +81,11 @@ if (args[0] === 'app-server') {
     const send = (value) => process.stdout.write(JSON.stringify(value) + '\n');
     send({ type: 'thread.started', thread_id: id });
     send({ type: 'turn.started' });
+    if (prompt.startsWith('WAIT_FOR_STOP')) {
+      if (prompt.startsWith('WAIT_FOR_STOP_IGNORE_TERM')) process.on('SIGTERM', () => {});
+      setInterval(() => {}, 1000);
+      return;
+    }
     setTimeout(() => {
       send({
         type: 'item.completed',

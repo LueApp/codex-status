@@ -24,7 +24,7 @@ Keep the PC awake and online. Closing the website does not stop the service or C
 
 ## What remote users can do
 
-After account ownership is checked, the same local dashboard handles task progress, saved sessions/history, new tasks, replies, directories, model/reasoning selection, and the optional approval/sandbox bypass checkbox. Codex execution and authentication stay on that PC. Sessions belong to the connected installation; this release has one account owner per PC, with no sharing or remote ownership transfer.
+After account ownership is checked, the same local dashboard handles task progress, saved sessions/history, new tasks, replies, stopping service-controlled runs, directories, model/reasoning selection, and the optional approval/sandbox bypass checkbox. Codex execution and authentication stay on that PC. Sessions belong to the connected installation; this release has one account owner per PC, with no sharing or remote ownership transfer.
 
 Remote overview updates refresh every **five seconds while the page is visible**. Hidden tabs pause overview polling. On a quota response, overview polling backs off to one minute and labels the limit. Direct/local dashboards continue to use SSE. Remote polling allows the relay to finish each request promptly rather than hold a permanent HTTP response open. Other views may make their own bounded requests when opened.
 
@@ -42,10 +42,10 @@ This repository prepares and tests the deployment files. Configure deployment in
 
 Create an OAuth App at **GitHub → Settings → Developer settings → OAuth Apps → New OAuth App**:
 
-| Field | Value |
-| --- | --- |
-| Application name | Codex Status |
-| Homepage URL | `https://codex-status.lue-app.com` |
+| Field                      | Value                                                   |
+| -------------------------- | ------------------------------------------------------- |
+| Application name           | Codex Status                                            |
+| Homepage URL               | `https://codex-status.lue-app.com`                      |
 | Authorization callback URL | `https://codex-status.lue-app.com/auth/github/callback` |
 
 Save its **Client ID** and generate a **Client secret**. This application requests public identity only, with no private-repository scope. Tokens are used once on the Worker to read the authenticated GitHub ID, then discarded. Account ownership uses the stable numeric GitHub ID, not a user-supplied email/name. Login uses state and PKCE; the callback is consumed once. [GitHub OAuth setup and flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)
@@ -58,15 +58,15 @@ In **Cloudflare → Storage & Databases → D1**, create a database named `codex
 
 In **Workers & Pages → codex-status → Settings → Build**:
 
-| Setting | Value |
-| --- | --- |
-| Git repository | `LueApp/codex-status` |
-| Production branch | `main` |
-| Build command | `npm run site:build` |
-| Deploy command | `npm run deploy:cloudflare` |
-| Node version | `24.15.0` (`NODE_VERSION` if needed) |
-| Build variable | `CODEX_STATUS_D1_DATABASE_ID` = the Database ID from step 2 |
-| Custom domain | `codex-status.lue-app.com` |
+| Setting           | Value                                                       |
+| ----------------- | ----------------------------------------------------------- |
+| Git repository    | `LueApp/codex-status`                                       |
+| Production branch | `main`                                                      |
+| Build command     | `npm run site:build`                                        |
+| Deploy command    | `npm run deploy:cloudflare`                                 |
+| Node version      | `24.15.0` (`NODE_VERSION` if needed)                        |
+| Build variable    | `CODEX_STATUS_D1_DATABASE_ID` = the Database ID from step 2 |
+| Custom domain     | `codex-status.lue-app.com`                                  |
 
 The deploy script validates the ID, generates a temporary Wrangler configuration, applies the checked-in D1 migrations, and deploys the Worker/assets/Durable Object configuration. It stops on migration failure. No database ID needs to be committed to GitHub. The Cloudflare build token must allow this D1 migration and Worker deployment. The static-only `wrangler.jsonc` remains available but cannot provide account control. Pages-only hosting does not run this relay. [Cloudflare Git build configuration](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)
 
@@ -87,19 +87,19 @@ Check `/remote/status`: expect `configured: true` and `accountPairing: true`. Th
 
 Defaults are deliberately bounded. Adjust the non-secret values in `wrangler.remote.jsonc` and deploy when raising limits:
 
-| Limit | Default |
-| --- | --- |
-| Registered accounts / active machines total | 100 / 300 |
-| Active machines per account | 3 |
-| Relayed API calls per account | 120/minute, 10,000/day |
-| Relayed API calls total (`DAILY_RELAY_REQUESTS`) | 50,000/day |
-| Account metadata requests | 60/minute/account |
-| New pairing requests | 5/minute/IP, 1,000/day total; at most 1,000 pending |
-| Pairing claims | 10/minute and 20/day/account |
-| OAuth requests | 15/minute/IP and 2,000/day total |
-| In-flight API calls per machine | 8 |
-| Transfer per machine (`DAILY_RELAY_BYTES`) | 256 MiB/day |
-| Request / response body | 256 KiB / 32 MiB |
+| Limit                                            | Default                                             |
+| ------------------------------------------------ | --------------------------------------------------- |
+| Registered accounts / active machines total      | 100 / 300                                           |
+| Active machines per account                      | 3                                                   |
+| Relayed API calls per account                    | 120/minute, 10,000/day                              |
+| Relayed API calls total (`DAILY_RELAY_REQUESTS`) | 50,000/day                                          |
+| Account metadata requests                        | 60/minute/account                                   |
+| New pairing requests                             | 5/minute/IP, 1,000/day total; at most 1,000 pending |
+| Pairing claims                                   | 10/minute and 20/day/account                        |
+| OAuth requests                                   | 15/minute/IP and 2,000/day total                    |
+| In-flight API calls per machine                  | 8                                                   |
+| Transfer per machine (`DAILY_RELAY_BYTES`)       | 256 MiB/day                                         |
+| Request / response body                          | 256 KiB / 32 MiB                                    |
 
 Daily counters reset at midnight UTC and survive restarts. Transfer quota counts relayed request bodies and response chunks, persisted before forwarding; it excludes protocol overhead. It can conservatively charge data whose delivery is interrupted. Existing users can still sign in when new-account capacity is full. These are application limits, not a hard ceiling on all Cloudflare charges or a replacement for infrastructure abuse protection.
 

@@ -350,6 +350,22 @@ test(
       pc.remote.start();
       await until(() => pc.remote.status().state === 'connected', 'PC did not reconnect');
       assert.equal(calls().length, 1);
+      const stoppable = { ...run, id: randomUUID(), prompt: 'WAIT_FOR_STOP' };
+      assert.equal((await post(r.origin, url, stoppable, a)).status, 200);
+      await until(
+        async () =>
+          (await (await read(r.origin, url, a)).json()).executions[0]?.status === 'running',
+        'Remote run did not start',
+      );
+      assert.equal(
+        (await post(r.origin, control(id, `/api/executions/${stoppable.id}/stop`), {}, a)).status,
+        200,
+      );
+      await until(
+        async () =>
+          (await (await read(r.origin, url, a)).json()).executions[0]?.status === 'stopped',
+        'Remote run did not stop',
+      );
       const huge = await post(r.origin, url, { prompt: 'x'.repeat(256 * 1024) }, a);
       assert.equal(huge.status, 413);
       assert.equal(

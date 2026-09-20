@@ -15,6 +15,7 @@
     "start": "node --env-file-if-exists=.env dist/server/main.js",
     "collector": "node --env-file=.collector.env --import tsx src/collector/cli.ts",
     "test": "node --import tsx --test tests/*.test.ts",
+    "test:stop": "node --import tsx scripts/stop-browser-check.ts",
     "test:browser": "node --import tsx scripts/browser-check.ts",
     "test:codex": "node --import tsx scripts/smoke-codex.ts",
     "test:exec-resume": "node --import tsx scripts/smoke-exec-resume.ts",

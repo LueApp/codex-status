@@ -56,13 +56,22 @@ export async function buildApp(config: AppConfig) {
   });
   const origins = new Set((config.allowedOrigins ?? []).map(serviceOrigin));
   const hosts = new Set(['localhost', '127.0.0.1', '[::1]', ...(config.allowedHosts ?? [])]);
-  const executions = config.execution ? new Executions(store, config.execution) : null;
+  const executions = config.execution
+    ? new Executions(store, config.execution, () => broadcast())
+    : null;
   const timeout = config.heartbeatTimeoutMs ?? 35000;
   const clients = new Set<ServerResponse>();
   let notifyTimer: ReturnType<typeof setTimeout> | undefined;
+  const displayTask = (task: Parameters<typeof sessions.displayTask>[0]) => ({
+    ...sessions.displayTask(task),
+    stopControl:
+      !task.demo && task.collectorId === config.execution?.collectorId
+        ? executions?.control(task.id)
+        : undefined,
+  });
   const snapshot = () => {
     const value = store.snapshot(timeout);
-    return { ...value, tasks: value.tasks.map((task) => sessions.displayTask(task)) };
+    return { ...value, tasks: value.tasks.map(displayTask) };
   };
   let lastRevision = store.revision();
   const revisionTimer = setInterval(() => {
@@ -310,7 +319,25 @@ export async function buildApp(config: AppConfig) {
   app.get('/api/tasks/:id', async (req, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const task = store.task(id);
-    return task ? sessions.displayTask(task) : reply.code(404).send({ error: 'Task not found' });
+    return task ? displayTask(task) : reply.code(404).send({ error: 'Task not found' });
+  });
+  app.post('/api/executions/:id/stop', async (req, reply) => {
+    if (!executions || !config.execution?.enabled || !(await auth.operator(req)))
+      return reply
+        .code(403)
+        .send({ error: 'Operator access on the execution machine is required.' });
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    try {
+      await executions.stop(id);
+      return { requested: true };
+    } catch {
+      return reply
+        .code(409)
+        .send({
+          error:
+            'This run cannot be stopped by this service. It may have ended or the service restarted. Check the task on its machine.',
+        });
+    }
   });
   app.post('/api/tasks/:id/review', async (req, reply) => {
     if (!config.execution || !(await auth.operator(req)))

@@ -17,6 +17,7 @@ import { Markdown } from './Markdown.js';
 import { RemotePanel } from './RemoteControl.js';
 import { RunForm, type ResumeTarget } from './RunForm.js';
 import { Sessions } from './Sessions.js';
+import { StopButton } from './StopButton.js';
 import { followUpAction, isOpenTask, reviewAction } from './task-actions.js';
 import { ModelSettings, settingsSummary } from './ModelSettings.js';
 
@@ -26,6 +27,7 @@ const labels: Record<Status, string> = {
   review: 'Review outcome',
   failed: 'Failed',
   interrupted: 'Monitoring interrupted',
+  stopped: 'Stopped',
   completed: 'Completed',
 };
 function Icon({ name, size = 20 }: { name: string; size?: number }) {
@@ -153,6 +155,7 @@ function TaskCard({
   onReview,
   reviewBusy,
   reviewError,
+  canStop,
 }: {
   task: Task;
   collector?: Collector;
@@ -165,6 +168,7 @@ function TaskCard({
   onReview?: () => void;
   reviewBusy?: string | null;
   reviewError?: string;
+  canStop?: boolean;
 }) {
   const completed = t.milestones?.filter((m) => m.completed) ?? [];
   const remaining = t.milestones?.filter((m) => !m.completed) ?? [];
@@ -278,6 +282,9 @@ function TaskCard({
       <footer className="card-footer">
         <Connection task={t} collector={collector} now={now} timeout={timeout} />
         <div className="card-actions">
+          {canStop && t.stopControl && (
+            <StopButton key={t.stopControl.id} control={t.stopControl} />
+          )}
           <button onClick={onOpen}>
             View details <Icon name="chevron" size={14} />
           </button>
@@ -398,9 +405,11 @@ function EventContent({ e }: { e: TaskEvent }) {
     case 'run-ended':
       return (
         <p>
-          {d.interrupted
-            ? 'Launcher interrupted. Codex execution state may be unknown.'
-            : `Codex process ended with exit code ${d.exitCode ?? 'unknown'}.`}
+          {d.stopped
+            ? 'Codex run stopped by user. Changes already made are kept.'
+            : d.interrupted
+              ? 'Launcher interrupted. Codex execution state may be unknown.'
+              : `Codex process ended with exit code ${d.exitCode ?? 'unknown'}.`}
         </p>
       );
   }
@@ -414,6 +423,7 @@ function TaskDetail({
   onReview,
   reviewBusy,
   reviewError,
+  canStop,
 }: {
   task: Task;
   close: () => void;
@@ -423,6 +433,7 @@ function TaskDetail({
   onReview?: () => void;
   reviewBusy?: string | null;
   reviewError?: string;
+  canStop?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState('timeline');
@@ -478,6 +489,9 @@ function TaskDetail({
           </div>
           <h2 id="detail-title">{task.title}</h2>
           <Badge status={task.status} />
+          {canStop && task.stopControl && (
+            <StopButton key={task.stopControl.id} control={task.stopControl} />
+          )}
           <p>{task.objective}</p>
           {onFollowUp && (
             <div className="detail-follow-up">
@@ -744,7 +758,9 @@ function App() {
   const collectorFor = (t: Task) => collectors.find((c) => c.id === t.collectorId);
   const active = tasks.filter(isOpenTask);
   const needs = tasks.filter((t) => attention(t, collectorFor(t), now, timeout));
-  const finished = tasks.filter((t) => ['completed', 'failed', 'interrupted'].includes(t.status));
+  const finished = tasks.filter((t) =>
+    ['completed', 'failed', 'interrupted', 'stopped'].includes(t.status),
+  );
   const list = (
     view === 'active'
       ? active
@@ -1126,6 +1142,7 @@ function App() {
                     onOpen={() => setSelected(t.id)}
                     onFollowUp={followUpAction(t, auth) ? () => followUp(t) : undefined}
                     followUpReason={followUpAction(t, auth)?.reason}
+                    canStop={auth.canExecute}
                     review={reviewAction(t, auth)}
                     reviewError={reviewError?.taskId === t.id ? reviewError.text : undefined}
                     onReview={() => void applyReview(t)}
@@ -1314,6 +1331,7 @@ function App() {
           onFollowUp={selectedFollowUp ? () => followUp(selectedTask) : undefined}
           followUpReason={selectedFollowUp?.reason}
           reviewError={reviewError?.taskId === selectedTask.id ? reviewError.text : undefined}
+          canStop={auth.canExecute}
           review={reviewAction(selectedTask, auth)}
           onReview={() => void applyReview(selectedTask)}
           reviewBusy={reviewBusy}

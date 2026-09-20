@@ -518,6 +518,7 @@ p {
   color: #a28abf;
 }
 .badge.failed,
+.badge.stopped,
 .badge.interrupted {
   background: #fceeed;
   color: #b67874;

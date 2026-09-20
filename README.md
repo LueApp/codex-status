@@ -132,14 +132,19 @@ Wrapped exec runs provide live structured events. Sessions started directly in C
 
 ## Status semantics
 
-| Status | Meaning |
-| --- | --- |
-| In progress | A monitored run/turn started. Silence does not prove it is stuck. |
-| Input requested | Explicit input information was provided. Exec has no browser approval/reply channel. |
-| Review outcome | The turn or process ended; overall completion is not confirmed. |
-| Failed | A failed turn or nonzero/unknown process exit was observed. |
-| Monitoring interrupted | The launcher was interrupted or its local lease expired; execution may be unknown. |
-| Completed | Completion was explicitly recorded with Done or a local report. |
+| Status                 | Meaning                                                                              |
+| ---------------------- | ------------------------------------------------------------------------------------ |
+| In progress            | A monitored run/turn started. Silence does not prove it is stuck.                    |
+| Input requested        | Explicit input information was provided. Exec has no browser approval/reply channel. |
+| Review outcome         | The turn or process ended; overall completion is not confirmed.                      |
+| Failed                 | A failed turn or nonzero/unknown process exit was observed.                          |
+| Stopped                | The user stopped the Codex run; existing changes are kept.                           |
+| Monitoring interrupted | The launcher was interrupted or its local lease expired; execution may be unknown.   |
+| Completed              | Completion was explicitly recorded with Done or a local report.                      |
+
+**Stop** on a task card or in task details requests termination of that run. The button shows **Stopping…** until the launcher exits; Codex gets five seconds to terminate before a forced stop. On Linux/macOS, termination targets its process group, including commands in that group. Changes already made are kept. Stopped tasks appear in Finished and can be followed up when a session ID is available.
+
+Stop requires operator access and is available only for executions launched and still controlled by the current machine service. Tasks launched in another terminal and runs surviving a service restart must be stopped on the machine. Remote stopping requires both the machine service and hosted relay to include this update. A disconnected browser does not cancel a run.
 
 Active includes running, input-requested work, and turns awaiting outcome review, so they remain available for follow-up. After reviewing an ended run, click **Done** on its card or in task details to move it into **Finished**. **Reopen** moves it back to Active without running Codex. These actions preserve messages, milestones, validation results, elapsed time and task history. They are available to an operator connected to the task’s original machine; running work and unsynchronized updates cannot be marked done. Both the machine service and the hosted relay must be updated for remote use. Needs attention includes input, review, errors/interruption and active tasks without a recent collector heartbeat. Finished distinguishes ended runs from reported completions. Task cards remain stable while bounded command details update separately.
 
@@ -175,13 +180,13 @@ See [Cloudflare settings](docs/deployment.md) for the exact dashboard values and
 
 The Linux installer requires Node 24.15+ (24.x), Codex CLI, curl, and a systemd user session. It downloads a SHA-256-verified runtime with production dependencies included, uses no sudo, and preserves existing credentials/configuration. The web2local deployment script stays below its 1 MiB limit. Start/connect pairs a browser and starts stopped services without restarting an active service.
 
-| Location | Contents |
-| --- | --- |
-| `~/.local/lib/codex-status` | Installed runtime |
-| `~/.config/codex-status/service.env` | Private server configuration and password |
-| `~/.config/codex-status/collector.env` | Collector identity/ingestion settings |
-| `~/.local/share/codex-status` | SQLite databases and temporary pairing record |
-| `~/.config/systemd/user/codex-status*.service` | Independent user services |
+| Location                                       | Contents                                      |
+| ---------------------------------------------- | --------------------------------------------- |
+| `~/.local/lib/codex-status`                    | Installed runtime                             |
+| `~/.config/codex-status/service.env`           | Private server configuration and password     |
+| `~/.config/codex-status/collector.env`         | Collector identity/ingestion settings         |
+| `~/.local/share/codex-status`                  | SQLite databases and temporary pairing record |
+| `~/.config/systemd/user/codex-status*.service` | Independent user services                     |
 
 Network proxy/custom-CA environment settings can be preserved in private `network.env`; OpenAI/dashboard credentials are not copied into it. For custom working directories use an absolute `SPOOL_PATH`. Manual Node runtime startup is documented in the public guide; macOS/Windows installation has not been verified. Windows users can connect through SSH to a Linux service.
 
@@ -205,19 +210,19 @@ Selected user-facing messages, explicit task metadata, command strings, file pat
 
 Redaction runs locally before uploading and before output truncation. It handles common credentials/private keys and known secret environment values. Add tested regex strings through `REDACTION_FILE` (example: `redaction.example.json`). It is best effort: encoded, split, novel or unknown secrets can survive; broad/expensive patterns can lose useful data or slow processing. Inspect representative output before enabling capture. Keep configuration/databases/backups private and outside untrusted project directories where practical.
 
-| Bound | Default |
-| --- | --- |
-| Exec JSONL line | 1 MiB; larger events get an omission notice |
-| Command output | Off; opt-in 4,000 characters, configurable up to 8,000 |
-| Fallback plan report | 32 KiB JSON / 50 explicit milestones |
-| Normalized event | 64 KiB |
-| Upload batch | 50 events / 768 KiB |
-| Durable spool | 10,000 events / 32 MiB queued JSON; up to 100 undelivered runs |
-| Server timeline payloads | Latest 1,000 sequence positions per task |
-| Task overview / detail page | 500 tasks / 40 events |
-| Session catalog | All returned sessions, 40 per browser page |
-| Stored-history response / page | 16 MiB local read / 40 selected entries, up to 700 KiB |
-| History cache | Ten minutes; 100 jobs per collector / 200 total |
+| Bound                          | Default                                                        |
+| ------------------------------ | -------------------------------------------------------------- |
+| Exec JSONL line                | 1 MiB; larger events get an omission notice                    |
+| Command output                 | Off; opt-in 4,000 characters, configurable up to 8,000         |
+| Fallback plan report           | 32 KiB JSON / 50 explicit milestones                           |
+| Normalized event               | 64 KiB                                                         |
+| Upload batch                   | 50 events / 768 KiB                                            |
+| Durable spool                  | 10,000 events / 32 MiB queued JSON; up to 100 undelivered runs |
+| Server timeline payloads       | Latest 1,000 sequence positions per task                       |
+| Task overview / detail page    | 500 tasks / 40 events                                          |
+| Session catalog                | All returned sessions, 40 per browser page                     |
+| Stored-history response / page | 16 MiB local read / 40 selected entries, up to 700 KiB         |
+| History cache                  | Ten minutes; 100 jobs per collector / 200 total                |
 
 The spool reserves pending creation/latest events and evicts oldest intermediate events at capacity; dropped counts and sequence gaps are visible. UUIDs/sequences persist before upload. Only committed ingestion is acknowledged; duplicate IDs are checked by digest and ownership, and older events cannot overwrite newer summaries. SQLite uses WAL/full synchronization. Retries use bounded backoff/jitter. A wrapper renews its local lease every five seconds; after 45 seconds without it, the daemon reports interruption without resuming/restarting a task. Metadata/deduplication records remain indefinitely; physical SQLite files include index/WAL overhead beyond JSON caps.
 

@@ -32,12 +32,13 @@ export type ExecutionRequest = z.infer<typeof executionSchema>;
 export interface ExecutionRecord {
   id: string;
   mode: string;
-  status: 'starting' | 'running' | 'ended' | 'failed' | 'unknown';
+  status: 'starting' | 'running' | 'ended' | 'failed' | 'unknown' | 'stopped';
   taskId: string | null;
   createdAt: string;
   exitCode: number | null;
   error?: string | null;
   turnStarted?: boolean;
+  stopRequested?: boolean;
   sessionId?: string;
   runSettings?: RunSettings;
 }

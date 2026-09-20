@@ -147,19 +147,48 @@ export async function runExec(options: {
     cwd,
     env: codexEnvironment(),
     stdio: ['pipe', 'pipe', 'inherit'],
+    detached: process.platform !== 'win32',
   });
   let interrupted = false,
     sawPlan = false;
-  const interrupt = () => {
-    interrupted = true;
-    child.kill('SIGTERM');
+  let forceStop: ReturnType<typeof setTimeout> | undefined;
+  let exited = false;
+  let stopRequested = false;
+  const signalRun = (signal: NodeJS.Signals) => {
+    try {
+      if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, signal);
+      else child.kill(signal);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+    }
   };
+  const interrupt = () => {
+    if (interrupted || exited) return;
+    interrupted = true;
+    signalRun('SIGTERM');
+    forceStop = setTimeout(() => signalRun('SIGKILL'), 5000);
+    forceStop.unref();
+  };
+  const control = (message: unknown) => {
+    if (message && typeof message === 'object' && 'type' in message && message.type === 'stop') {
+      if (exited || stopRequested) return;
+      stopRequested = true;
+      emit({ kind: 'notice', text: 'Stop requested from the dashboard.' });
+      interrupt();
+    }
+  };
+  process.on('message', control);
+  if (process.send && process.connected) process.send({ type: 'stoppable' }, () => {});
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', interrupt);
   const lease = setInterval(() => spool.lease(id), 5000);
   const exit = new Promise<number | null>((resolveExit) => {
     child.once('error', () => resolveExit(null));
-    child.once('close', resolveExit);
+    child.once('close', (code) => {
+      exited = true;
+      clearTimeout(forceStop);
+      resolveExit(code);
+    });
   });
   child.stdin.on('error', () => {});
   child.stdin.end(monitoredPrompt(prompt, requestProgress, planRunId));
@@ -219,12 +248,16 @@ export async function runExec(options: {
         kind: 'notice',
         text: 'A structured plan was requested, but Codex did not emit one. Milestones are unavailable for this run.',
       });
-    emit({ kind: 'run-ended', exitCode: code, interrupted });
+    emit({ kind: 'run-ended', exitCode: code, interrupted, stopped: stopRequested });
+    if (stopRequested && process.send && process.connected)
+      process.send({ type: 'stopped' }, () => {});
     process.exitCode = code ?? 1;
   } finally {
     await readingSettings;
     settingsRpc.close();
     clearInterval(lease);
+    clearTimeout(forceStop);
+    process.off('message', control);
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', interrupt);
   }

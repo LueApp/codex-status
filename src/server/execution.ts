@@ -24,6 +24,23 @@ export interface ExecutionConfig {
 }
 export class Executions {
   private children = new Set<ChildProcess>();
+  private controls = new Map<string, { child: ChildProcess; record: ExecutionRecord }>();
+  control(taskId: string) {
+    const entry = [...this.controls.values()].find(({ record }) => record.taskId === taskId);
+    return entry ? { id: entry.record.id, stopping: !!entry.record.stopRequested } : undefined;
+  }
+  async stop(id: string) {
+    const entry = this.controls.get(id);
+    if (!entry)
+      throw new Error('This run is no longer controlled by this service. Stop it on its machine.');
+    if (entry.record.stopRequested) return;
+    await new Promise<void>((resolve, reject) => {
+      entry.child.send({ type: 'stop' }, (error) => (error ? reject(error) : resolve()));
+    });
+    entry.record.stopRequested = true;
+    this.save(entry.record);
+    this.changed();
+  }
   private optionCache = new Map<string, { at: number; value: Promise<ModelOptions> }>();
   options(input: { cwd?: string; sessionId?: string }) {
     const key = JSON.stringify(input),
@@ -37,6 +54,7 @@ export class Executions {
   constructor(
     private store: Store,
     readonly config: ExecutionConfig,
+    private changed: () => void = () => {},
   ) {
     store.db.exec(
       'CREATE TABLE IF NOT EXISTS executions (id TEXT PRIMARY KEY,digest TEXT NOT NULL,json TEXT NOT NULL)',
@@ -164,6 +182,7 @@ export class Executions {
       return record;
     }
     this.children.add(child);
+    let stopped = false;
     let diagnostic = '',
       diagnosticOverflow = false;
     const redact = configuredRedactor();
@@ -178,6 +197,17 @@ export class Executions {
     child.stdin?.on('error', () => {});
     child.stdin?.end(input.prompt);
     child.on('message', (message: unknown) => {
+      if (message && typeof message === 'object' && 'type' in message && message.type === 'stopped')
+        stopped = true;
+      if (
+        message &&
+        typeof message === 'object' &&
+        'type' in message &&
+        message.type === 'stoppable'
+      ) {
+        this.controls.set(record.id, { child, record });
+        this.changed();
+      }
       if (
         message &&
         typeof message === 'object' &&
@@ -223,9 +253,11 @@ export class Executions {
       if (settled) return;
       settled = true;
       this.children.delete(child);
+      this.controls.delete(record.id);
+      this.changed();
       record.exitCode = code;
-      record.status = code === 0 ? 'ended' : 'failed';
-      if (code !== 0)
+      record.status = stopped ? 'stopped' : code === 0 ? 'ended' : 'failed';
+      if (code !== 0 && !stopped)
         record.error = diagnosticOverflow
           ? 'Startup diagnostic exceeded its size limit. Check the service machine.'
           : redact(diagnostic).split(this.config.collectorToken).join('[REDACTED]').slice(-4000) ||
@@ -246,5 +278,6 @@ export class Executions {
       child.unref();
     }
     this.children.clear();
+    this.controls.clear();
   }
 }

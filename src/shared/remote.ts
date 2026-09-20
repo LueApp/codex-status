@@ -20,7 +20,8 @@ export function allowedRemoteRequest(method: string, path: string) {
   }
   return (
     method === 'POST' &&
-    (/^\/api\/tasks\/[a-f0-9-]{36}\/review$/.test(pathname) ||
+    (/^\/api\/executions\/[a-f0-9-]{36}\/stop$/.test(pathname) ||
+      /^\/api\/tasks\/[a-f0-9-]{36}\/review$/.test(pathname) ||
       [
         '/api/executions',
         '/api/execution-options',
