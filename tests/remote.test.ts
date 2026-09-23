@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { request as httpRequest } from 'node:http';
 import { randomUUID, createHash } from 'node:crypto';
 import { buildApp, type AppConfig } from '../src/server/app.js';
-import { allowedRemoteRequest } from '../src/shared/remote.js';
+import { allowedRemoteRequest, REMOTE_BODY_LIMIT } from '../src/shared/remote.js';
 import { githubFixture, localRelay, login, post, read, until } from './remote-harness.js';
 const alice = { id: 101, login: 'alice' },
   bob = { id: 202, login: 'bob' };
@@ -322,6 +322,13 @@ test(
         mode: 'new',
         cwd: dir,
         prompt: 'Private fixture prompt',
+        attachments: [
+          {
+            name: 'sample.png',
+            type: 'image/png',
+            data: Buffer.alloc(300 * 1024, 7).toString('base64'),
+          },
+        ],
         bypass: true,
         model: 'fixture-model',
         reasoningEffort: 'high',
@@ -339,6 +346,8 @@ test(
           .split('\n')
           .map((v) => JSON.parse(v));
       assert.equal(calls().length, 1);
+      const imagePath = calls()[0].args[calls()[0].args.indexOf('--image') + 1];
+      assert.deepEqual(readFileSync(imagePath), Buffer.alloc(300 * 1024, 7));
       assert.ok(calls()[0].args.includes('--dangerously-bypass-approvals-and-sandbox'));
       assert.ok(calls()[0].args.includes('model_reasoning_effort="high"'));
       pc.remote.stop();
@@ -366,7 +375,7 @@ test(
           (await (await read(r.origin, url, a)).json()).executions[0]?.status === 'stopped',
         'Remote run did not stop',
       );
-      const huge = await post(r.origin, url, { prompt: 'x'.repeat(256 * 1024) }, a);
+      const huge = await post(r.origin, url, { prompt: 'x'.repeat(REMOTE_BODY_LIMIT) }, a);
       assert.equal(huge.status, 413);
       assert.equal(
         (

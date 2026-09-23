@@ -1,0 +1,63 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { attachmentsSchema, ATTACHMENT_LIMIT } from '../src/shared/attachments.js';
+import { saveAttachments } from '../src/server/attachments.js';
+import { execArguments } from '../src/collector/exec-runner.js';
+
+test('attachment validation bounds count, decoded total, and base64', () => {
+  const file = { name: 'notes.txt', type: 'text/plain', data: 'aGk=' };
+  assert.equal(attachmentsSchema.safeParse([file]).success, true);
+  assert.equal(attachmentsSchema.safeParse([{ ...file, data: '%%%' }]).success, false);
+  assert.equal(attachmentsSchema.safeParse(Array(9).fill(file)).success, false);
+  const large = { ...file, data: Buffer.alloc(ATTACHMENT_LIMIT).toString('base64') };
+  assert.equal(attachmentsSchema.safeParse([large]).success, true);
+  assert.equal(attachmentsSchema.safeParse([large, file]).success, false);
+});
+
+test('files preserve bytes with safe unique paths and private permissions', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'attachments-'));
+  try {
+    const files = [
+      {
+        name: '../../notes.txt',
+        type: 'text/plain',
+        data: Buffer.from('hello').toString('base64'),
+      },
+      {
+        name: '../../notes.txt',
+        type: 'image/png',
+        data: Buffer.from([0, 255, 12]).toString('base64'),
+      },
+    ];
+    const saved = saveAttachments(join(dir, 'spool.sqlite'), files);
+    assert.equal(readFileSync(saved.files[0].path, 'utf8'), 'hello');
+    assert.deepEqual(readFileSync(saved.images[0]), Buffer.from([0, 255, 12]));
+    assert.notEqual(saved.files[0].path, saved.files[1].path);
+    for (const file of saved.files) {
+      assert.ok(file.path.startsWith(join(dir, 'spool.sqlite.attachments', 'run-')));
+      assert.equal(statSync(file.path).mode & 0o777, 0o600);
+    }
+    assert.notEqual(
+      saveAttachments(join(dir, 'spool.sqlite'), files).files[0].path,
+      saved.files[0].path,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('images reach the correct CLI subcommand for new tasks and replies', () => {
+  const flags = ['--image', '/tmp/one.png', '--image', '/tmp/two.png', '--sandbox', 'read-only'];
+  for (const session of [undefined, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa']) {
+    const args = execArguments('/tmp', flags, session);
+    assert.deepEqual(
+      args.slice(args.indexOf('--image'), args.indexOf('--image') + 4),
+      flags.slice(0, 4),
+    );
+    if (session) assert.ok(args.indexOf('--image') > args.indexOf('resume'));
+    assert.equal(args.at(-1), '-');
+  }
+});

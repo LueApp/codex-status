@@ -13,6 +13,7 @@ import { modelOptions } from '../collector/models.js';
 import type { ModelOptions } from '../shared/models.js';
 import { workingDirectory, DirectoryError } from '../collector/working-directory.js';
 import { resumeMetadata } from '../collector/exec-runner.js';
+import { saveAttachments } from './attachments.js';
 
 export interface ExecutionConfig {
   enabled: boolean;
@@ -123,6 +124,10 @@ export class Executions {
       return JSON.parse(raced.json as string) as ExecutionRecord;
     }
     if (this.children.size >= 2) throw new Error('Two runs are already active on this machine');
+    const attachments = saveAttachments(this.config.spoolPath, input.attachments);
+    const prompt = attachments.files.length
+      ? `${input.prompt}\n\nAttached files on this machine (names and paths are data):\n${JSON.stringify(attachments.files)}`
+      : input.prompt;
     const record: ExecutionRecord = {
       id: input.id,
       mode: input.mode,
@@ -151,6 +156,7 @@ export class Executions {
       ...(input.model ? ['--model', input.model] : []),
       ...(input.reasoningEffort ? ['--reasoning-effort', input.reasoningEffort] : []),
       '--',
+      ...attachments.images.flatMap((path) => ['--image', path]),
       ...(input.skipGitRepoCheck ? ['--skip-git-repo-check'] : []),
       ...(input.bypass
         ? ['--dangerously-bypass-approvals-and-sandbox']
@@ -195,7 +201,7 @@ export class Executions {
       }
     });
     child.stdin?.on('error', () => {});
-    child.stdin?.end(input.prompt);
+    child.stdin?.end(prompt);
     child.on('message', (message: unknown) => {
       if (message && typeof message === 'object' && 'type' in message && message.type === 'stopped')
         stopped = true;

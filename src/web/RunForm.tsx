@@ -7,6 +7,8 @@ import {
 } from '../shared/execution.js';
 import { promptTitle } from '../shared/titles.js';
 import { ModelControls } from './ModelControls.js';
+import { Attachments } from './Attachments.js';
+import type { Attachment } from '../shared/attachments.js';
 import { DirectoryField } from './DirectoryField.js';
 export interface ResumeTarget {
   sessionId?: string;
@@ -32,6 +34,8 @@ export function RunForm({
     promptInput = useRef<HTMLTextAreaElement>(null);
   const dialog = useRef<HTMLDialogElement>(null),
     requestId = useRef(crypto.randomUUID());
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [readingAttachments, setReadingAttachments] = useState(false);
   const [prompt, setPrompt] = useState(''),
     [cwdOverride, setCwdOverride] = useState<string | undefined>(undefined),
     [savedCwd, setSavedCwd] = useState(target.cwd ?? ''),
@@ -308,7 +312,7 @@ export function RunForm({
             }}
             onSubmit={async (e) => {
               e.preventDefault();
-              if (!settingsReady) return;
+              if (!settingsReady || readingAttachments || busy || record) return;
               setBusy(true);
               setError('');
               setFailedRecord(null);
@@ -321,6 +325,7 @@ export function RunForm({
                     mode: target.sessionId ? 'resume' : 'new',
                     sessionId: target.sessionId,
                     prompt,
+                    ...(attachments.length ? { attachments } : {}),
                     cwd: target.sessionId ? cwdOverride || undefined : cwd || undefined,
                     title: title || undefined,
                     bypass,
@@ -352,7 +357,21 @@ export function RunForm({
                 {directoryField}
               </>
             )}
-            {promptField}
+            {auth.canAttachFiles ? (
+              <Attachments
+                items={attachments}
+                disabled={busy || !!record}
+                onReading={setReadingAttachments}
+                onChange={(items) => {
+                  setAttachments(items);
+                  requestId.current = crypto.randomUUID();
+                }}
+              >
+                {promptField}
+              </Attachments>
+            ) : (
+              promptField
+            )}
             {rememberSettings &&
               (settingsError ? (
                 <div className="warning" role="alert">
@@ -438,7 +457,10 @@ export function RunForm({
               </div>
             ) : (
               <div className="run-submit">
-                <button className="primary-button" disabled={busy || !settingsReady}>
+                <button
+                  className="primary-button"
+                  disabled={busy || readingAttachments || !settingsReady}
+                >
                   {busy ? 'Submitting…' : target.sessionId ? 'Send reply' : 'Run task'}
                 </button>
                 <small>Ctrl / ⌘ + Enter to send</small>

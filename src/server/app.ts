@@ -13,6 +13,7 @@ import { Store } from './store.js';
 import { SessionStore } from './sessions.js';
 import { consumePairing, approvedPairingOrigin } from './pairing.js';
 import { serviceOrigin } from '../shared/connection.js';
+import { EXECUTION_BODY_LIMIT } from '../shared/attachments.js';
 import { executionSchema } from '../shared/execution.js';
 import { Executions, type ExecutionConfig } from './execution.js';
 import { listDirectories, DirectoryError } from '../collector/working-directory.js';
@@ -172,6 +173,7 @@ export async function buildApp(config: AppConfig) {
     canExecute: !!config.execution?.enabled && (await auth.operator(req)),
     canConfigureModels: !!config.execution?.enabled && (await auth.operator(req)),
     canBrowseDirectories: !!config.execution?.enabled && (await auth.operator(req)),
+    canAttachFiles: !!config.execution?.enabled && (await auth.operator(req)),
     canSkipGitRepoCheck: !!config.execution?.enabled && (await auth.operator(req)),
     canRememberRunSettings: !!config.execution?.enabled && (await auth.operator(req)),
     canReviewTasks: !!config.execution && (await auth.operator(req)),
@@ -287,7 +289,7 @@ export async function buildApp(config: AppConfig) {
       .parse(req.body);
     return executions.options(body);
   });
-  app.post('/api/executions', async (req, reply) => {
+  app.post('/api/executions', { bodyLimit: EXECUTION_BODY_LIMIT }, async (req, reply) => {
     if (!executions || !config.execution?.enabled)
       return reply.code(403).send({ error: 'Execution is disabled on this service' });
     if (!(await auth.operator(req)))
@@ -331,12 +333,10 @@ export async function buildApp(config: AppConfig) {
       await executions.stop(id);
       return { requested: true };
     } catch {
-      return reply
-        .code(409)
-        .send({
-          error:
-            'This run cannot be stopped by this service. It may have ended or the service restarted. Check the task on its machine.',
-        });
+      return reply.code(409).send({
+        error:
+          'This run cannot be stopped by this service. It may have ended or the service restarted. Check the task on its machine.',
+      });
     }
   });
   app.post('/api/tasks/:id/review', async (req, reply) => {

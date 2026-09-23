@@ -29,19 +29,29 @@ export function execArguments(cwd: string, flags: string[], sessionId?: string) 
   const bypass = flags.includes(bypassFlag);
   const skipGit = flags.includes('--skip-git-repo-check');
   const { model, rest } = takeModelFlag(flags);
+  const images: string[] = [];
+  const parentFlags = rest.filter((flag, index) => {
+    if (flag === '--image') {
+      if (!rest[index + 1]) throw new Error('Image path required');
+      images.push('--image', rest[index + 1]);
+      return false;
+    }
+    return rest[index - 1] !== '--image';
+  });
   const common = [
     'exec',
     '--color',
     'never',
     '-C',
     cwd,
-    ...rest.filter((flag) => flag !== bypassFlag && flag !== '--skip-git-repo-check'),
+    ...parentFlags.filter((flag) => flag !== bypassFlag && flag !== '--skip-git-repo-check'),
   ];
   // Resume has its own --json and bypass options in the installed CLI. Parent-only
   // settings (such as --sandbox and --profile) stay before the resume subcommand.
   return [
     ...common,
     ...(sessionId ? ['resume'] : []),
+    ...images,
     ...(model ? ['--model', model] : []),
     '--json',
     ...(bypass ? [bypassFlag] : []),

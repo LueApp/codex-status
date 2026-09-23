@@ -1,4 +1,4 @@
-import { allowedRemoteRequest } from '../src/shared/remote.js';
+import { allowedRemoteRequest, REMOTE_BODY_LIMIT } from '../src/shared/remote.js';
 import {
   assertConfigured,
   assertOrigin,
@@ -143,7 +143,7 @@ export default {
           throw new HttpError(403, 'Operation unavailable through remote control');
         await rate(env, `daily-requests:${user.id}`, 10000, 86400000);
         await rate(env, 'daily-requests-global', limit(env.DAILY_RELAY_REQUESTS, 50000), 86400000);
-        const text = req.method === 'POST' ? await bodyText(req) : undefined;
+        const text = req.method === 'POST' ? await bodyText(req, REMOTE_BODY_LIMIT) : undefined;
         // Recheck after awaiting a body: sign-out, expiry or revocation must win.
         const fresh = await requireUser(req, env);
         if (fresh.id !== user.id) throw new HttpError(401, 'Account changed');

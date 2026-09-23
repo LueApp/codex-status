@@ -1,7 +1,9 @@
+import { EXECUTION_BODY_LIMIT } from './attachments.js';
+
 // The relay is an application transport, never a general-purpose TCP/HTTP proxy.
-export const REMOTE_BODY_LIMIT = 256 * 1024;
+export const REMOTE_BODY_LIMIT = EXECUTION_BODY_LIMIT;
 export const REMOTE_CHUNK = 24 * 1024;
-export const REMOTE_FRAME_LIMIT = 400 * 1024;
+export const REMOTE_FRAME_LIMIT = 8 * 1024 * 1024;
 export const REMOTE_RESPONSE_LIMIT = 32 * 1024 * 1024;
 export const remoteCodePattern = /^[A-Fa-f0-9]{6}-?[A-Fa-f0-9]{6}$/;
 export function allowedRemoteRequest(method: string, path: string) {

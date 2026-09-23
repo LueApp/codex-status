@@ -110,6 +110,7 @@ export interface AuthState {
   canConfigureModels?: boolean;
   canBrowseDirectories?: boolean;
   canSkipGitRepoCheck?: boolean;
+  canAttachFiles?: boolean;
   canRememberRunSettings?: boolean;
   canReviewTasks?: boolean;
   canManageRemote?: boolean;

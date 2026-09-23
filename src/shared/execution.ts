@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { modelIdSchema, effortSchema } from './models.js';
+import { attachmentsSchema } from './attachments.js';
 export const runSettingsSchema = z.object({
   bypass: z.boolean(),
   skipGitRepoCheck: z.boolean(),
@@ -17,6 +18,7 @@ export const executionSchema = z
       .max(64000)
       .refine((v) => v.trim().length > 0),
     cwd: z.string().max(4000).optional(),
+    attachments: attachmentsSchema.optional(),
     title: z.string().max(500).optional(),
     objective: z.string().max(8000).optional(),
     model: modelIdSchema.optional(),

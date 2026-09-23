@@ -604,3 +604,38 @@
     font-size: 21px;
   }
 }
+
+.attachment-area fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  display: grid;
+  gap: 10px;
+}
+.attachment-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 8px;
+}
+.attachment-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.attachment-list img {
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+  border-radius: 6px;
+}
+.attachment-list span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.attachment-list button {
+  flex-shrink: 0;
+}
