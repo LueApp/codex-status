@@ -1,10 +1,19 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { boundedLines } from './adapter.js';
 
+// thread/read returns the entire stored conversation, including tool output and
+// images, before the catalog selects a small dashboard page. Long sessions
+// routinely exceed 16 MiB. Keep a finite transport bound independent of page size.
+export const CATALOG_RESPONSE_LIMIT = 128 * 1024 * 1024;
+
 export function codexEnvironment(env: NodeJS.ProcessEnv = process.env) {
   const result = { ...env };
   for (const key of Object.keys(result))
-    if (/^(COLLECTOR_|CF_|DASHBOARD_|VIEWER_|REMOTE_|RELAY_|SESSION_SECRET|SPOOL_PATH|REDACTION_FILE)/.test(key))
+    if (
+      /^(COLLECTOR_|CF_|DASHBOARD_|VIEWER_|REMOTE_|RELAY_|SESSION_SECRET|SPOOL_PATH|REDACTION_FILE)/.test(
+        key,
+      )
+    )
       delete result[key];
   return result;
 }
@@ -37,9 +46,11 @@ export class CatalogRpc {
     });
     void (async () => {
       try {
-        for await (const line of boundedLines(child.stdout, 16 * 1024 * 1024)) {
+        for await (const line of boundedLines(child.stdout, CATALOG_RESPONSE_LIMIT)) {
           if (line === null) {
-            this.close('Stored history exceeds the 16 MiB response limit');
+            this.close(
+              `Stored history exceeds the ${CATALOG_RESPONSE_LIMIT / 1024 / 1024} MiB response limit`,
+            );
             break;
           }
           let message: any;
