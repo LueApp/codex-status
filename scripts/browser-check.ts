@@ -21,6 +21,9 @@ const { app, store } = await buildApp({
 });
 seedDemo(store);
 const previewId = 'd0000000-0000-4000-8000-000000000001';
+store.db
+  .prepare("UPDATE tasks SET json=json_set(json,'$.workingDirectory',?) WHERE id=?")
+  .run('/work/overview-location-fixture', previewId);
 store.ingest('demo-studio', [
   {
     version: 1,
@@ -100,6 +103,29 @@ try {
   await page.getByLabel('Dashboard password').fill(password);
   await page.getByRole('button', { name: 'Open dashboard' }).click();
   await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
+  await expect(page.locator('.task-card')).toHaveCount(4);
+  await page.getByRole('button', { name: 'Choose location', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Choose a task location' })).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'All locations 4 tasks', exact: true }),
+  ).toBeVisible();
+  await page.getByRole('textbox', { name: 'Search locations' }).fill('overview-location-fixture');
+  await expect(page.locator('.location-options .location-option')).toHaveCount(1);
+  await page.locator('.location-options .location-option').click();
+  await expect(page.locator('.task-card')).toHaveCount(1);
+  await expect(page.locator(`[data-task-id="${previewId}"]`)).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: 'artifacts/overview-location-mobile.png', fullPage: true });
+  await page.setViewportSize({ width: 1440, height: 1050 });
+  await page.getByRole('button', { name: /^Finished/ }).click();
+  await expect(page.locator('.task-card')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'No matching tasks' })).toBeVisible();
+  await page.getByRole('button', { name: /^Active/ }).click();
+  await page.getByRole('textbox', { name: 'Search tasks' }).fill('/work/overview-location-fixture');
+  await expect(page.locator('.task-card')).toHaveCount(1);
+  await page.getByRole('textbox', { name: 'Search tasks' }).fill('no matching task');
+  await page.getByRole('button', { name: 'Clear filters', exact: true }).click();
   await expect(page.locator('.task-card')).toHaveCount(4);
   await page.screenshot({ path: 'artifacts/dashboard-desktop.png', fullPage: true });
   const card = page.locator('[data-task-id="d0000000-0000-4000-8000-000000000001"]');

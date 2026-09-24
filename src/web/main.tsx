@@ -17,6 +17,7 @@ import { Markdown } from './Markdown.js';
 import { RemotePanel } from './RemoteControl.js';
 import { RunForm, type ResumeTarget } from './RunForm.js';
 import { Sessions } from './Sessions.js';
+import { LocationPicker } from './LocationPicker.js';
 import { StopButton } from './StopButton.js';
 import { followUpAction, isOpenTask, reviewAction } from './task-actions.js';
 import { ModelSettings, settingsSummary } from './ModelSettings.js';
@@ -646,6 +647,7 @@ function App() {
   const [section, setSection] = useState('tasks');
   const [query, setQuery] = useState('');
   const [machine, setMachine] = useState('all');
+  const [taskLocation, setTaskLocation] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
   const [openedTask, setOpenedTask] = useState<Task | null>(null);
   const [taskError, setTaskError] = useState('');
@@ -714,6 +716,7 @@ function App() {
           setView('active');
           setQuery('');
           setMachine('all');
+          setTaskLocation('');
           setAuth(next);
           setTaskError('');
           setLaunch(null);
@@ -761,7 +764,7 @@ function App() {
   const finished = tasks.filter((t) =>
     ['completed', 'failed', 'interrupted', 'stopped'].includes(t.status),
   );
-  const list = (
+  const viewTasks = (
     view === 'active'
       ? active
       : view === 'attention'
@@ -769,11 +772,17 @@ function App() {
         : view === 'finished'
           ? finished
           : tasks
-  )
+  ).filter((t) => machine === 'all' || t.machine === machine);
+  const locationCounts = new Map<string, number>();
+  for (const task of viewTasks) {
+    const path = task.workingDirectory || task.project;
+    locationCounts.set(path, (locationCounts.get(path) ?? 0) + 1);
+  }
+  const list = viewTasks
     .filter(
       (t) =>
-        (machine === 'all' || t.machine === machine) &&
-        `${t.title} ${t.objective} ${t.project} ${t.machine}`
+        (!taskLocation || (t.workingDirectory || t.project) === taskLocation) &&
+        `${t.title} ${t.objective} ${t.project} ${t.machine} ${t.workingDirectory ?? ''}`
           .toLowerCase()
           .includes(query.toLowerCase()),
     )
@@ -1003,6 +1012,7 @@ function App() {
                   setView(reviewNotice.view);
                   setQuery('');
                   setMachine('all');
+                  setTaskLocation('');
                   setReviewNotice(null);
                 }}
               >
@@ -1071,6 +1081,15 @@ function App() {
                   </button>
                 ))}
               </div>
+              <LocationPicker
+                kind="tasks"
+                value={taskLocation}
+                disabled={!snapshot}
+                locations={[...locationCounts]
+                  .map(([path, count]) => ({ path, count }))
+                  .sort((a, b) => a.path.localeCompare(b.path))}
+                onChange={setTaskLocation}
+              />
               <div className="tasks-toolbar">
                 <div className="view-tabs" aria-label="Task views">
                   {[
@@ -1102,7 +1121,10 @@ function App() {
                   </label>
                   <select
                     value={machine}
-                    onChange={(e) => setMachine(e.target.value)}
+                    onChange={(e) => {
+                      setMachine(e.target.value);
+                      setTaskLocation('');
+                    }}
                     aria-label="Filter by machine"
                   >
                     <option value="all">All machines</option>
@@ -1155,14 +1177,28 @@ function App() {
                   <span>
                     <Icon name="grid" size={28} />
                   </span>
-                  <h2>{query ? 'No matching tasks' : 'A clear view, ready for work.'}</h2>
+                  <h2>
+                    {query || taskLocation || machine !== 'all'
+                      ? 'No matching tasks'
+                      : 'A clear view, ready for work.'}
+                  </h2>
                   <p>
-                    {query
-                      ? 'Try another search or machine filter.'
+                    {query || taskLocation || machine !== 'all'
+                      ? 'Try another search, location, or machine filter.'
                       : 'Tasks launched through the collector appear here. Tasks awaiting review stay open for a follow-up.'}
                   </p>
-                  <button onClick={() => (query ? setQuery('') : setSection('guide'))}>
-                    {query ? 'Clear search' : 'Open connection guide'}
+                  <button
+                    onClick={() => {
+                      if (query || taskLocation || machine !== 'all') {
+                        setQuery('');
+                        setTaskLocation('');
+                        setMachine('all');
+                      } else setSection('guide');
+                    }}
+                  >
+                    {query || taskLocation || machine !== 'all'
+                      ? 'Clear filters'
+                      : 'Open connection guide'}
                     <Icon name="chevron" size={14} />
                   </button>
                 </div>
@@ -1315,6 +1351,7 @@ function App() {
             setSelected(null);
             setQuery('');
             setMachine('all');
+            setTaskLocation('');
             setReplySentAt(Date.now());
           }}
           onTask={(id) => {

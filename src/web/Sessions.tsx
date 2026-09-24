@@ -4,7 +4,7 @@ import { api } from './api.js';
 import type { Collector } from '../shared/events.js';
 import type { SessionRow, HistoryCursor, HistoryPage } from '../shared/sessions.js';
 import { ModelSettings, settingsSummary } from './ModelSettings.js';
-import { SessionLocationPicker } from './SessionLocationPicker.js';
+import { LocationPicker } from './LocationPicker.js';
 import {
   loadSessionCatalog,
   type CatalogPage,
@@ -316,7 +316,7 @@ export function Sessions({
           no saved history to list.
         </p>
       </div>
-      <SessionLocationPicker
+      <LocationPicker
         disabled={!page}
         locations={page?.folders ?? []}
         value={folder}
