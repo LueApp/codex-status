@@ -4,11 +4,13 @@ import { api } from './api.js';
 import type { Collector } from '../shared/events.js';
 import type { SessionRow, HistoryCursor, HistoryPage } from '../shared/sessions.js';
 import { ModelSettings, settingsSummary } from './ModelSettings.js';
+import { SessionLocationPicker } from './SessionLocationPicker.js';
 
 type Cursor = { created: string; collector: string; id: string };
 type CatalogPage = {
   sessions: SessionRow[];
   total: number;
+  folders: { path: string; count: number }[];
   nextCursor: Cursor | null;
   syncs: { collectorId: string; completedAt: string }[];
 };
@@ -267,6 +269,7 @@ export function Sessions({
   const [cursor, setCursor] = useState<Cursor | null>(null);
   const [search, setSearch] = useState('');
   const [machine, setMachine] = useState('');
+  const [folder, setFolder] = useState('');
   const [archived, setArchived] = useState('all');
   const [selected, setSelected] = useState<SessionRow | null>(null);
   const [error, setError] = useState('');
@@ -276,10 +279,11 @@ export function Sessions({
     const abort = new AbortController();
     setLoading(true);
     const timer = setTimeout(() => {
-      const params = new URLSearchParams({ search, collector: machine, archived });
+      const params = new URLSearchParams({ search, collector: machine, archived, folder });
       if (cursor) params.set('cursor', JSON.stringify(cursor));
       api<CatalogPage>(`/api/sessions?${params}`, { signal: abort.signal })
         .then((value) => {
+          if (abort.signal.aborted) return;
           setPage(value);
           setError('');
         })
@@ -294,7 +298,15 @@ export function Sessions({
       clearTimeout(timer);
       abort.abort();
     };
-  }, [search, machine, archived, cursor, refresh]);
+  }, [search, machine, archived, folder, cursor, refresh]);
+  const filtered = !!(search || folder || machine || archived !== 'all');
+  const clearFilters = () => {
+    setSearch('');
+    setFolder('');
+    setMachine('');
+    setArchived('all');
+    setCursor(null);
+  };
   return (
     <section className="sessions-page">
       <div className="session-explanation">
@@ -305,12 +317,22 @@ export function Sessions({
           no saved history to list.
         </p>
       </div>
+      <SessionLocationPicker
+        locations={page?.folders ?? []}
+        value={folder}
+        onChange={(path) => {
+          setFolder(path);
+          setCursor(null);
+        }}
+      />
       <div className="tasks-toolbar">
         <div className="filters">
           <label className="search">
             <input
               aria-label="Search sessions"
-              placeholder="Search sessions or IDs…"
+              placeholder="Search titles, previews, folders, IDs…"
+              aria-describedby="session-search-help"
+              maxLength={200}
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value);
@@ -323,6 +345,7 @@ export function Sessions({
             value={machine}
             onChange={(e) => {
               setMachine(e.target.value);
+              setFolder('');
               setCursor(null);
             }}
           >
@@ -340,6 +363,7 @@ export function Sessions({
             value={archived}
             onChange={(e) => {
               setArchived(e.target.value);
+              setFolder('');
               setCursor(null);
             }}
           >
@@ -347,11 +371,15 @@ export function Sessions({
             <option value="no">Saved</option>
             <option value="yes">Archived</option>
           </select>
+          {filtered && <button onClick={clearFilters}>Clear filters</button>}
         </div>
         <button className="session-refresh" onClick={() => setRefresh((v) => v + 1)}>
           Refresh list
         </button>
       </div>
+      <p className="muted" id="session-search-help">
+        Search titles, previews, folder paths, and session IDs across all saved sessions.
+      </p>
       <div className="list-caption">
         <span>{page ? `${page.total} sessions` : 'Loading sessions…'}</span>
         <span>
@@ -373,6 +401,9 @@ export function Sessions({
               </span>
             </div>
             <p>{s.preview || 'No preview provided'}</p>
+            <p className="session-folder-path" title={s.cwd || s.project}>
+              {s.cwd || s.project}
+            </p>
             <p className="model-summary">{settingsSummary(undefined, s.modelSettings)}</p>
             <div className="session-row-meta">
               <span>
@@ -399,13 +430,17 @@ export function Sessions({
           </article>
         ))}
       </div>
-      {page?.sessions.length === 0 && (
+      {!loading && page?.sessions.length === 0 && (
         <div className="empty-state">
           <h2>No saved sessions found</h2>
-          <p>
-            Keep the collector running with SYNC_SESSIONS=1, then refresh the list. A machine’s
-            catalog becomes available after its first successful sync.
-          </p>
+          {filtered ? (
+            <p>Try another search or folder, or clear the filters to see all saved sessions.</p>
+          ) : (
+            <p>
+              Keep the collector running with SYNC_SESSIONS=1, then refresh the list. A machine’s
+              catalog becomes available after its first successful sync.
+            </p>
+          )}
         </div>
       )}
       <div className="pagination">

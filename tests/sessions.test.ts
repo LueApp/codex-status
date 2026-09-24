@@ -167,6 +167,53 @@ test('history pages remain anchored as new turns arrive and render only selected
   assert.ok(!JSON.stringify(info).includes('private'));
   assert.ok(!('status' in info));
 });
+test('session folder and literal text filters apply across pages and machine/archive scopes', () => {
+  const store = new Store(':memory:');
+  const catalog = new SessionStore(store);
+  try {
+    const rows = Array.from({ length: 45 }, (_, i) => ({
+      ...summary(),
+      cwd: '/work/old project',
+      title: `Migration ${i}`,
+      preview: 'Database upgrade',
+    }));
+    catalog.ingest(
+      'one',
+      randomUUID(),
+      [
+        ...rows,
+        { ...summary(), cwd: '/other/old project', title: '100%_done\\backup' },
+        { ...summary(undefined, true), cwd: '/archive/project' },
+        { ...summary(), project: 'legacy-project' },
+      ],
+      true,
+    );
+    catalog.ingest('two', randomUUID(), [{ ...summary(), cwd: '/machine-two/project' }], true);
+    const first = catalog.list('  MIGRATION  ', 'one', 'no', null, '/work/old project');
+    assert.equal(first.total, 45);
+    assert.equal(first.sessions.length, 40);
+    const second = catalog.list('migration', 'one', 'no', first.nextCursor, '/work/old project');
+    assert.equal(second.sessions.length, 5);
+    assert.equal(second.nextCursor, null);
+    assert.equal(new Set([...first.sessions, ...second.sessions].map((s) => s.id)).size, 45);
+    assert.equal(catalog.list('/work/', '', 'all', null).total, 45);
+    assert.equal(catalog.list('upgrade', '', 'all', null, '/work/old project').total, 45);
+    assert.equal(catalog.list(rows[0].id, '', 'all', null).total, 1);
+    assert.equal(catalog.list('%_done\\', '', 'all', null).total, 1);
+    assert.equal(catalog.list('missing', '', 'all', null).total, 0);
+    assert.equal(catalog.list('', '', 'all', null, 'legacy-project').total, 1);
+    assert.equal(catalog.list('', '', 'all', null, '/work').total, 0);
+    assert.deepEqual(
+      first.folders.map((f) => f.path),
+      ['/other/old project', '/work/old project', 'legacy-project'],
+    );
+    assert.equal(first.folders.find((f) => f.path === '/work/old project')!.count, 45);
+    assert.deepEqual(catalog.list('missing', 'one', 'no', null).folders, first.folders);
+    assert.equal(catalog.list('', '', 'yes', null).folders.length, 1);
+  } finally {
+    store.close();
+  }
+});
 test('exec resume reuses a task, rejects active ownership, and preserves turn-versus-task status', () => {
   const spool = new Spool(':memory:'),
     store = new Store(':memory:'),

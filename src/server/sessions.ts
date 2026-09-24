@@ -63,15 +63,21 @@ export class SessionStore {
     collector: string,
     archived: 'all' | 'yes' | 'no',
     cursor: { created: string; collector: string; id: string } | null,
+    folder = '',
   ) {
-    const filter = `(?='' OR collector=?) AND (?='all' OR json_extract(json,'$.archived')=?) AND (?='' OR (json_extract(json,'$.title') || ' ' || json_extract(json,'$.preview') || ' ' || json_extract(json,'$.project') || ' ' || id || ' ' || COALESCE((SELECT json_extract(t.json,'$.title') FROM tasks t WHERE t.collector=sessions.collector AND json_extract(t.json,'$.threadId')=sessions.id ORDER BY t.created DESC LIMIT 1),'')) LIKE ?)`;
+    const folderPath =
+      "COALESCE(NULLIF(json_extract(json,'$.cwd'),''), json_extract(json,'$.project'))";
+    search = search.trim();
+    const filter = `(?='' OR collector=?) AND (?='all' OR json_extract(json,'$.archived')=?) AND (?='' OR ${folderPath}=?) AND (?='' OR (json_extract(json,'$.title') || ' ' || json_extract(json,'$.preview') || ' ' || json_extract(json,'$.project') || ' ' || COALESCE(json_extract(json,'$.cwd'),'') || ' ' || id || ' ' || COALESCE((SELECT json_extract(t.json,'$.title') FROM tasks t WHERE t.collector=sessions.collector AND json_extract(t.json,'$.threadId')=sessions.id ORDER BY t.created DESC LIMIT 1),'')) LIKE ? ESCAPE '\\')`;
     const args = [
       collector,
       collector,
       archived,
       archived === 'yes' ? 1 : 0,
+      folder,
+      folder,
       search,
-      `%${search}%`,
+      `%${search.replace(/[\\%_]/g, '\\$&')}%`,
     ];
     const total = Number(
       this.store.db.prepare(`SELECT COUNT(*) AS n FROM sessions WHERE ${filter}`).get(...args)!.n,
@@ -115,6 +121,13 @@ export class SessionStore {
     return {
       sessions,
       total,
+      folders: this.store.db
+        .prepare(
+          `SELECT ${folderPath} AS path, COUNT(*) AS count FROM sessions
+           WHERE (?='' OR collector=?) AND (?='all' OR json_extract(json,'$.archived')=?)
+           GROUP BY ${folderPath} ORDER BY path COLLATE NOCASE, path`,
+        )
+        .all(collector, collector, archived, archived === 'yes' ? 1 : 0),
       nextCursor:
         rows.length > 40 ? { created: last.created, collector: last.collector, id: last.id } : null,
       syncs: this.store.db

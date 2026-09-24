@@ -44,6 +44,7 @@ catalog.ingest(
     title: `Session ${String(i).padStart(3, '0')}`,
     preview: 'A saved conversation from a normal Codex terminal.',
     project: 'fixture-project',
+    cwd: i < 50 ? '/work/fixture-project' : '/archive/fixture-project',
     machine: 'fixture-laptop',
     source: i % 2 ? 'cli' : 'exec',
     archived: i % 3 === 0,
@@ -173,6 +174,49 @@ try {
   await page.screenshot({ path: 'artifacts/sessions-desktop.png', fullPage: true });
   await page.getByRole('button', { name: 'Older sessions', exact: true }).click();
   await expect(page.locator('.session-row')).toHaveCount(35);
+  await page.getByRole('button', { name: 'Choose location', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Choose a session location' })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Search locations' })).toBeFocused();
+  await page.getByRole('textbox', { name: 'Search locations' }).fill('no-such-folder');
+  await expect(page.getByText('No locations match your search.')).toBeVisible();
+  await page.getByRole('textbox', { name: 'Search locations' }).fill('/work/');
+  await expect(page.locator('.location-options .location-option')).toHaveCount(1);
+  await page.locator('.location-options .location-option').click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('.session-row')).toHaveCount(40);
+  await expect(page.locator('.list-caption')).toContainText('50 sessions');
+  await page.getByRole('button', { name: 'Choose location', exact: true }).click();
+  await expect(page.locator('.location-options [aria-pressed="true"]')).toContainText(
+    '/work/fixture-project',
+  );
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Choose location', exact: true })).toBeFocused();
+  await page.getByRole('button', { name: 'Older sessions', exact: true }).click();
+  await expect(page.locator('.session-row')).toHaveCount(10);
+  await page.getByRole('textbox', { name: 'Search sessions' }).fill('Session 005');
+  await expect(page.locator('.session-row')).toHaveCount(1);
+  await page.getByRole('textbox', { name: 'Search sessions' }).fill('no match');
+  await expect(
+    page.getByText('Try another search or folder, or clear the filters to see all saved sessions.'),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Clear filters', exact: true }).click();
+  await expect(page.locator('.session-row')).toHaveCount(40);
+  await page.getByRole('textbox', { name: 'Search sessions' }).fill('/archive/');
+  await expect(page.locator('.session-row')).toHaveCount(25);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Choose location', exact: true }).click();
+  await expect(page.locator('.location-options .location-option')).toHaveCount(2);
+  await page.screenshot({ path: 'artifacts/session-location-picker-mobile.png' });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await page.getByRole('button', { name: 'Close location picker' }).click();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await page.screenshot({ path: 'artifacts/session-filters-mobile.png', fullPage: true });
+  await page.setViewportSize({ width: 1440, height: 1050 });
   await page.getByRole('textbox', { name: 'Search sessions' }).fill('Session 005');
   await expect(page.locator('.session-row')).toHaveCount(1);
   await page.getByRole('button', { name: 'View session →', exact: true }).click();

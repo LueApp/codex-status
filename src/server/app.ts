@@ -362,6 +362,7 @@ export async function buildApp(config: AppConfig) {
     const q = z
       .object({
         search: z.string().max(200).default(''),
+        folder: z.string().max(4000).default(''),
         collector: z.string().max(200).default(''),
         archived: z.enum(['all', 'yes', 'no']).default('all'),
         cursor: z.string().max(2000).optional(),
@@ -383,7 +384,7 @@ export async function buildApp(config: AppConfig) {
         })
         .parse(value);
     }
-    return sessions.list(q.search, q.collector, q.archived, cursor);
+    return sessions.list(q.search, q.collector, q.archived, cursor, q.folder);
   });
   app.post('/api/sessions/history', async (req, reply) => {
     const body = z

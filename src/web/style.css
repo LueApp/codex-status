@@ -1334,6 +1334,90 @@ pre.command {
 .sessions-page .filters {
   flex-wrap: wrap;
 }
+.session-location-picker {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 18px;
+  margin-bottom: 18px;
+  border: 1px solid #d8dfd7;
+  border-radius: 12px;
+  background: #f8faf6;
+}
+.session-location-picker > div {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.session-location-picker p {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+}
+.location-dialog {
+  width: min(640px, calc(100vw - 32px));
+  max-height: 85dvh;
+  padding: 0;
+  border: 1px solid #d8dfd7;
+  border-radius: 16px;
+  color: inherit;
+  background: #f8faf6;
+}
+.location-dialog::backdrop {
+  background: #172b2480;
+}
+.location-dialog-body {
+  padding: 20px;
+}
+.location-picker-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.location-picker-heading h2 {
+  margin: 0;
+  font-size: 20px;
+}
+.location-dialog input {
+  width: 100%;
+  padding: 12px;
+  margin: 0 0 12px;
+}
+.location-options {
+  max-height: 45dvh;
+  overflow-y: auto;
+}
+.location-option {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  margin-bottom: 6px;
+  text-align: left;
+}
+.location-option[aria-pressed='true'] {
+  background: #e3eddd;
+  border-color: #60846b;
+}
+.location-option > span:last-child {
+  flex-shrink: 0;
+  font-size: 12px;
+}
+.location-option-path {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.location-option-path > span {
+  font-size: 12px;
+}
+.session-row .session-folder-path {
+  overflow-wrap: anywhere;
+  font-family: monospace;
+}
 @media (max-width: 720px) {
   .sidebar nav {
     gap: 2px;
