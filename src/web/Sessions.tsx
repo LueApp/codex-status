@@ -5,15 +5,12 @@ import type { Collector } from '../shared/events.js';
 import type { SessionRow, HistoryCursor, HistoryPage } from '../shared/sessions.js';
 import { ModelSettings, settingsSummary } from './ModelSettings.js';
 import { SessionLocationPicker } from './SessionLocationPicker.js';
+import {
+  loadSessionCatalog,
+  type CatalogPage,
+  type CatalogCursor as Cursor,
+} from './session-catalog.js';
 
-type Cursor = { created: string; collector: string; id: string };
-type CatalogPage = {
-  sessions: SessionRow[];
-  total: number;
-  folders: { path: string; count: number }[];
-  nextCursor: Cursor | null;
-  syncs: { collectorId: string; completedAt: string }[];
-};
 function SessionHistory({
   session,
   onClose,
@@ -281,7 +278,9 @@ export function Sessions({
     const timer = setTimeout(() => {
       const params = new URLSearchParams({ search, collector: machine, archived, folder });
       if (cursor) params.set('cursor', JSON.stringify(cursor));
-      api<CatalogPage>(`/api/sessions?${params}`, { signal: abort.signal })
+      loadSessionCatalog(params, (query) =>
+        api<CatalogPage>(`/api/sessions?${query}`, { signal: abort.signal }),
+      )
         .then((value) => {
           if (abort.signal.aborted) return;
           setPage(value);
@@ -318,6 +317,7 @@ export function Sessions({
         </p>
       </div>
       <SessionLocationPicker
+        disabled={!page}
         locations={page?.folders ?? []}
         value={folder}
         onChange={(path) => {

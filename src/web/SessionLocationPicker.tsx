@@ -90,10 +90,12 @@ export function SessionLocationPicker({
   locations,
   value,
   onChange,
+  disabled = false,
 }: {
   locations: Location[];
   value: string;
   onChange: (path: string) => void;
+  disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -102,7 +104,7 @@ export function SessionLocationPicker({
         <span className="eyebrow">LOCATION</span>
         <p>{value || 'All locations'}</p>
       </div>
-      <button aria-haspopup="dialog" onClick={() => setOpen(true)}>
+      <button disabled={disabled} aria-haspopup="dialog" onClick={() => setOpen(true)}>
         Choose location
       </button>
       {value && <button onClick={() => onChange('')}>Clear location</button>}

@@ -147,10 +147,18 @@ try {
   const page = await phone.newPage(),
     errors: string[] = [],
     apiOrigins = new Set<string>();
+  let legacyCatalog = false;
   page.on('pageerror', (e) => errors.push(e.message));
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname.includes('/api/')) apiOrigins.add(url.origin);
+    if (legacyCatalog && url.origin === relay.origin && url.pathname.endsWith('/api/sessions')) {
+      url.searchParams.delete('folder');
+      const response = await route.fetch({ url: url.toString() });
+      const body = await response.json();
+      delete body.folders;
+      return route.fulfill({ response, json: body });
+    }
     if (url.origin === relay.origin && url.pathname === '/auth/github/start') {
       const response = await route.fetch({ maxRedirects: 0 });
       return route.fulfill({
@@ -204,6 +212,19 @@ try {
   await page.screenshot({ path: 'artifacts/remote-phone-dashboard.png', fullPage: true });
   await page.reload();
   await page.getByRole('button', { name: 'Sessions', exact: true }).click();
+  await expect(page.locator('.session-row')).toHaveCount(1);
+  legacyCatalog = true;
+  await page.getByRole('button', { name: 'Refresh list', exact: true }).click();
+  await expect(page.locator('.session-list')).toHaveAttribute('aria-busy', 'false');
+  await page.getByRole('button', { name: 'Choose location', exact: true }).click();
+  await expect(page.locator('.location-options .location-option')).toHaveCount(1);
+  await expect(page.locator('.location-options .location-option')).toContainText('1 sessions');
+  await page.locator('.location-options .location-option').click();
+  await expect(page.locator('.session-row')).toHaveCount(1);
+  await expect(page.locator('.session-list')).toHaveAttribute('aria-busy', 'false');
+  await page.getByRole('button', { name: 'Choose location', exact: true }).click();
+  await page.getByRole('button', { name: 'All locations 1 sessions', exact: true }).click();
+  await expect(page.locator('.session-row')).toHaveCount(1);
   await page
     .locator('.session-row')
     .filter({ has: page.getByRole('button', { name: 'Phone relay fixture', exact: true }) })
