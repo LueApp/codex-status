@@ -3,6 +3,8 @@
   "name": "codex-status",
   "main": "worker/index.ts",
   "compatibility_date": "2026-09-13",
+  "keep_vars": true,
+  "secrets": { "required": ["GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET"] },
   "assets": {
     "directory": "./site-dist",
     "binding": "ASSETS",
