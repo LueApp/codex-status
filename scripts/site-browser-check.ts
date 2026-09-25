@@ -463,6 +463,10 @@ try {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await expect(page.getByRole('button', { name: 'Send reply', exact: true })).toBeInViewport();
   expect((await page.getByRole('dialog').boundingBox())!.height).toBeLessThan(600);
+  await expect(
+    page.getByRole('button', { name: 'Attach images or files', exact: true }),
+  ).toBeInViewport();
+  await expect(page.getByRole('button', { name: 'Attach folder', exact: true })).toBeInViewport();
   await page.screenshot({ path: 'artifacts/overview-follow-up-mobile.png' });
   await page.getByText('Session settings', { exact: true }).click();
   await page.getByLabel('Model', { exact: true }).scrollIntoViewIfNeeded();

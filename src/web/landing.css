@@ -666,3 +666,22 @@
   object-fit: contain;
   border-radius: 6px;
 }
+
+.attachment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.attachment-help {
+  margin-bottom: 8px;
+  font-size: 11px;
+  color: #788f80;
+}
+.attachment-help summary {
+  cursor: pointer;
+}
+.attachment-help small {
+  display: block;
+  margin-top: 6px;
+  line-height: 1.5;
+}

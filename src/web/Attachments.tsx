@@ -190,9 +190,6 @@ export function Attachments({
             event.target.value = '';
           }}
         />
-        <button type="button" onClick={() => picker.current?.click()}>
-          Attach images or files
-        </button>
         <input
           ref={folderPicker}
           type="file"
@@ -205,15 +202,25 @@ export function Attachments({
             event.target.value = '';
           }}
         />
-        <button type="button" onClick={() => folderPicker.current?.click()}>
-          Attach folder
-        </button>
-        <small>
-          {canUpload
-            ? 'Files transfer to the connected machine; your message references their saved location. Up to 1,000 files / 256 MiB per transfer. Remote transfer quotas also apply.'
-            : 'Drop files or folders here, or paste an image. Up to 8 files, 4 MiB total, including folder contents.'}{' '}
-          Empty folders are omitted.
-        </small>
+        <div className="attachment-actions">
+          <button type="button" onClick={() => picker.current?.click()}>
+            Attach images or files
+          </button>
+          <button type="button" onClick={() => folderPicker.current?.click()}>
+            Attach folder
+          </button>
+        </div>
+        <details className="attachment-help">
+          <summary>
+            {canUpload ? 'Up to 1,000 files · 256 MiB per transfer' : 'Up to 8 files · 4 MiB total'}
+          </summary>
+          <small>
+            {canUpload
+              ? 'Files transfer to the connected machine; your message references their saved location. Up to 1,000 files / 256 MiB per transfer. Remote transfer quotas also apply.'
+              : 'Drop files or folders here, or paste an image. Up to 8 files, 4 MiB total, including folder contents.'}{' '}
+            Drop files or folders here, or paste an image. Empty folders are omitted.
+          </small>
+        </details>
         {uploads.map((upload) => (
           <div className="uploaded-transfer" key={upload.id}>
             <strong>
