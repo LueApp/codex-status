@@ -639,3 +639,30 @@
 .attachment-list button {
   flex-shrink: 0;
 }
+
+.uploaded-transfer {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line, #555);
+  border-radius: 8px;
+  min-width: 0;
+}
+.uploaded-transfer li {
+  overflow-wrap: anywhere;
+}
+.uploaded-transfer ul {
+  max-height: 200px;
+  overflow: auto;
+}
+.upload-previews {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.upload-previews img {
+  width: 64px;
+  height: 64px;
+  object-fit: contain;
+  border-radius: 6px;
+}

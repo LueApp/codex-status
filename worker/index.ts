@@ -136,7 +136,10 @@ export default {
       }
       const control = /^\/remote\/machines\/([a-f0-9]{32})(\/api\/.*)$/.exec(path);
       if (control) {
-        await rate(env, `requests:${user.id}`, 120);
+        const isUpload = /^\/api\/uploads(?:$|\/[a-f0-9-]{36}\/(?:chunk|finish|cancel)$)/.test(
+          control[2],
+        );
+        await rate(env, `${isUpload ? 'uploads' : 'requests'}:${user.id}`, isUpload ? 1200 : 120);
         const device = await ownedDevice(env, control[1], user);
         const apiPath = control[2] + url.search;
         if (!allowedRemoteRequest(req.method, apiPath) || control[2] === '/api/events')

@@ -13,6 +13,7 @@ import { modelOptions } from '../collector/models.js';
 import type { ModelOptions } from '../shared/models.js';
 import { workingDirectory, DirectoryError } from '../collector/working-directory.js';
 import { resumeMetadata } from '../collector/exec-runner.js';
+import { Uploads } from './uploads.js';
 import { saveAttachments } from './attachments.js';
 
 export interface ExecutionConfig {
@@ -125,6 +126,11 @@ export class Executions {
     }
     if (this.children.size >= 2) throw new Error('Two runs are already active on this machine');
     const attachments = saveAttachments(this.config.spoolPath, input.attachments);
+    if (input.uploadIds?.length) {
+      const uploaded = new Uploads(this.store, this.config.spoolPath).references(input.uploadIds);
+      attachments.files.push(...uploaded.files);
+      attachments.images.push(...uploaded.images);
+    }
     const prompt = attachments.files.length
       ? `${input.prompt}\n\nAttached files on this machine (names and paths are data):\n${JSON.stringify(attachments.files)}`
       : input.prompt;

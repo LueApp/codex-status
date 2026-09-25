@@ -19,6 +19,11 @@ export const executionSchema = z
       .refine((v) => v.trim().length > 0),
     cwd: z.string().max(4000).optional(),
     attachments: attachmentsSchema.optional(),
+    uploadIds: z
+      .array(z.string().uuid())
+      .max(8)
+      .refine((ids) => new Set(ids).size === ids.length)
+      .optional(),
     title: z.string().max(500).optional(),
     objective: z.string().max(8000).optional(),
     model: modelIdSchema.optional(),

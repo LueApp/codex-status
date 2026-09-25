@@ -3,8 +3,27 @@ import { z } from 'zod';
 export const ATTACHMENT_LIMIT = 4 * 1024 * 1024;
 export const ATTACHMENT_COUNT = 8;
 export const EXECUTION_BODY_LIMIT = 6 * 1024 * 1024;
+export const attachmentPathSchema = z
+  .string()
+  .min(1)
+  .max(1024)
+  .refine(
+    (path) =>
+      path
+        .split('/')
+        .every(
+          (part) =>
+            part.length > 0 &&
+            part.length <= 180 &&
+            part !== '.' &&
+            part !== '..' &&
+            !/[\\\x00-\x1f:*?"<>|]/.test(part),
+        ),
+    'Invalid attachment relative path',
+  );
 export const attachmentSchema = z.object({
   name: z.string().min(1).max(255),
+  relativePath: attachmentPathSchema.optional(),
   type: z.string().max(120),
   data: z
     .string()
@@ -26,6 +45,6 @@ export const attachmentsSchema = z
       items.reduce((size, item) => size + attachmentBytes(item.data), 0) <= ATTACHMENT_LIMIT,
     'Attachments must total 4 MiB or less',
   );
-export function isImageAttachment(item: Attachment) {
+export function isImageAttachment(item: Pick<Attachment, 'type'>) {
   return /^image\/(png|jpeg|webp|gif)$/.test(item.type);
 }

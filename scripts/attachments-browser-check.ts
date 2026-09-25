@@ -1,7 +1,13 @@
 import { chromium, expect } from '@playwright/test';
 import { buildApp } from '../src/server/app.js';
 import { randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
+import { resolve, join } from 'node:path';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+const folderRoot = mkdtempSync(join(tmpdir(), 'folder-browser-'));
+const folder = join(folderRoot, 'sample');
+mkdirSync(join(folder, 'nested'), { recursive: true });
+writeFileSync(join(folder, 'nested', 'notes.txt'), 'nested content');
 
 const password = randomUUID();
 const { app } = await buildApp({
@@ -84,14 +90,23 @@ try {
   });
   await expect(page.getByRole('alert')).toContainText('4 MiB');
   await expect(page.locator('.attachment-list li')).toHaveCount(2);
+  await page.getByLabel('Choose folder', { exact: true }).setInputFiles(folder);
+  await expect(page.getByRole('button', { name: 'Remove sample/nested/notes.txt' })).toBeVisible();
   await page.getByRole('button', { name: 'Run task', exact: true }).click();
   await expect(page.getByText('Run accepted', { exact: true })).toBeVisible();
-  expect(submitted.attachments.map((item: any) => item.name)).toEqual(['notes.txt', 'pasted.png']);
+  expect(submitted.attachments.map((item: any) => item.name)).toEqual([
+    'notes.txt',
+    'pasted.png',
+    'notes.txt',
+  ]);
   expect(Buffer.from(submitted.attachments[0].data, 'base64').toString()).toBe('hello');
+  expect(submitted.attachments[2].relativePath).toBe('sample/nested/notes.txt');
+  expect(Buffer.from(submitted.attachments[2].data, 'base64').toString()).toBe('nested content');
   console.log(
-    'Attachment browser checks passed: selection, paste, drop, removal, limits, submission.',
+    'Attachment browser checks passed: selection, paste, drop, removal, limits, nested folder selection and submission.',
   );
 } finally {
   await browser.close();
   await app.close();
+  rmSync(folderRoot, { recursive: true, force: true });
 }

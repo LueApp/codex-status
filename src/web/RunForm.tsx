@@ -8,6 +8,7 @@ import {
 import { promptTitle } from '../shared/titles.js';
 import { ModelControls } from './ModelControls.js';
 import { Attachments } from './Attachments.js';
+import type { UploadedTransfer } from '../shared/uploads.js';
 import type { Attachment } from '../shared/attachments.js';
 import { DirectoryField } from './DirectoryField.js';
 export interface ResumeTarget {
@@ -34,6 +35,7 @@ export function RunForm({
     promptInput = useRef<HTMLTextAreaElement>(null);
   const dialog = useRef<HTMLDialogElement>(null),
     requestId = useRef(crypto.randomUUID());
+  const [uploads, setUploads] = useState<UploadedTransfer[]>([]);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [readingAttachments, setReadingAttachments] = useState(false);
   const [prompt, setPrompt] = useState(''),
@@ -326,6 +328,7 @@ export function RunForm({
                     sessionId: target.sessionId,
                     prompt,
                     ...(attachments.length ? { attachments } : {}),
+                    ...(uploads.length ? { uploadIds: uploads.map((upload) => upload.id) } : {}),
                     cwd: target.sessionId ? cwdOverride || undefined : cwd || undefined,
                     title: title || undefined,
                     bypass,
@@ -360,6 +363,12 @@ export function RunForm({
             {auth.canAttachFiles ? (
               <Attachments
                 items={attachments}
+                canUpload={!!auth.canUploadFiles}
+                uploads={uploads}
+                onUploaded={(value) => {
+                  setUploads(value);
+                  requestId.current = crypto.randomUUID();
+                }}
                 disabled={busy || !!record}
                 onReading={setReadingAttachments}
                 onChange={(items) => {

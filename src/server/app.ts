@@ -14,6 +14,8 @@ import { SessionStore } from './sessions.js';
 import { consumePairing, approvedPairingOrigin } from './pairing.js';
 import { serviceOrigin } from '../shared/connection.js';
 import { EXECUTION_BODY_LIMIT } from '../shared/attachments.js';
+import { Uploads, UploadError } from './uploads.js';
+import { uploadCreateSchema, uploadChunkSchema, UPLOAD_BODY_LIMIT } from '../shared/uploads.js';
 import { executionSchema } from '../shared/execution.js';
 import { Executions, type ExecutionConfig } from './execution.js';
 import { listDirectories, DirectoryError } from '../collector/working-directory.js';
@@ -39,7 +41,10 @@ export async function buildApp(config: AppConfig) {
   const app = Fastify({ logger: false, bodyLimit: 1024 * 1024, requestTimeout: 15000 });
   const store = new Store(config.dbPath);
   const sessions = new SessionStore(store);
-  const historyCleanup = setInterval(() => sessions.pruneHistory(), 60000);
+  const historyCleanup = setInterval(() => {
+    sessions.pruneHistory();
+    uploads?.prune();
+  }, 60000);
   const remoteSecret = randomBytes(32).toString('base64url');
   const auth = createAuth(config, remoteSecret);
   const remote = new RemoteManager(
@@ -57,6 +62,7 @@ export async function buildApp(config: AppConfig) {
   });
   const origins = new Set((config.allowedOrigins ?? []).map(serviceOrigin));
   const hosts = new Set(['localhost', '127.0.0.1', '[::1]', ...(config.allowedHosts ?? [])]);
+  const uploads = config.execution?.enabled ? new Uploads(store, config.execution.spoolPath) : null;
   const executions = config.execution
     ? new Executions(store, config.execution, () => broadcast())
     : null;
@@ -129,7 +135,7 @@ export async function buildApp(config: AppConfig) {
       .header('Referrer-Policy', 'no-referrer')
       .header(
         'Content-Security-Policy',
-        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' http://127.0.0.1:* http://localhost:* https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
       )
       .header('X-Frame-Options', 'DENY');
     const path = req.url.split('?')[0];
@@ -148,6 +154,7 @@ export async function buildApp(config: AppConfig) {
     reply
       .code(
         error instanceof z.ZodError ||
+          error instanceof UploadError ||
           error instanceof DirectoryError ||
           error instanceof RemoteError
           ? 400
@@ -155,7 +162,9 @@ export async function buildApp(config: AppConfig) {
       )
       .send({
         error:
-          error instanceof DirectoryError || error instanceof RemoteError
+          error instanceof UploadError ||
+          error instanceof DirectoryError ||
+          error instanceof RemoteError
             ? error.message
             : error instanceof z.ZodError
               ? 'Invalid request'
@@ -173,6 +182,7 @@ export async function buildApp(config: AppConfig) {
     canExecute: !!config.execution?.enabled && (await auth.operator(req)),
     canConfigureModels: !!config.execution?.enabled && (await auth.operator(req)),
     canBrowseDirectories: !!config.execution?.enabled && (await auth.operator(req)),
+    canUploadFiles: !!config.execution?.enabled && (await auth.operator(req)),
     canAttachFiles: !!config.execution?.enabled && (await auth.operator(req)),
     canSkipGitRepoCheck: !!config.execution?.enabled && (await auth.operator(req)),
     canRememberRunSettings: !!config.execution?.enabled && (await auth.operator(req)),
@@ -289,6 +299,26 @@ export async function buildApp(config: AppConfig) {
       .parse(req.body);
     return executions.options(body);
   });
+  app.post('/api/uploads', { bodyLimit: UPLOAD_BODY_LIMIT }, async (req, reply) => {
+    if (!uploads || !(await auth.operator(req)))
+      return reply.code(403).send({ error: 'Operator access is required to upload files' });
+    return uploads.create(uploadCreateSchema.parse(req.body));
+  });
+  for (const operation of ['chunk', 'finish', 'cancel'] as const) {
+    app.post(
+      `/api/uploads/:id/${operation}`,
+      { bodyLimit: UPLOAD_BODY_LIMIT },
+      async (req, reply) => {
+        if (!uploads || !(await auth.operator(req)))
+          return reply.code(403).send({ error: 'Operator access is required to upload files' });
+        const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+        if (operation === 'chunk') return uploads.chunk(id, uploadChunkSchema.parse(req.body));
+        if (operation === 'finish') return uploads.finish(id);
+        uploads.cancel(id);
+        return { ok: true };
+      },
+    );
+  }
   app.post('/api/executions', { bodyLimit: EXECUTION_BODY_LIMIT }, async (req, reply) => {
     if (!executions || !config.execution?.enabled)
       return reply.code(403).send({ error: 'Execution is disabled on this service' });
@@ -307,7 +337,8 @@ export async function buildApp(config: AppConfig) {
     try {
       return await executions.launch(body);
     } catch (error) {
-      if (error instanceof DirectoryError) return reply.code(400).send({ error: error.message });
+      if (error instanceof DirectoryError || error instanceof UploadError)
+        return reply.code(400).send({ error: error.message });
       return reply.code(409).send({
         error: 'Launch conflict or two active runs. Check existing runs before retrying.',
       });

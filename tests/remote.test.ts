@@ -7,6 +7,7 @@ import { request as httpRequest } from 'node:http';
 import { randomUUID, createHash } from 'node:crypto';
 import { buildApp, type AppConfig } from '../src/server/app.js';
 import { allowedRemoteRequest, REMOTE_BODY_LIMIT } from '../src/shared/remote.js';
+import { UPLOAD_CHUNK } from '../src/shared/uploads.js';
 import { githubFixture, localRelay, login, post, read, until } from './remote-harness.js';
 const alice = { id: 101, login: 'alice' },
   bob = { id: 202, login: 'bob' };
@@ -317,10 +318,54 @@ test(
       await pc.app.listen({ host: '127.0.0.1', port: 0 });
       const a = await login(r.origin, g, alice),
         id = await pair(pc, r.origin, a);
+      const uploadId = randomUUID();
+      const uploadBytes = Buffer.alloc(9 * 1024 * 1024 + 11, 23);
+      const uploadUrl = control(id, '/api/uploads');
+      const created = await post(
+        r.origin,
+        uploadUrl,
+        {
+          id: uploadId,
+          files: [
+            {
+              path: 'folder/large.bin',
+              type: 'application/octet-stream',
+              size: uploadBytes.length,
+            },
+          ],
+        },
+        a,
+      );
+      assert.equal(created.status, 200);
+      await created.body?.cancel();
+      const b = await login(r.origin, g, bob);
+      assert.equal(
+        (await post(r.origin, control(id, `/api/uploads/${uploadId}/finish`), {}, b)).status,
+        404,
+      );
+      for (let offset = 0; offset < uploadBytes.length; offset += UPLOAD_CHUNK) {
+        const result = await post(
+          r.origin,
+          control(id, `/api/uploads/${uploadId}/chunk`),
+          {
+            index: 0,
+            offset,
+            data: uploadBytes.subarray(offset, offset + UPLOAD_CHUNK).toString('base64'),
+          },
+          a,
+        );
+        assert.equal(result.status, 200);
+        await result.body?.cancel();
+      }
+      const finished = await post(r.origin, control(id, `/api/uploads/${uploadId}/finish`), {}, a);
+      assert.equal(finished.status, 200);
+      const uploaded = await finished.json();
+      assert.deepEqual(readFileSync(join(uploaded.path, 'folder/large.bin')), uploadBytes);
       const run = {
         id: randomUUID(),
         mode: 'new',
         cwd: dir,
+        uploadIds: [uploadId],
         prompt: 'Private fixture prompt',
         attachments: [
           {
