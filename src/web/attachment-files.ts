@@ -7,7 +7,37 @@ export interface SelectedFile {
 export const attachmentLimitMessage =
   'Choose up to 8 files totaling 4 MiB or less (including files inside folders).';
 
-// Capture entries during the drop event: the browser clears DataTransfer afterward.
+export const folderPasteHelp =
+  'The browser did not provide readable clipboard files or folders. Use Attach folder or drag the folder here instead. Pasting a path does not upload its contents.';
+
+// Ordinary text paste must remain ordinary text, including paths in a prompt.
+export function clipboardFiles(transfer: DataTransfer, count = UPLOAD_COUNT, limit = UPLOAD_LIMIT) {
+  if (
+    !Array.from(transfer.items ?? []).some((item) => item.kind === 'file') &&
+    !transfer.files.length
+  )
+    return null;
+  return droppedFiles(transfer, count, limit).catch((error: unknown) => {
+    if (
+      error instanceof DOMException ||
+      (error instanceof Error && /Could not read/.test(error.message))
+    )
+      throw new Error(folderPasteHelp);
+    throw error;
+  });
+}
+
+export function unreadableClipboardFiles(transfer: DataTransfer) {
+  const types = Array.from(transfer.types);
+  return (
+    !types.length ||
+    types.includes('Files') ||
+    types.includes('x-special/gnome-copied-files') ||
+    /^file:\/\//im.test(transfer.getData('text/uri-list') || transfer.getData('text/plain'))
+  );
+}
+
+// Capture entries during the drop/paste event: the browser clears DataTransfer afterward.
 export function droppedFiles(
   transfer: DataTransfer,
   count = UPLOAD_COUNT,
@@ -51,7 +81,7 @@ export function droppedFiles(
     for (const { entry, file } of entries) {
       if (entry) await visit(entry);
       else if (file) add(file);
-      else throw new Error('Could not read the dropped item. Try Attach folder instead.');
+      else throw new Error('Could not read the transferred item. Try Attach folder instead.');
     }
     if (!files.length)
       throw new Error('The folder contains no files. Empty folders are not attached.');

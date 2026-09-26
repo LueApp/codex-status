@@ -91,6 +91,72 @@ try {
     'file 11',
   );
 
+  // Model a browser that supplies directory entries but no flat clipboard files.
+  await page.getByLabel('Your prompt').evaluate((element) => {
+    const entry = {
+      name: 'clipboard-folder',
+      isDirectory: true,
+      createReader() {
+        let read = false;
+        return {
+          readEntries(done: (entries: unknown[]) => void) {
+            done(
+              read
+                ? []
+                : [
+                    {
+                      name: 'note.txt',
+                      isFile: true,
+                      file(doneFile: (file: File) => void) {
+                        doneFile(new File(['pasted folder'], 'note.txt', { type: 'text/plain' }));
+                      },
+                    },
+                  ],
+            );
+            read = true;
+          },
+        };
+      },
+    };
+    const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', {
+      value: {
+        items: [
+          {
+            kind: 'file',
+            webkitGetAsEntry() {
+              return entry;
+            },
+            getAsFile() {
+              return null;
+            },
+          },
+        ],
+        files: [],
+        types: ['Files'],
+      },
+    });
+    element.dispatchEvent(event);
+  });
+  await expect(page.getByLabel('Saved upload location')).toHaveCount(3);
+  const pastedLocation = await page.getByLabel('Saved upload location').nth(2).inputValue();
+  expect(
+    readFileSync(join(fileURLToPath(pastedLocation), 'clipboard-folder/note.txt'), 'utf8'),
+  ).toBe('pasted folder');
+  await page
+    .getByRole('button', { name: /^Remove transfer/ })
+    .nth(2)
+    .click();
+  await expect(page.getByLabel('Saved upload location')).toHaveCount(2);
+  await page.getByLabel('Your prompt').evaluate((element) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', 'file:///some/copied/folder');
+    const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData });
+    element.dispatchEvent(event);
+    if (event.defaultPrevented) throw new Error('Text path paste must not be blocked');
+  });
+  await expect(page.getByRole('alert')).toContainText('Use Attach folder');
+
   // Cancelling an in-flight transfer restores sending and deletes its reservation.
   cancelNext = true;
   const reached = new Promise<void>((resolve) => {
@@ -116,7 +182,7 @@ try {
   expect(JSON.stringify(submitted).length).toBeLessThan(2000);
   expect(errors).toEqual([]);
   console.log(
-    'Large upload browser checks passed: 9 MiB file, 12-file folder, lost-response retry, cancellation, saved URLs, references-only submission.',
+    'Large upload browser checks passed: 9 MiB file, 12-file folder, simulated clipboard folder and inaccessible-path guidance, lost-response retry, cancellation, saved URLs, references-only submission.',
   );
 } finally {
   await browser.close();

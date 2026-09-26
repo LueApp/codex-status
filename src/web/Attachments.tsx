@@ -8,7 +8,14 @@ import {
   type Attachment,
 } from '../shared/attachments.js';
 
-import { droppedFiles, attachmentLimitMessage, type SelectedFile } from './attachment-files.js';
+import {
+  droppedFiles,
+  clipboardFiles,
+  unreadableClipboardFiles,
+  folderPasteHelp,
+  attachmentLimitMessage,
+  type SelectedFile,
+} from './attachment-files.js';
 
 import { UPLOAD_COUNT, UPLOAD_LIMIT, type UploadedTransfer } from '../shared/uploads.js';
 import { uploadTransfer, cancelTransfer } from './upload-transfer.js';
@@ -170,11 +177,16 @@ export function Attachments({
           );
       }}
       onPaste={(event) => {
-        const files = Array.from(event.clipboardData.files);
-        if (files.length) {
+        if (disabled || reading.current) return;
+        const files = clipboardFiles(
+          event.clipboardData,
+          canUpload ? UPLOAD_COUNT : ATTACHMENT_COUNT,
+          canUpload ? UPLOAD_LIMIT : ATTACHMENT_LIMIT,
+        );
+        if (files) {
           event.preventDefault();
           void add(files);
-        }
+        } else if (unreadableClipboardFiles(event.clipboardData)) setError(folderPasteHelp);
       }}
     >
       <fieldset disabled={disabled || loading}>
@@ -218,7 +230,9 @@ export function Attachments({
             {canUpload
               ? 'Files transfer to the connected machine; your message references their saved location. Up to 1,000 files / 256 MiB per transfer. Remote transfer quotas also apply.'
               : 'Drop files or folders here, or paste an image. Up to 8 files, 4 MiB total, including folder contents.'}{' '}
-            Drop files or folders here, or paste an image. Empty folders are omitted.
+            Drop files or folders here, or paste files and images. Folder paste works only when your
+            browser provides directory contents; otherwise use Attach folder or drag-and-drop. Empty
+            folders are omitted.
           </small>
         </details>
         {uploads.map((upload) => (

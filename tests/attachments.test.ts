@@ -6,7 +6,11 @@ import { join } from 'node:path';
 import { attachmentsSchema, ATTACHMENT_LIMIT } from '../src/shared/attachments.js';
 import { saveAttachments } from '../src/server/attachments.js';
 import { execArguments } from '../src/collector/exec-runner.js';
-import { droppedFiles } from '../src/web/attachment-files.js';
+import {
+  droppedFiles,
+  clipboardFiles,
+  unreadableClipboardFiles,
+} from '../src/web/attachment-files.js';
 
 test('folder paths preserve nesting and reject traversal', () => {
   const dir = mkdtempSync(join(tmpdir(), 'folder-attachments-'));
@@ -130,4 +134,53 @@ test('images reach the correct CLI subcommand for new tasks and replies', () => 
     if (session) assert.ok(args.indexOf('--image') > args.indexOf('resume'));
     assert.equal(args.at(-1), '-');
   }
+});
+
+test('clipboard folders use directory entries even with an empty flat file list', async () => {
+  const nested = {
+    name: 'notes.txt',
+    isFile: true,
+    file: (done: (file: File) => void) => done(new File(['clipboard'], 'notes.txt')),
+  };
+  const directory = {
+    name: 'copied',
+    isDirectory: true,
+    createReader: () => {
+      let read = false;
+      return {
+        readEntries: (done: (entries: unknown[]) => void) => {
+          done(read ? [] : [nested]);
+          read = true;
+        },
+      };
+    },
+  };
+  const transfer = {
+    items: [{ kind: 'file', webkitGetAsEntry: () => directory, getAsFile: () => null }],
+    files: [],
+  } as unknown as DataTransfer;
+  const result = await clipboardFiles(transfer);
+  assert.equal(result?.[0].relativePath, 'copied/notes.txt');
+  assert.equal(await result?.[0].file.text(), 'clipboard');
+  await assert.rejects(
+    clipboardFiles({
+      items: [{ kind: 'file', getAsFile: () => null }],
+      files: [],
+    } as unknown as DataTransfer)!,
+    /Attach folder/,
+  );
+});
+
+test('text clipboard remains text and inaccessible file URLs get guidance', () => {
+  const transfer = (text: string) =>
+    ({
+      items: [{ kind: 'string' }],
+      files: [],
+      types: ['text/plain'],
+      getData: (type: string) => (type === 'text/plain' ? text : ''),
+    }) as unknown as DataTransfer;
+  assert.equal(clipboardFiles(transfer('ordinary text')), null);
+  assert.equal(unreadableClipboardFiles(transfer('ordinary text')), false);
+  assert.equal(clipboardFiles(transfer('file:///home/me/folder')), null);
+  assert.equal(unreadableClipboardFiles(transfer('file:///home/me/folder')), true);
 });
