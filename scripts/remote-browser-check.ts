@@ -11,6 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { buildApp, type AppConfig } from '../src/server/app.js';
 import { SessionStore } from '../src/server/sessions.js';
 import { Spool } from '../src/collector/spool.js';
@@ -19,6 +20,7 @@ import { localRelay, until, githubFixture } from '../tests/remote-harness.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'codex-phone-')),
   github = githubFixture();
+execFileSync('git', ['init', '-q', dir]);
 const previous = {
   PATH: process.env.PATH,
   CODEX_STATUS_FIXTURE_CWD: process.env.CODEX_STATUS_FIXTURE_CWD,
@@ -239,7 +241,6 @@ try {
   expect(calls()[1].args).toContain('resume');
   expect(calls()[1].args).toContain(sessionId);
   expect(calls()[1].args).toContain('--dangerously-bypass-approvals-and-sandbox');
-  expect(calls()[1].args).toContain('--skip-git-repo-check');
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await until(
     () =>

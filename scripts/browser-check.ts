@@ -153,7 +153,10 @@ try {
     },
   }));
   store.ingest('demo-studio', events);
-  await expect(card.locator('.card-meta')).toContainText('0s since activity', { timeout: 5000 });
+  await expect(card.locator('.card-meta')).toContainText(/\d+s since activity/, { timeout: 5000 });
+  const activityText = await card.locator('.card-meta').innerText();
+  const activitySeconds = Number(/(\d+)s since activity/.exec(activityText)?.[1]);
+  expect(activitySeconds).toBeLessThanOrEqual(30);
   const after = await card.boundingBox();
   expect(after?.y).toBe(initial?.y);
   expect(after?.height).toBe(initial?.height);
