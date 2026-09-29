@@ -74,6 +74,7 @@ test('stop targets a live execution, enforces operator access, and records actua
           id,
           mode: 'new',
           cwd: dir,
+          skipGitRepoCheck: true,
           prompt: index ? 'WAIT_FOR_STOP_IGNORE_TERM' : 'WAIT_FOR_STOP',
         },
       });
@@ -86,6 +87,7 @@ test('stop targets a live execution, enforces operator access, and records actua
     const tasks = (await pc.app.inject({ url: '/api/snapshot', headers })).json().tasks;
     assert.equal(tasks.length, 2);
     assert.deepEqual(new Set(tasks.map((t: any) => t.stopControl.id)), new Set(ids));
+    assert.deepEqual(new Set(tasks.map((t: any) => t.steerControl.id)), new Set(ids));
     assert.equal((await stop(ids[0], {} as typeof headers)).statusCode, 401);
     const viewer = await new SignJWT({ role: 'viewer' })
       .setProtectedHeader({ alg: 'HS256' })
@@ -105,6 +107,37 @@ test('stop targets a live execution, enforces operator access, and records actua
       403,
     );
     assert.equal((await stop(randomUUID())).statusCode, 409);
+    assert.equal(
+      (
+        await pc.app.inject({
+          method: 'POST',
+          url: `/api/executions/${ids[0]}/steer`,
+          headers: {},
+          payload: { prompt: 'bad' },
+        })
+      ).statusCode,
+      401,
+    );
+    assert.equal(
+      (
+        await pc.app.inject({
+          method: 'POST',
+          url: `/api/executions/${ids[0]}/steer`,
+          headers,
+          payload: { prompt: 'Keep the current scope.' },
+        })
+      ).statusCode,
+      200,
+    );
+    await until(async () => {
+      flush();
+      return pc.store
+        .timeline(tasks[0].id)
+        .events.some(
+          (event) =>
+            event.data.kind === 'user-message' && event.data.text === 'Keep the current scope.',
+        );
+    });
     if (process.env.CODEX_STATUS_STOP_BROWSER === '1') {
       const { chromium, expect } = await import('@playwright/test');
       await pc.app.listen({ host: '127.0.0.1', port: 0 });
@@ -166,6 +199,7 @@ test('stop targets a live execution, enforces operator access, and records actua
       await expect(page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
     }
     assert.ok(allowedRemoteRequest('POST', `/api/executions/${ids[0]}/stop`));
+    assert.ok(allowedRemoteRequest('POST', `/api/executions/${ids[0]}/steer`));
     assert.equal(allowedRemoteRequest('GET', `/api/executions/${ids[0]}/stop`), false);
     assert.equal(allowedRemoteRequest('POST', '/api/executions/not-an-id/stop'), false);
     const staleId = randomUUID();

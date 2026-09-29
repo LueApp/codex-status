@@ -169,6 +169,7 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
       mode: 'new',
       cwd: project,
       prompt: 'A private fixture prompt',
+      skipGitRepoCheck: true,
       bypass: true,
       model: 'fixture-model',
       reasoningEffort: 'high',
@@ -318,7 +319,7 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
     const settingsUrl = `/api/executions?sessionId=${execution.sessionId}`;
     assert.deepEqual((await app.inject({ url: settingsUrl, headers })).json().replySettings, {
       bypass: true,
-      skipGitRepoCheck: false,
+      skipGitRepoCheck: true,
       sandbox: 'workspace-write',
     });
     assert.equal((await app.inject({ url: settingsUrl })).statusCode, 401);
@@ -369,6 +370,7 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
       sessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       prompt: 'REQUIRE_GIT_CHECK',
       bypass: false,
+      skipGitRepoCheck: false,
     };
     await app.inject({ method: 'POST', url: '/api/executions', headers, payload: outsideGit });
     for (let i = 0; i < 100; i++) {
@@ -398,7 +400,6 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
     assert.equal(execution.status, 'ended');
     assert.equal(execution.turnStarted, true);
     const gitCall = JSON.parse(readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n').at(-1)!);
-    assert.ok(gitCall.args.indexOf('--skip-git-repo-check') > gitCall.args.indexOf('resume'));
     assert.ok(!gitCall.args.includes('--dangerously-bypass-approvals-and-sandbox'));
     assert.deepEqual((await app.inject({ url: settingsUrl, headers })).json().replySettings, {
       bypass: false,

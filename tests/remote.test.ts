@@ -377,6 +377,7 @@ test(
         bypass: true,
         model: 'fixture-model',
         reasoningEffort: 'high',
+        skipGitRepoCheck: true,
       };
       const url = control(id, '/api/executions');
       assert.equal((await post(r.origin, url, run, a)).status, 200);

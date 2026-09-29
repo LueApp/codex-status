@@ -237,6 +237,23 @@ export async function runActive(options: {
       : 'Automatic plan and progress instructions are disabled for this run.',
   });
 
+  if (!flags.includes('--skip-git-repo-check')) {
+    try {
+      execFileSync('git', ['-C', cwd, 'rev-parse', '--is-inside-work-tree'], {
+        env: codexEnvironment(),
+        stdio: 'ignore',
+        timeout: 5000,
+      });
+    } catch {
+      const message = 'Not inside a trusted directory and --skip-git-repo-check was not specified.';
+      emit({ kind: 'error', text: message });
+      emit({ kind: 'run-ended', exitCode: 1, interrupted: true });
+      process.stderr.write(`${message}\n`);
+      process.exitCode = 1;
+      return;
+    }
+  }
+
   const rpc = new ActiveSessionRpc();
   let threadId: string | null = null;
   let turnId: string | null = null;
@@ -248,6 +265,7 @@ export async function runActive(options: {
     resolveTurn = resolve;
   });
   let started = false;
+  let sawPlan = false;
   rpc.onNotification = (method, params) => {
     if (params.thread?.id && !threadId) {
       threadId = String(params.thread.id);
@@ -290,8 +308,10 @@ export async function runActive(options: {
       planRunId,
       options.captureOutput,
       options.maxOutput,
-    ))
+    )) {
+      if (event.kind === 'plan' && event.milestones.length) sawPlan = true;
       emit(event);
+    }
   };
   let stopPromise: Promise<void> | undefined;
   const control = (message: unknown) => {
@@ -381,6 +401,11 @@ export async function runActive(options: {
       }),
     ]);
     await stopPromise;
+    if (requestProgress && !sawPlan)
+      emit({
+        kind: 'notice',
+        text: 'A structured plan was requested, but Codex did not emit one. Milestones are unavailable for this run.',
+      });
     emit({
       kind: 'run-ended',
       exitCode: result?.status === 'failed' ? 1 : 0,
@@ -391,10 +416,9 @@ export async function runActive(options: {
     process.exitCode = result?.status === 'failed' ? 1 : 0;
   } catch (error) {
     interrupted = true;
-    emit({
-      kind: 'error',
-      text: error instanceof Error ? error.message : 'Codex App Server run failed',
-    });
+    const errorText = error instanceof Error ? error.message : 'Codex App Server run failed';
+    emit({ kind: 'error', text: errorText });
+    process.stderr.write(`${redact(errorText)}\n`);
     emit({ kind: 'run-ended', exitCode: 1, interrupted, stopped });
     process.exitCode = 1;
   } finally {

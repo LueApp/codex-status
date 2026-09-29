@@ -1,98 +1,194 @@
 #!/usr/bin/env node
 const fs = require('node:fs');
 const readline = require('node:readline');
-const { createHash } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const args = process.argv.slice(2);
+
 if (args[0] === 'app-server') {
-  readline.createInterface({ input: process.stdin }).on('line', (line) => {
-    const request = JSON.parse(line);
-    if (request.id === undefined) return;
-    const result =
-      request.method === 'initialize'
-        ? {}
-        : request.method === 'model/list'
-          ? {
-              data: [
-                {
-                  model: 'fixture-model',
-                  displayName: 'Fixture model',
-                  defaultReasoningEffort: 'medium',
-                  supportedReasoningEfforts: [
-                    { reasoningEffort: 'medium' },
-                    { reasoningEffort: 'high' },
-                  ],
-                },
-              ],
-              nextCursor: null,
-            }
-          : request.method === 'config/read'
-            ? {
-                config: {
-                  model: 'fixture-custom',
-                  model_reasoning_effort: 'high',
-                  api_key: 'must-not-leak',
-                },
-              }
-            : request.method === 'thread/read'
-              ? {
-                  thread: {
-                    id: request.params.threadId,
-                    cwd: process.env.CODEX_STATUS_FIXTURE_CWD,
-                    name: 'Fixture saved session',
-                    turns: [],
-                  },
-                }
-              : { data: [], nextCursor: null };
-    process.stdout.write(JSON.stringify({ id: request.id, result }) + '\n');
-  });
-} else if (args[0] === 'exec') {
-  let prompt = '';
-  process.stdin.setEncoding('utf8');
-  process.stdin.on('data', (data) => (prompt += data));
-  process.stdin.on('end', () => {
-    if (prompt.startsWith('REQUIRE_GIT_CHECK') && !args.includes('--skip-git-repo-check')) {
-      process.stderr.write(
-        'Not inside a trusted directory and --skip-git-repo-check was not specified.\n',
-      );
-      process.exitCode = 1;
-      return;
-    }
-    if (prompt.split('\n\n<codex_status_reporting>')[0] === 'FAIL_SPLIT') {
-      const secret = process.env.CODEX_STATUS_FIXTURE_SECRET;
-      process.stderr.write(secret.slice(0, 8));
-      setTimeout(() => {
-        process.stderr.write(secret.slice(8));
-        process.exitCode = 1;
-      }, 30);
-      return;
-    }
-    if (process.env.CODEX_STATUS_FIXTURE_RECORD)
+  let threadId = id;
+  let cwd = process.env.CODEX_STATUS_FIXTURE_CWD;
+  let sandbox;
+  let selectedModel;
+  let resumed = false;
+  let activeTurn = null;
+  let activePrompt = '';
+  let finishTimer;
+  let keepAlive;
+  const send = (value) => process.stdout.write(JSON.stringify(value) + '\n');
+  const respond = (request, result) => send({ id: request.id, result });
+  const recordTurn = (request) => {
+    const params = request.params ?? {};
+    cwd = params.cwd ?? cwd;
+    const text = (params.input ?? [])
+      .filter((entry) => entry.type === 'text')
+      .map((entry) => entry.text)
+      .join('\n');
+    activePrompt = text;
+    const model = params.model ?? selectedModel;
+    const effort = params.effort;
+    const imageInputs = (params.input ?? []).filter((entry) => entry.type === 'localImage');
+    const callArgs = ['exec', ...(resumed ? ['resume', threadId] : []), '-C', cwd];
+    if (model) callArgs.push('--model', model);
+    if (effort) callArgs.push('-c', `model_reasoning_effort="${effort}"`);
+    if (sandbox === 'danger-full-access')
+      callArgs.push('--dangerously-bypass-approvals-and-sandbox');
+    else if (sandbox) callArgs.push('--sandbox', sandbox);
+    for (const image of imageInputs) callArgs.push('--image', image.path);
+    if (process.env.CODEX_STATUS_FIXTURE_RECORD) {
       fs.appendFileSync(
         process.env.CODEX_STATUS_FIXTURE_RECORD,
         JSON.stringify({
-          args,
-          cwd: process.cwd(),
-          promptHash: createHash('sha256').update(prompt).digest('hex'),
-          progressRequested: prompt.endsWith('</codex_status_reporting>'),
-          planRunId: /<codex_status_plan run="([a-f0-9-]+)">/.exec(prompt)?.[1],
+          args: callArgs,
+          cwd,
+          promptHash: createHash('sha256').update(text).digest('hex'),
+          progressRequested: text.endsWith('</codex_status_reporting>'),
+          planRunId: /<codex_status_plan run="([a-f0-9-]+)">/.exec(text)?.[1],
         }) + '\n',
       );
-    const send = (value) => process.stdout.write(JSON.stringify(value) + '\n');
-    send({ type: 'thread.started', thread_id: id });
-    send({ type: 'turn.started' });
-    if (prompt.startsWith('WAIT_FOR_STOP')) {
-      if (prompt.startsWith('WAIT_FOR_STOP_IGNORE_TERM')) process.on('SIGTERM', () => {});
-      setInterval(() => {}, 1000);
+    }
+  };
+  const lineReader = readline.createInterface({ input: process.stdin });
+  lineReader.on('line', (line) => {
+    let request;
+    try {
+      request = JSON.parse(line);
+    } catch {
       return;
     }
-    setTimeout(() => {
-      send({
-        type: 'item.completed',
-        item: { id: 'reply', type: 'agent_message', text: 'Fixture response' },
-      });
-      send({ type: 'turn.completed' });
-    }, 300);
+    if (request.id === undefined) return;
+    const params = request.params ?? {};
+    switch (request.method) {
+      case 'initialize':
+        respond(request, {});
+        break;
+      case 'model/list':
+        respond(request, {
+          data: [
+            {
+              model: 'fixture-model',
+              displayName: 'Fixture model',
+              defaultReasoningEffort: 'medium',
+              supportedReasoningEfforts: [
+                { reasoningEffort: 'medium' },
+                { reasoningEffort: 'high' },
+              ],
+            },
+          ],
+          nextCursor: null,
+        });
+        break;
+      case 'config/read':
+        respond(request, {
+          config: {
+            model: 'fixture-custom',
+            model_reasoning_effort: 'high',
+            api_key: 'must-not-leak',
+          },
+        });
+        break;
+      case 'thread/read':
+        respond(request, {
+          thread: { id: params.threadId, cwd, name: 'Fixture saved session', turns: [] },
+        });
+        break;
+      case 'thread/start':
+        threadId = id;
+        cwd = params.cwd ?? cwd;
+        sandbox = params.sandbox;
+        selectedModel = params.model ?? 'fixture-model';
+        resumed = false;
+        respond(request, {
+          thread: { id: threadId, cwd, name: 'Fixture task' },
+          model: params.model ?? 'fixture-model',
+          reasoningEffort: null,
+        });
+        send({
+          method: 'thread/started',
+          params: { thread: { id: threadId, cwd, name: 'Fixture task' } },
+        });
+        break;
+      case 'thread/resume':
+        threadId = params.threadId ?? id;
+        cwd = params.cwd ?? cwd;
+        sandbox = params.sandbox;
+        selectedModel = params.model ?? 'fixture-model';
+        resumed = true;
+        respond(request, {
+          thread: { id: threadId, cwd, name: 'Fixture saved session', turns: [] },
+          model: params.model ?? 'fixture-model',
+          reasoningEffort: null,
+        });
+        break;
+      case 'turn/start': {
+        recordTurn(request);
+        const prompt = activePrompt.split('\n\n<codex_status_reporting>')[0];
+        if (prompt === 'FAIL_SPLIT') {
+          const secret = process.env.CODEX_STATUS_FIXTURE_SECRET ?? 'fixture-private-secret-value';
+          send({ id: request.id, error: { code: -32000, message: secret } });
+          break;
+        }
+        activeTurn = randomUUID();
+        respond(request, { turn: { id: activeTurn, status: 'inProgress' } });
+        send({
+          method: 'turn/started',
+          params: { threadId, turn: { id: activeTurn, status: 'inProgress' } },
+        });
+        if (prompt.startsWith('WAIT_FOR_STOP')) {
+          keepAlive = setInterval(() => {}, 1000);
+        } else {
+          finishTimer = setTimeout(() => {
+            if (!activeTurn) return;
+            send({
+              method: 'item/completed',
+              params: {
+                threadId,
+                turnId: activeTurn,
+                item: {
+                  id: 'reply',
+                  type: 'agentMessage',
+                  text: 'Fixture response',
+                  phase: 'final',
+                  memoryCitation: null,
+                },
+              },
+            });
+            send({
+              method: 'turn/completed',
+              params: { threadId, turn: { id: activeTurn, status: 'completed', error: null } },
+            });
+            activeTurn = null;
+          }, 300);
+        }
+        break;
+      }
+      case 'turn/steer':
+        respond(request, { turnId: params.expectedTurnId ?? activeTurn });
+        send({
+          method: 'item/started',
+          params: {
+            threadId,
+            turnId: activeTurn,
+            item: { id: randomUUID(), type: 'userMessage', content: params.input ?? [] },
+          },
+        });
+        break;
+      case 'turn/interrupt':
+        respond(request, {});
+        clearTimeout(finishTimer);
+        clearInterval(keepAlive);
+        if (activeTurn) {
+          send({
+            method: 'turn/completed',
+            params: { threadId, turn: { id: activeTurn, status: 'interrupted', error: null } },
+          });
+          activeTurn = null;
+        }
+        break;
+      default:
+        respond(request, { data: [], nextCursor: null });
+    }
   });
-} else if (args[0] === '--version') console.log('codex-cli fixture');
-else process.exitCode = 1;
+} else if (args[0] === '--version') {
+  console.log('codex-cli fixture');
+} else process.exitCode = 1;

@@ -136,7 +136,14 @@ test('upload routes require operator access and reject unfinished execution refe
       method: 'POST',
       url: '/api/executions',
       headers,
-      payload: { id: randomUUID(), mode: 'new', cwd: dir, prompt: 'Inspect', uploadIds: [id] },
+      payload: {
+        id: randomUUID(),
+        mode: 'new',
+        cwd: dir,
+        prompt: 'Inspect',
+        uploadIds: [id],
+        skipGitRepoCheck: true,
+      },
     });
     assert.equal(result.statusCode, 400);
     assert.match(result.json().error, /Finish uploading/);

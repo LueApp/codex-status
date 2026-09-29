@@ -154,6 +154,7 @@ test('actual CLI new/resume transport requests progress by default and honors ex
         'src/collector/cli.ts',
         mode,
         ...(mode === 'resume' ? [sessionId] : ['--cwd', dir]),
+        '--skip-git-repo-check',
         ...(!enabled && !machineDisabled ? ['--no-progress-instructions'] : []),
         ...(source === 'file'
           ? ['--prompt-file', promptPath]
