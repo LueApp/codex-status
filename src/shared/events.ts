@@ -46,6 +46,7 @@ export const eventDataSchema = z.discriminatedUnion('kind', [
     status: short,
   }),
   z.object({ kind: z.literal('input'), text: message }),
+  z.object({ kind: z.literal('user-message'), text: message }),
   z.object({ kind: z.literal('turn-ended'), failed: z.boolean(), message: message.optional() }),
   z.object({
     kind: z.literal('run-ended'),
@@ -78,6 +79,7 @@ export type Status =
   'running' | 'needs_input' | 'review' | 'failed' | 'interrupted' | 'stopped' | 'completed';
 export interface Task {
   stopControl?: { id: string; stopping: boolean };
+  steerControl?: { id: string; available: boolean };
   id: string;
   collectorId: string;
   title: string;
@@ -209,6 +211,9 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
     case 'progress':
       t.latestProgress = d.text;
       t.outcome = d.text;
+      break;
+    case 'user-message':
+      t.activityAt = event.at;
       break;
     case 'plan':
       t.milestones = d.milestones;

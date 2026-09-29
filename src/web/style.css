@@ -734,6 +734,38 @@ p {
   font-size: 11px;
   color: #82958a;
 }
+.live-input-control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.live-input-form {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 8px);
+  right: 0;
+  display: grid;
+  gap: 7px;
+  width: min(360px, 80vw);
+  padding: 10px;
+  background: #fff;
+  border: 1px solid #dce5df;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px #1c32241c;
+}
+.live-input-form textarea {
+  width: 100%;
+  resize: vertical;
+  border: 1px solid #dce5df;
+  border-radius: 5px;
+  padding: 8px;
+  font: inherit;
+  font-size: 12px;
+}
+.live-input-form button {
+  justify-self: end;
+  padding: 5px 10px;
+}
 @media (max-width: 720px) {
   .card-actions {
     gap: 9px;

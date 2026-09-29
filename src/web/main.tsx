@@ -19,6 +19,7 @@ import { RunForm, type ResumeTarget } from './RunForm.js';
 import { Sessions } from './Sessions.js';
 import { LocationPicker } from './LocationPicker.js';
 import { StopButton } from './StopButton.js';
+import { SteerButton } from './SteerButton.js';
 import { followUpAction, isOpenTask, reviewAction } from './task-actions.js';
 import { ModelSettings, settingsSummary } from './ModelSettings.js';
 
@@ -286,6 +287,9 @@ function TaskCard({
           {canStop && t.stopControl && (
             <StopButton key={t.stopControl.id} control={t.stopControl} />
           )}
+          {canStop && t.steerControl?.available && (
+            <SteerButton key={t.steerControl.id} control={t.steerControl} />
+          )}
           <button onClick={onOpen}>
             View details <Icon name="chevron" size={14} />
           </button>
@@ -339,6 +343,13 @@ function EventContent({ e }: { e: TaskEvent }) {
     case 'progress':
     case 'input':
       return <Markdown>{d.text}</Markdown>;
+    case 'user-message':
+      return (
+        <>
+          <small>Sent to the active turn</small>
+          <Markdown>{d.text}</Markdown>
+        </>
+      );
     case 'error':
     case 'notice':
       return <p className="preserve-text">{d.text}</p>;
@@ -492,6 +503,9 @@ function TaskDetail({
           <Badge status={task.status} />
           {canStop && task.stopControl && (
             <StopButton key={task.stopControl.id} control={task.stopControl} />
+          )}
+          {canStop && task.steerControl?.available && (
+            <SteerButton key={task.steerControl.id} control={task.steerControl} />
           )}
           <p>{task.objective}</p>
           {onFollowUp && (

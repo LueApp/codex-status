@@ -1,0 +1,405 @@
+import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { basename } from 'node:path';
+import { ActiveSessionRpc, codexEnvironment } from './app-server.js';
+import { sanitize } from './redact.js';
+import { Spool } from './spool.js';
+import { monitoredPrompt } from './progress-instructions.js';
+import { parsePlanReport } from './plan-report.js';
+import { requestedModelSettings, takeModelFlag } from './model-flags.js';
+import type { EventData } from '../shared/events.js';
+import { sessionTitle } from '../shared/titles.js';
+
+const bypassFlag = '--dangerously-bypass-approvals-and-sandbox';
+const textInput = (text: string) => ({ type: 'text', text, text_elements: [] });
+
+function settingsFromFlags(flags: string[]) {
+  const { model } = takeModelFlag(flags);
+  let effort: string | undefined;
+  let sandbox: 'read-only' | 'workspace-write' | 'danger-full-access' = 'workspace-write';
+  const bypass = flags.includes(bypassFlag);
+  if (bypass) sandbox = 'danger-full-access';
+  for (let i = 0; i < flags.length; i++) {
+    const flag = flags[i];
+    if (flag === '--sandbox' && ['read-only', 'workspace-write'].includes(flags[i + 1] ?? ''))
+      sandbox = flags[++i] as 'read-only' | 'workspace-write';
+    else if (flag === '-c' || flag === '--config') {
+      const assignment = flags[++i] ?? '';
+      const [key, ...parts] = assignment.split('=');
+      if (key === 'model_reasoning_effort' && parts.length) {
+        try {
+          effort = JSON.parse(parts.join('='));
+        } catch {
+          effort = parts.join('=').replace(/^['"]|['"]$/g, '');
+        }
+      }
+    } else if (flag.startsWith('--sandbox=')) {
+      const value = flag.slice(10);
+      if (value === 'read-only' || value === 'workspace-write') sandbox = value;
+    } else if (flag.startsWith('--reasoning-effort=')) effort = flag.slice(18);
+  }
+  const allowed = new Set<number>();
+  for (let i = 0; i < flags.length; i++) {
+    const f = flags[i];
+    if ([bypassFlag, '--skip-git-repo-check'].includes(f)) allowed.add(i);
+    else if (
+      f === '--sandbox' ||
+      f === '--reasoning-effort' ||
+      f === '-m' ||
+      f === '--model' ||
+      f === '-c' ||
+      f === '--config' ||
+      f === '--image'
+    ) {
+      allowed.add(i);
+      if (i + 1 < flags.length) allowed.add(++i);
+    } else if (
+      f.startsWith('--sandbox=') ||
+      f.startsWith('--reasoning-effort=') ||
+      f.startsWith('--model=') ||
+      f.startsWith('-m') ||
+      f.startsWith('-c')
+    )
+      allowed.add(i);
+  }
+  const unsupported = flags.filter((_f, i) => !allowed.has(i));
+  if (unsupported.length)
+    throw new Error(
+      `App Server runs do not support these exec flags yet: ${unsupported.slice(0, 4).join(' ')}`,
+    );
+  return { model, effort, sandbox, bypass, requested: requestedModelSettings(flags) };
+}
+
+function appServerEvent(
+  method: string,
+  p: any,
+  redact: (s: string) => string,
+  planRunId: string | undefined,
+  captureOutput: boolean,
+  maxOutput: number,
+): EventData[] {
+  const str = (v: unknown, max = 8000) => (typeof v === 'string' ? redact(v).slice(0, max) : '');
+  if (method === 'item/completed' || method === 'item/started') {
+    const item = p.item;
+    if (!item || typeof item !== 'object') return [];
+    if (item.type === 'agentMessage' && method === 'item/completed') {
+      if (planRunId) {
+        const report = parsePlanReport(item.text, planRunId);
+        if (report && !report.invalid) {
+          const events: EventData[] = [
+            {
+              kind: 'plan',
+              source: 'message',
+              milestones: report.milestones.map((m) => ({
+                text: redact(m.text).slice(0, 500),
+                completed: m.completed,
+              })),
+            },
+          ];
+          if (report.remainingText)
+            events.push({ kind: 'progress', text: redact(report.remainingText).slice(0, 8000) });
+          return events;
+        }
+      }
+      return [{ kind: 'progress', text: str(item.text) }];
+    }
+    if (item.type === 'userMessage' && method === 'item/started') {
+      const text = Array.isArray(item.content)
+        ? item.content
+            .filter((x: any) => x.type === 'text')
+            .map((x: any) => x.text)
+            .join('\n')
+        : '';
+      return text ? [{ kind: 'user-message', text: str(text) }] : [];
+    }
+    if (item.type === 'commandExecution')
+      return [
+        {
+          kind: 'command',
+          itemId: str(item.id, 500),
+          command: str(item.command, 4000),
+          output: captureOutput ? str(item.aggregatedOutput, maxOutput) : '',
+          truncated:
+            typeof item.aggregatedOutput === 'string' &&
+            item.aggregatedOutput.length > (captureOutput ? maxOutput : 0),
+          status: str(item.status, 500),
+          exitCode: Number.isInteger(item.exitCode) ? item.exitCode : null,
+        },
+      ];
+    if (item.type === 'fileChange')
+      return [
+        {
+          kind: 'files',
+          status: str(item.status, 500),
+          changes: Array.isArray(item.changes)
+            ? item.changes
+                .slice(0, 100)
+                .map((x: any) => ({ path: str(x.path, 500), kind: str(x.kind, 500) }))
+            : [],
+        },
+      ];
+    if (item.type === 'plan' && typeof item.text === 'string') {
+      try {
+        const parsed = JSON.parse(item.text);
+        const items = parsed.items ?? parsed.plan ?? parsed;
+        if (
+          Array.isArray(items) &&
+          items.length &&
+          items.every((x: any) => typeof x.text === 'string' && typeof x.completed === 'boolean')
+        )
+          return [
+            {
+              kind: 'plan',
+              milestones: items
+                .slice(0, 50)
+                .map((x: any) => ({ text: str(x.text, 500), completed: x.completed })),
+            },
+          ];
+      } catch {
+        /* Plan prose is not promoted to structured milestones. */
+      }
+    }
+  }
+  if (method === 'turn/completed') {
+    const turn = p.turn ?? {};
+    const failed = turn.status === 'failed';
+    return [
+      {
+        kind: 'turn-ended',
+        failed,
+        ...(failed ? { message: str(turn.error?.message) || 'Codex turn failed' } : {}),
+      },
+    ];
+  }
+  if (method === 'turn/plan/updated' && Array.isArray(p.plan)) {
+    return [
+      {
+        kind: 'plan',
+        milestones: p.plan
+          .slice(0, 50)
+          .map((step: any) => ({
+            text: str(step.step, 500),
+            completed: step.status === 'completed',
+          }))
+          .filter((step: any) => step.text),
+      },
+    ];
+  }
+  if (method === 'error')
+    return [{ kind: 'error', text: str(p.message) || 'Codex reported an error' }];
+  return [];
+}
+
+export async function runActive(options: {
+  spool: Spool;
+  cwd: string;
+  flags: string[];
+  sessionId?: string;
+  prompt: string;
+  data: Extract<EventData, { kind: 'created' }>;
+  redact: (s: string) => string;
+  captureOutput: boolean;
+  maxOutput: number;
+  requestProgress?: boolean;
+}) {
+  const { spool, cwd, flags, sessionId, data, redact } = options;
+  const requestProgress = options.requestProgress ?? true;
+  const planRunId = requestProgress ? randomUUID() : undefined;
+  const runAt = Date.now();
+  const settings = settingsFromFlags(flags);
+  const modelSettings = settings.requested;
+  let codexVersion = 'unknown';
+  try {
+    const version = execFileSync('codex', ['--version'], {
+      env: codexEnvironment(),
+      encoding: 'utf8',
+      timeout: 5000,
+      maxBuffer: 4096,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (/^codex-cli \d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(version))
+      codexVersion = version.slice(0, 100);
+  } catch {
+    /* Runtime version is unavailable; do not infer it. */
+  }
+  const metadata = sanitize(
+    { ...data, progressRequested: requestProgress, workingDirectory: cwd, codexVersion },
+    redact,
+  );
+  const taskId = sessionId ? spool.attach(sessionId, metadata) : spool.start(metadata);
+  if (process.send && process.connected) process.send({ type: 'task', id: taskId }, () => {});
+  const emit = (event: EventData) => spool.enqueue(taskId, sanitize(event, redact));
+  emit({ kind: 'settings', settings: modelSettings });
+  emit({
+    kind: 'notice',
+    text: requestProgress
+      ? 'Codex Status requested a native plan or structured-message fallback, plus progress updates.'
+      : 'Automatic plan and progress instructions are disabled for this run.',
+  });
+
+  const rpc = new ActiveSessionRpc();
+  let threadId: string | null = null;
+  let turnId: string | null = null;
+  let stopped = false;
+  let stopRequested = false;
+  let interrupted = false;
+  let resolveTurn!: (result: any) => void;
+  const completed = new Promise<any>((resolve) => {
+    resolveTurn = resolve;
+  });
+  let started = false;
+  rpc.onNotification = (method, params) => {
+    if (params.thread?.id && !threadId) {
+      threadId = String(params.thread.id);
+      if (process.send && process.connected)
+        process.send({ type: 'session', taskId, id: threadId }, () => {});
+      spool.rememberDirectory(threadId, cwd);
+      emit({ kind: 'thread', threadId });
+    }
+    if (method === 'turn/started' && params.threadId === threadId) {
+      turnId = params.turn?.id ?? turnId;
+      if (!started) {
+        started = true;
+        if (process.send && process.connected)
+          process.send({ type: 'started', id: taskId }, () => {});
+      }
+      if (process.send && process.connected && turnId)
+        process.send({ type: 'turn', taskId, turnId }, () => {});
+      if (stopRequested && turnId && !stopPromise) {
+        stopPromise = rpc.request('turn/interrupt', { threadId, turnId }).then(
+          () => {},
+          () => {},
+        );
+      }
+      emit({
+        kind: 'started',
+        progressRequested: requestProgress,
+        workingDirectory: cwd,
+        project: data.project,
+        codexVersion,
+      });
+    }
+    if (method === 'turn/completed' && params.threadId === threadId) {
+      turnId = null;
+      resolveTurn(params.turn);
+    }
+    for (const event of appServerEvent(
+      method,
+      params,
+      redact,
+      planRunId,
+      options.captureOutput,
+      options.maxOutput,
+    ))
+      emit(event);
+  };
+  let stopPromise: Promise<void> | undefined;
+  const control = (message: unknown) => {
+    if (!message || typeof message !== 'object') return;
+    const m = message as any;
+    if (m.type === 'steer' && typeof m.prompt === 'string' && threadId && turnId) {
+      void rpc
+        .request('turn/steer', { threadId, expectedTurnId: turnId, input: [textInput(m.prompt)] })
+        .then(
+          () => process.send?.({ type: 'steered', taskId }, () => {}),
+          () => process.send?.({ type: 'steer-error', taskId }, () => {}),
+        );
+    }
+    if (m.type === 'stop') {
+      stopRequested = true;
+      stopped = true;
+      emit({ kind: 'notice', text: 'Stop requested from the dashboard.' });
+      if (threadId && turnId && !stopPromise)
+        stopPromise = rpc.request('turn/interrupt', { threadId, turnId }).then(
+          () => {},
+          () => {},
+        );
+    }
+  };
+  process.on('message', control);
+  process.send?.({ type: 'stoppable' }, () => {});
+  try {
+    await rpc.connect();
+    const thread = sessionId
+      ? await rpc.request('thread/resume', {
+          threadId: sessionId,
+          cwd,
+          ...(settings.model ? { model: settings.model } : {}),
+          approvalPolicy: 'never',
+          sandbox: settings.sandbox,
+          persistExtendedHistory: true,
+        })
+      : await rpc.request('thread/start', {
+          cwd,
+          ...(settings.model ? { model: settings.model } : {}),
+          approvalPolicy: 'never',
+          sandbox: settings.sandbox,
+          experimentalRawEvents: false,
+          persistExtendedHistory: true,
+          ...(data.title && data.title !== 'Codex task' ? { serviceName: data.title } : {}),
+        });
+    threadId = thread.thread?.id;
+    if (typeof threadId !== 'string' || !threadId)
+      throw new Error('Codex App Server did not return a session ID');
+    if (typeof thread.model === 'string' || typeof thread.reasoningEffort === 'string') {
+      modelSettings.observed = {
+        model: typeof thread.model === 'string' ? thread.model : null,
+        reasoningEffort: typeof thread.reasoningEffort === 'string' ? thread.reasoningEffort : null,
+        source: 'app-server',
+        at: null,
+        workingDirectory: cwd,
+      };
+      emit({ kind: 'settings', settings: modelSettings });
+    }
+    if (process.send && process.connected)
+      process.send({ type: 'session', taskId, id: threadId }, () => {});
+    spool.rememberDirectory(threadId, cwd);
+    emit({ kind: 'thread', threadId });
+    const imageInputs = flags.flatMap((f, i) =>
+      f === '--image' && flags[i + 1] ? [{ type: 'localImage', path: flags[i + 1] }] : [],
+    );
+    const prompt = monitoredPrompt(options.prompt, requestProgress, planRunId);
+    const turn = await rpc.request('turn/start', {
+      threadId,
+      input: [textInput(prompt), ...imageInputs],
+      cwd,
+      approvalPolicy: 'never',
+      ...(settings.model ? { model: settings.model } : {}),
+      ...(settings.effort ? { effort: settings.effort } : {}),
+    });
+    turnId = turn.turn?.id ?? turnId;
+    if (turnId && process.send && process.connected)
+      process.send({ type: 'turn', taskId, turnId }, () => {});
+    const result = await Promise.race([
+      completed,
+      new Promise<never>((_, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error('Codex turn did not finish after App Server disconnected')),
+          24 * 60 * 60 * 1000,
+        );
+        timer.unref();
+      }),
+    ]);
+    await stopPromise;
+    emit({
+      kind: 'run-ended',
+      exitCode: result?.status === 'failed' ? 1 : 0,
+      interrupted,
+      stopped,
+    });
+    if (process.send && process.connected && stopped) process.send({ type: 'stopped' }, () => {});
+    process.exitCode = result?.status === 'failed' ? 1 : 0;
+  } catch (error) {
+    interrupted = true;
+    emit({
+      kind: 'error',
+      text: error instanceof Error ? error.message : 'Codex App Server run failed',
+    });
+    emit({ kind: 'run-ended', exitCode: 1, interrupted, stopped });
+    process.exitCode = 1;
+  } finally {
+    process.off('message', control);
+    rpc.close();
+  }
+  console.log(`App Server run ended for ${basename(cwd)}.`);
+}

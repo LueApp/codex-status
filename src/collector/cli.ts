@@ -6,7 +6,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Spool } from './spool.js';
 import { Delivery } from './delivery.js';
 import { configuredRedactor, sanitize } from './redact.js';
-import { runExec, resumeMetadata } from './exec-runner.js';
+import { resumeMetadata } from './exec-runner.js';
+import { runActive } from './active-runner.js';
 import { SessionCatalog } from './catalog.js';
 import { historyJobSchema } from '../shared/sessions.js';
 import { modelIdSchema, effortSchema } from '../shared/models.js';
@@ -209,7 +210,7 @@ async function main() {
           )
         : null;
     const cwd = await workingDirectory(values.cwd ?? session?.cwd ?? process.cwd(), true);
-    await runExec({
+    await runActive({
       spool,
       cwd,
       flags: codexFlags,

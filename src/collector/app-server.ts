@@ -18,6 +18,105 @@ export function codexEnvironment(env: NodeJS.ProcessEnv = process.env) {
   return result;
 }
 
+/** A writable App Server connection owned by one monitored run. */
+export class ActiveSessionRpc {
+  private process: ChildProcessWithoutNullStreams | null = null;
+  private nextId = 0;
+  private pending = new Map<
+    number,
+    {
+      resolve: (value: any) => void;
+      reject: (error: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  onNotification: (method: string, params: any) => void = () => {};
+
+  async connect() {
+    if (this.process) return;
+    const child = spawn('codex', ['app-server', '--listen', 'stdio://'], {
+      env: codexEnvironment(),
+      stdio: 'pipe',
+    });
+    this.process = child;
+    child.stderr.resume();
+    child.stdin.on('error', () => this.close());
+    child.on('error', () => this.close());
+    child.on('close', () => {
+      if (this.process === child) this.close();
+    });
+    void (async () => {
+      try {
+        for await (const line of boundedLines(child.stdout, 16 * 1024 * 1024)) {
+          if (!line) continue;
+          let message: any;
+          try {
+            message = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          if (Number.isInteger(message.id) && this.pending.has(message.id)) {
+            const waiter = this.pending.get(message.id)!;
+            clearTimeout(waiter.timer);
+            this.pending.delete(message.id);
+            if (message.error)
+              waiter.reject(
+                new Error(
+                  String(message.error.message ?? 'App Server request failed').slice(0, 500),
+                ),
+              );
+            else waiter.resolve(message.result);
+          } else if (message.id !== undefined && message.method) {
+            // This integration does not present interactive permission dialogs.
+            child.stdin.write(
+              JSON.stringify({
+                id: message.id,
+                error: {
+                  code: -32601,
+                  message: 'Interactive request is not supported by Codex Status',
+                },
+              }) + '\n',
+            );
+          } else if (typeof message.method === 'string') {
+            this.onNotification(message.method, message.params ?? {});
+          }
+        }
+      } catch {
+        this.close();
+      }
+    })();
+    await this.request('initialize', {
+      clientInfo: { name: 'codex_status', version: '0.7.0' },
+      capabilities: { experimentalApi: true },
+    });
+    child.stdin.write(JSON.stringify({ method: 'initialized' }) + '\n');
+  }
+
+  request(method: string, params: unknown): Promise<any> {
+    if (!this.process) return Promise.reject(new Error('Codex App Server is disconnected'));
+    const id = ++this.nextId;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error('Codex App Server request timed out'));
+      }, 30000);
+      this.pending.set(id, { resolve, reject, timer });
+      this.process!.stdin.write(JSON.stringify({ id, method, params }) + '\n');
+    });
+  }
+
+  close() {
+    const child = this.process;
+    this.process = null;
+    for (const waiter of this.pending.values()) {
+      clearTimeout(waiter.timer);
+      waiter.reject(new Error('Codex App Server disconnected'));
+    }
+    this.pending.clear();
+    child?.kill('SIGTERM');
+  }
+}
+
 // Only read methods are permitted. This client cannot start/resume work or write config.
 export class CatalogRpc {
   private process: ChildProcessWithoutNullStreams | null = null;

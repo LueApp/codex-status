@@ -120,6 +120,10 @@ On the affected machine, the two unit files were backed up and corrected, system
 
 The late workflow preference selected `codex exec`, so the interactive prototype was removed. `new`/`run` execute one prompt through JSON mode; `resume SESSION_ID` executes a follow-up prompt through `codex exec resume --json`. The WebSocket/TUI dependency is no longer part of the runtime.
 
+## App Server live input implementation
+
+New and resumed runs now use an App Server connection owned by the monitored runner. Task events are translated from App Server notifications, and the runner forwards authenticated live-input requests to `turn/steer` with the current thread and turn IDs. The dashboard and remote relay expose this action only while the service still controls an active run. Previous `codex exec` runs and independent terminal sessions are not steerable. The production build passes; an end-to-end live Codex run has not yet been checked.
+
 Verified locally:
 
 - **24 automated tests** pass, including new/resume argument positioning, authentication, one-use/origin-bound pairing, CORS/Host checks, operator-only remote execution, duplicate launch IDs, prompts kept off child argv and execution records, and redaction of split startup diagnostics.
@@ -155,19 +159,19 @@ After restarting the local application and real collector with the new version, 
 
 ## Initial exec integration (version 0.1.0)
 
-| Check | Result |
-| --- | --- |
-| Installed Codex | `codex-cli 0.128.0`; existing ChatGPT login |
-| Local runtime | Node `v24.15.0`, npm `11.12.1` |
-| Production frontend/backend build | Passed TypeScript check, Vite bundle, and backend/collector compilation |
-| Automated tests | **14 passed**, including real loopback HTTP and disk-backed restart/retry tests |
-| Browser | Passed in Chromium 153 via Playwright 1.63.0; desktop 1440×1050 and mobile 390×844 |
-| Real Codex integration | **Passed** using the installed CLI, actual wrapper, separate daemon, and isolated temporary Git repository/backend |
-| Dependency installation/audit | Exact versions resolved; installation reported zero known vulnerabilities |
-| Compose config | Production, tunnel profile, and local override validate with `docker compose … config --quiet` |
-| Docker image build | **Blocked before building**: Docker Hub registry metadata request timed out |
-| Cloudflare route/Access in production | **Not tested**: no account/server credentials or deployment details supplied |
-| Nextcloud navigation | Instructions prepared; no installation changes made |
+| Check                                 | Result                                                                                                             |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Installed Codex                       | `codex-cli 0.128.0`; existing ChatGPT login                                                                        |
+| Local runtime                         | Node `v24.15.0`, npm `11.12.1`                                                                                     |
+| Production frontend/backend build     | Passed TypeScript check, Vite bundle, and backend/collector compilation                                            |
+| Automated tests                       | **14 passed**, including real loopback HTTP and disk-backed restart/retry tests                                    |
+| Browser                               | Passed in Chromium 153 via Playwright 1.63.0; desktop 1440×1050 and mobile 390×844                                 |
+| Real Codex integration                | **Passed** using the installed CLI, actual wrapper, separate daemon, and isolated temporary Git repository/backend |
+| Dependency installation/audit         | Exact versions resolved; installation reported zero known vulnerabilities                                          |
+| Compose config                        | Production, tunnel profile, and local override validate with `docker compose … config --quiet`                     |
+| Docker image build                    | **Blocked before building**: Docker Hub registry metadata request timed out                                        |
+| Cloudflare route/Access in production | **Not tested**: no account/server credentials or deployment details supplied                                       |
+| Nextcloud navigation                  | Instructions prepared; no installation changes made                                                                |
 
 ## Actual Codex events
 

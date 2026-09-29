@@ -26,10 +26,26 @@ export interface ExecutionConfig {
 }
 export class Executions {
   private children = new Set<ChildProcess>();
-  private controls = new Map<string, { child: ChildProcess; record: ExecutionRecord }>();
+  private controls = new Map<
+    string,
+    {
+      child: ChildProcess;
+      record: ExecutionRecord;
+      turnId?: string;
+      steering: boolean;
+      steerResolve?: () => void;
+      steerReject?: (error: Error) => void;
+    }
+  >();
   control(taskId: string) {
     const entry = [...this.controls.values()].find(({ record }) => record.taskId === taskId);
     return entry ? { id: entry.record.id, stopping: !!entry.record.stopRequested } : undefined;
+  }
+  steerControl(taskId: string) {
+    const entry = [...this.controls.values()].find(({ record }) => record.taskId === taskId);
+    return entry
+      ? { id: entry.record.id, available: !!entry.turnId && !entry.record.stopRequested }
+      : undefined;
   }
   async stop(id: string) {
     const entry = this.controls.get(id);
@@ -42,6 +58,38 @@ export class Executions {
     entry.record.stopRequested = true;
     this.save(entry.record);
     this.changed();
+  }
+  async steer(id: string, prompt: string) {
+    const entry = this.controls.get(id);
+    if (!entry || !entry.turnId || entry.steering || entry.record.stopRequested)
+      throw new Error('This run cannot accept live input right now');
+    entry.steering = true;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(
+          () => reject(new Error('Codex did not acknowledge live input')),
+          15000,
+        );
+        entry.steerResolve = () => {
+          clearTimeout(timeout);
+          resolve();
+        };
+        entry.steerReject = (error) => {
+          clearTimeout(timeout);
+          reject(error);
+        };
+        entry.child.send({ type: 'steer', prompt }, (error) => {
+          if (error) {
+            clearTimeout(timeout);
+            reject(error);
+          }
+        });
+      });
+    } finally {
+      entry.steering = false;
+      delete entry.steerResolve;
+      delete entry.steerReject;
+    }
   }
   private optionCache = new Map<string, { at: number; value: Promise<ModelOptions> }>();
   options(input: { cwd?: string; sessionId?: string }) {
@@ -217,7 +265,7 @@ export class Executions {
         'type' in message &&
         message.type === 'stoppable'
       ) {
-        this.controls.set(record.id, { child, record });
+        this.controls.set(record.id, { child, record, steering: false });
         this.changed();
       }
       if (
@@ -234,6 +282,36 @@ export class Executions {
       ) {
         record.sessionId = message.id;
         this.save(record);
+      }
+      if (
+        message &&
+        typeof message === 'object' &&
+        'type' in message &&
+        message.type === 'steered'
+      ) {
+        this.controls.get(record.id)?.steerResolve?.();
+      }
+      if (
+        message &&
+        typeof message === 'object' &&
+        'type' in message &&
+        message.type === 'steer-error'
+      ) {
+        this.controls.get(record.id)?.steerReject?.(new Error('Codex could not accept live input'));
+      }
+      if (
+        message &&
+        typeof message === 'object' &&
+        'type' in message &&
+        message.type === 'turn' &&
+        'taskId' in message &&
+        message.taskId === record.taskId &&
+        'turnId' in message &&
+        typeof message.turnId === 'string'
+      ) {
+        const control = this.controls.get(record.id);
+        if (control) control.turnId = message.turnId;
+        this.changed();
       }
       if (
         message &&

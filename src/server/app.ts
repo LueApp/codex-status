@@ -75,6 +75,10 @@ export async function buildApp(config: AppConfig) {
       !task.demo && task.collectorId === config.execution?.collectorId
         ? executions?.control(task.id)
         : undefined,
+    steerControl:
+      !task.demo && task.collectorId === config.execution?.collectorId
+        ? executions?.steerControl(task.id)
+        : undefined,
   });
   const snapshot = () => {
     const value = store.snapshot(timeout);
@@ -367,6 +371,31 @@ export async function buildApp(config: AppConfig) {
       return reply.code(409).send({
         error:
           'This run cannot be stopped by this service. It may have ended or the service restarted. Check the task on its machine.',
+      });
+    }
+  });
+  app.post('/api/executions/:id/steer', async (req, reply) => {
+    if (!executions || !config.execution?.enabled || !(await auth.operator(req)))
+      return reply
+        .code(403)
+        .send({ error: 'Operator access on the execution machine is required.' });
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const { prompt } = z
+      .object({
+        prompt: z
+          .string()
+          .min(1)
+          .max(64000)
+          .refine((v) => v.trim().length > 0),
+      })
+      .parse(req.body);
+    try {
+      await executions.steer(id, prompt);
+      return { requested: true };
+    } catch {
+      return reply.code(409).send({
+        error:
+          'This run cannot accept live input right now. It may have ended or the service restarted; use Follow up after it finishes.',
       });
     }
   });

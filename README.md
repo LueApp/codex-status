@@ -1,6 +1,6 @@
 # Codex Status
 
-A public introduction and installer that becomes your private Codex dashboard when you connect a machine. Follow task progress, inspect saved sessions, and submit **one-prompt `codex exec` new/resume runs** from a computer or phone.
+A public introduction and installer that becomes your private Codex dashboard when you connect a machine. Follow task progress, inspect saved sessions, and run or steer Codex sessions from a computer or phone.
 
 Target website: **https://codex-status.lue-app.com**. Cloudflare deployment is configured by the owner in its dashboard; this repository does not deploy itself.
 
@@ -42,7 +42,7 @@ npm run site:dev
 
 Open **http://127.0.0.1:4320**. Allow that exact origin in the service’s `ALLOWED_ORIGINS` for manual password connection. Fresh setup includes this preview origin and the target public origin. `site:build` produces `site-dist/` for Cloudflare; ordinary `build` produces the private runtime in `dist/` and its UI in `web-dist/`.
 
-## One-prompt new and resume
+## New, resume, and live input
 
 Create a saved session:
 
@@ -60,11 +60,11 @@ npm run collector -- resume SESSION_ID \
   -- --dangerously-bypass-approvals-and-sandbox
 ```
 
-You can use `--prompt "Your instruction"` or piped stdin instead of a prompt file. `run` remains an alias for `new`. Title and objective metadata are optional; unavailable information is labeled accordingly. A full prompt is sent to Codex via stdin, never as a child-process command argument.
+You can use `--prompt "Your instruction"` or piped stdin instead of a prompt file. `run` remains an alias for `new`. Title and objective metadata are optional; unavailable information is labeled accordingly. The full prompt is sent through the App Server protocol, never as a child-process command argument.
 
-For normal permissions, omit the bypass flag and use `-- --sandbox read-only` or `-- --sandbox workspace-write`. The bypass flag also works before the separator as a wrapper option. Remaining Codex exec flags go after `--`; JSON, prompt transport and working directory are managed by the wrapper. Use `--cwd` (or `-C`) before `--` for the directory.
+For normal permissions, omit the bypass flag and use `-- --sandbox read-only` or `-- --sandbox workspace-write`. The bypass flag also works before the separator as a wrapper option. App Server runs support model/reasoning overrides, sandbox selection, approval/sandbox bypass, non-Git-folder selection, and image inputs. Other native `codex exec` flags are not currently supported by this runner. Use `--cwd` (or `-C`) before `--` for the directory.
 
-Resume requires an explicit saved session UUID and a follow-up prompt; there is no interactive picker. The wrapper reads its stored metadata without starting a turn, restores the saved directory unless `--cwd` is supplied, and executes `codex exec resume --json`. A session already tracked by this collector reuses its task ID and sequence. The separate dashboard task ID is used by `report`, not by `resume`.
+Resume requires an explicit saved session UUID and a follow-up prompt; there is no interactive picker. The wrapper reads its stored metadata, restores the saved directory unless `--cwd` is supplied, then resumes the thread through Codex App Server. A session already tracked by this collector reuses its task ID and sequence. The separate dashboard task ID is used by `report`, not by `resume`.
 
 Close another active terminal for that session before resuming. The spool rejects overlapping claims from this wrapper, but cannot establish whether an independently started Codex terminal is still using the same session. Reading a session in the browser never resumes it. No extra OpenAI API key or custom reporting skill is needed.
 
@@ -80,7 +80,7 @@ Failed startup keeps the prompt and settings editable, even when a monitoring ta
 
 ## Browser execution
 
-On **Overview**, use **Follow up**, or choose **Reply** directly on a **Sessions** row. The compact reply form focuses the prompt and keeps **Send reply** visible. Press **Ctrl/⌘ + Enter** or **Send reply**; once monitoring registers the run, the form closes and returns to Overview without another confirmation step. Errors keep the reply text available. **Session settings** optionally exposes the folder, model/reasoning and existing permission controls. A running monitored task must finish before another exec run can resume that session. **New task** creates a separate session.
+On **Overview**, use **Follow up**, or choose **Reply** directly on a **Sessions** row. The compact reply form focuses the prompt and keeps **Send reply** visible. Press **Ctrl/⌘ + Enter** or **Send reply**; once monitoring registers the run, the form closes and returns to Overview without another confirmation step. Errors keep the reply text available. **Session settings** optionally exposes the folder, model/reasoning and existing permission controls. For a run launched by this App Server based service, use **Send live input** on its task card or details to steer the active Codex turn. Older `codex exec` runs, independent terminal runs, and tasks left uncontrolled by a service restart cannot be steered. **New task** creates a separate session.
 
 On service **0.6.3+**, replies reuse the bypass, non-Git and sandbox choices from the most recent dashboard submission to that session. These choices live in the connected machine’s database and survive browser refreshes, phone connections and service restarts. The compact form shows the choices in use; open **Session settings** to change them, including turning either switch off. New sessions start with both switches off. A failed settings lookup blocks submission with a retry button instead of silently replacing your choices. Older releases and independent CLI runs did not save these dashboard preferences: select them once on the next dashboard reply. The native CLI/global configuration is unchanged.
 
@@ -120,7 +120,7 @@ npm run collector -- resume SESSION_ID --prompt-file follow-up.txt \
   -- --dangerously-bypass-approvals-and-sandbox
 ```
 
-Native flags after `--` also work, including `-m MODEL_ID` and `-c 'model_reasoning_effort="high"'`. The wrapper positions the model flag correctly for `codex exec resume`.
+Model and reasoning flags also work after `--`, including `-m MODEL_ID` and `-c 'model_reasoning_effort="high"'`. The App Server based runner rejects other `codex exec` flags until they have a supported App Server equivalent.
 
 Task cards/details distinguish **requested** overrides from **last recorded** model/reasoning. Saved-session entries show recorded values when available, including their timestamp/source in details. Unknown settings stay unknown; current machine defaults never stand in for an old session's configuration.
 
@@ -134,7 +134,7 @@ Use `npm run build && npm run test:models` for the opt-in isolated real new/resu
 
 Opening a session requests a bounded stored-history page through the collector. It shows user/assistant text, plans, commands and optional output, and file-change summaries. Page anchors preserve position as new turns arrive. The collector must be online to fetch uncached history. History requests expire after two minutes; responses are cached for ten minutes. Ephemeral/deleted sessions have no saved history to enumerate, and only configured machines/storage roots can be listed.
 
-Wrapped exec runs provide live structured events. Sessions started directly in Codex are browsable as **stored snapshots**; history reads do not subscribe to their live events. `notLoaded` in the reader’s App Server never becomes a guessed idle/complete/stuck task status.
+Wrapped App Server runs provide live structured events and accept live input. Sessions started directly in Codex are browsable as **stored snapshots**; history reads do not subscribe to their live events. `notLoaded` in the reader’s App Server never becomes a guessed idle/complete/stuck task status.
 
 ## Status semantics
 
@@ -158,7 +158,7 @@ Active includes running, input-requested work, and turns awaiting outcome review
 
 Every new task and follow-up launched through this service/wrapper **includes a shared reporting instruction by default**. It asks Codex to publish a short plan before substantive work, update milestones as work finishes, and give concise progress, blocker/input, and final validation messages. Native `update_plan` is preferred; when unavailable, the same Codex model emits a strict JSON plan envelope in its assistant progress messages. Small tasks can use one milestone. The full instruction is in [progress-instructions.ts](src/collector/progress-instructions.ts).
 
-The instruction is added to the prompt sent over stdin for that run. It does **not** edit global/project `AGENTS.md`, Codex configuration, or your prompt file. Your original task text is preserved. It applies to both browser and CLI new/resume, including existing sessions when you intentionally send a follow-up; it cannot change an already-running turn. There is no extra model, API key, custom skill, or log-summary service.
+The instruction is added to the initial prompt for that run. It does **not** edit global/project `AGENTS.md`, Codex configuration, or your prompt file. Your original task text is preserved. It applies to browser and CLI new/resume. Live input is a separate user message added to the active turn; it does not change the reporting instruction already sent. There is no extra model, API key, custom skill, or log-summary service.
 
 Codex’s native `todo_list` events or the explicitly requested structured-message fallback supply milestone text and completion flags. Fallback envelopes carry a fresh run ID and must match a strict, bounded schema. Old run IDs, quoted examples, reasoning, command/tool output, and malformed packets cannot become milestones. Task details label the plan source and record the CLI version actually used. The dashboard never fabricates a plan or turns a prose checklist into completion. While waiting it shows **Plan requested · waiting for Codex**. If neither a native nor fallback report arrives, it shows **Milestones not provided**, with an explicit timeline notice. Model instruction-following still applies; unavailable tools no longer require dropping the plan. Demo milestones are synthetic.
 
@@ -234,7 +234,7 @@ The spool reserves pending creation/latest events and evicts oldest intermediate
 
 ## Integration and verification
 
-Verified against the installed service’s **Codex CLI 0.154.0**, including fallback plans on new/resumed tasks. Earlier checks used a separate **0.128.0** executable in the interactive shell; they did not verify the service’s tool availability. `new`/`run` use `codex exec --json`; `resume` uses `codex exec resume --json`. Catalog/history use a separate read-only App Server client. The installed turn-pagination API can omit items, so history uses the supported `thread/read` response with a 16 MiB bound; oversized histories show an explicit error while remaining listed. Task events come from exec JSONL; only the version-gated metadata fallback described above reads bounded rollout metadata. API changes remain behind adapters. [Exec documentation](https://learn.chatgpt.com/docs/non-interactive-mode) · [App Server documentation](https://learn.chatgpt.com/docs/app-server)
+Earlier verification covered the one-prompt `codex exec` runner. The current runner owns each active thread through a per-run App Server connection; live input uses `turn/steer` with the active turn ID. Catalog/history retain a separate read-only App Server client. The App Server transport and dashboard compile in the production build; live behavior still needs a real Codex runtime check. [App Server protocol](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/src/protocol/v2/turn.rs) · [App Server overview](https://learn.chatgpt.com/docs/app-server)
 
 ```bash
 npm run site:build

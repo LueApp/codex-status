@@ -24,6 +24,7 @@ export function allowedRemoteRequest(method: string, path: string) {
     method === 'POST' &&
     (/^\/api\/uploads\/[a-f0-9-]{36}\/(?:chunk|finish|cancel)$/.test(pathname) ||
       /^\/api\/executions\/[a-f0-9-]{36}\/stop$/.test(pathname) ||
+      /^\/api\/executions\/[a-f0-9-]{36}\/steer$/.test(pathname) ||
       /^\/api\/tasks\/[a-f0-9-]{36}\/review$/.test(pathname) ||
       [
         '/api/uploads',
