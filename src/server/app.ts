@@ -2,6 +2,7 @@ import Fastify from 'fastify';
 import staticPlugin from '@fastify/static';
 import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { RemoteManager, RemoteError } from './remote.js';
 import { reviewRequest, reviewTask } from './task-review.js';
 import { ReviewConflict } from '../collector/spool.js';
@@ -26,6 +27,8 @@ import {
   historyCursorSchema,
   historyPageSchema,
 } from '../shared/sessions.js';
+const serviceVersion = (createRequire(import.meta.url)('../../package.json') as { version: string })
+  .version;
 
 export interface AppConfig extends AuthConfig {
   dbPath: string;
@@ -179,8 +182,9 @@ export async function buildApp(config: AppConfig) {
     store.revision();
     return { ok: true };
   });
-  app.get('/api/health', async () => ({ service: 'codex-status', version: '0.6.3' }));
+  app.get('/api/health', async () => ({ service: 'codex-status', version: serviceVersion }));
   app.get('/api/auth', async (req) => ({
+    version: serviceVersion,
     authenticated: await auth.viewer(req),
     mode: config.mode,
     canExecute: !!config.execution?.enabled && (await auth.operator(req)),

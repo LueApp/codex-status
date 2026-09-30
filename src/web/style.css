@@ -1843,6 +1843,69 @@ pre.command {
   min-width: 0;
   margin-bottom: 16px;
 }
+.service-update {
+  margin: 0 0 18px;
+  border: 1px solid #dce5df;
+  border-radius: 8px;
+  background: #f7faf8;
+  padding: 10px 14px;
+}
+.service-update.available {
+  border-color: #d6aa64;
+  background: #fffaf1;
+}
+.service-update-toggle {
+  color: #35594c;
+  font-weight: 650;
+  text-align: left;
+}
+.service-update-panel {
+  margin-top: 10px;
+  line-height: 1.5;
+}
+.service-update-panel p {
+  margin: 8px 0;
+}
+.service-update-run-state {
+  min-height: 24px;
+}
+.service-update-heading,
+.service-update-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.service-update-heading h2 {
+  margin: 0;
+  font-size: 17px;
+}
+.service-update-actions input {
+  width: 90px;
+  display: block;
+}
+.service-update-actions .service-update-confirm {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.service-update-confirm input {
+  width: auto;
+}
+.service-update-actions small {
+  width: 100%;
+  min-height: 18px;
+  color: #75877d;
+}
+.service-update-manual pre {
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 10px;
+  background: #eaf1ed;
+  border-radius: 5px;
+}
 .directory-field small {
   display: block;
   font-size: 11px;

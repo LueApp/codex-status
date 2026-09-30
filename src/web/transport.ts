@@ -129,6 +129,7 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
 export interface AuthState {
   authenticated: boolean;
   mode: string;
+  version?: string;
   canExecute?: boolean;
   canConfigureModels?: boolean;
   canBrowseDirectories?: boolean;

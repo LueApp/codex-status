@@ -104,6 +104,9 @@ mkdirSync('artifacts', { recursive: true });
 let bridgeMode: 'missing' | 'deny' | 'ready' = 'missing';
 let deployedSource = '',
   launches: any[] = [];
+const latestVersion = JSON.parse(readFileSync('package.json', 'utf8')).version as string;
+let serviceVersion = '0.6.4',
+  deployments = 0;
 let rejectNextLaunch = false;
 let failNextLaunch = false;
 let rejectGit = false;
@@ -113,6 +116,12 @@ try {
     page = await context.newPage(),
     errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  await page.route(`${service}/api/health`, async (route) =>
+    route.fulfill({
+      headers: { 'access-control-allow-origin': siteOrigin, 'content-type': 'application/json' },
+      body: JSON.stringify({ service: 'codex-status', version: serviceVersion }),
+    }),
+  );
   await page.route(`${service}/api/session-location`, async (route) =>
     route.fulfill({
       headers: { 'access-control-allow-origin': siteOrigin, 'content-type': 'application/json' },
@@ -189,6 +198,8 @@ try {
           body: '{"error":"Installation denied by user"}',
         });
       const body = request.postDataJSON();
+      deployments++;
+      if (deployments > 1) serviceVersion = latestVersion;
       deployedSource = body.source;
       expect(Buffer.byteLength(body.source)).toBeLessThan(1024 * 1024);
       expect(createHash('sha256').update(body.source).digest('hex')).toBe(body.sha256);
@@ -235,9 +246,16 @@ try {
     timeout: 15000,
   });
   await expect(page.getByRole('status')).toHaveText('Live updates');
+  await expect(
+    page.getByRole('button', { name: /Update available · service 0\.6\.4/ }),
+  ).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Machine service update' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Update with web2local' })).toBeDisabled();
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
   await expect(page.getByRole('status')).toHaveText('Live updates');
+  await expect(page.getByRole('heading', { name: 'Machine service update' })).toBeVisible();
+  await expect(page.getByText('web2local is ready on this machine.')).toBeVisible();
   await page.getByRole('button', { name: 'Sessions', exact: true }).click();
   await expect(
     page
@@ -536,8 +554,21 @@ try {
   expect(launches.at(-1).skipGitRepoCheck).toBe(true);
   expect(launches.at(-1).bypass).toBe(false);
   expect(launches.at(-1).id).not.toBe(rejectedId);
+  await page.getByLabel('This service runs on this Linux machine').check();
+  await expect(page.getByRole('button', { name: 'Update with web2local' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Update with web2local' }).click();
+  await expect(
+    page.getByRole('button', {
+      name: new RegExp(`Service ${latestVersion.replaceAll('.', '\\.')} · check updates`),
+    }),
+  ).toBeVisible({ timeout: 15000 });
+  await expect(page.locator('.feed-status')).toHaveText('Live updates');
   await page.getByRole('button', { name: '+ New task', exact: true }).click();
   await expect(page.getByLabel('Working directory', { exact: true })).toBeFocused();
+  await expect(page.getByText('Recent locations', { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: '/work/saved project', exact: true }),
+  ).toBeVisible();
   await page.getByLabel('Task title', { exact: true }).fill('A remote task');
   await page.getByLabel('Working directory', { exact: true }).fill('/work/pro');
   await page.getByLabel('Working directory', { exact: true }).press('Tab');
@@ -620,6 +651,16 @@ try {
     ),
   ).toBeVisible();
   await expect(page.getByLabel('Model', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Close run form', exact: true }).click();
+  await page.getByRole('button', { name: '+ New task', exact: true }).click();
+  await expect(page.getByText('Recent locations', { exact: true })).toBeVisible();
+  await page.getByLabel('Working directory', { exact: true }).fill('/work/sav');
+  await page.getByLabel('Working directory', { exact: true }).press('Tab');
+  await expect(page.getByLabel('Working directory', { exact: true })).toHaveValue(
+    '/work/saved project/',
+  );
+  await page.getByRole('button', { name: 'Close run form', exact: true }).click();
+  await overviewTask.getByRole('button', { name: 'Follow up', exact: true }).click();
   await page.getByLabel('Your prompt', { exact: true }).fill('Follow up on an older service');
   await page.getByRole('button', { name: 'Send reply', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);

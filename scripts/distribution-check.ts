@@ -74,8 +74,15 @@ try {
   service = spawn(
     process.execPath,
     [`--env-file=${configPath}`, join(dir, 'app', 'dist', 'server', 'main.js')],
-    { cwd: join(dir, 'app'), stdio: 'ignore' },
+    {
+      cwd: join(dir, 'app'),
+      env: { ...process.env, PORT: config.PORT },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
   );
+  let serviceOutput = '';
+  service.stdout?.on('data', (chunk) => (serviceOutput += chunk));
+  service.stderr?.on('data', (chunk) => (serviceOutput += chunk));
   let ready = false;
   for (let i = 0; i < 100; i++) {
     try {
@@ -85,7 +92,10 @@ try {
     } catch {}
     await delay(100);
   }
-  assert.ok(ready, 'Packaged runtime should boot without development dependencies');
+  assert.ok(
+    ready,
+    `Packaged runtime should boot without development dependencies: ${serviceOutput}`,
+  );
   const login = await fetch(`http://127.0.0.1:${port}/api/login`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

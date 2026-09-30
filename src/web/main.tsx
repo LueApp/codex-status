@@ -22,6 +22,7 @@ import { StopButton } from './StopButton.js';
 import { SteerButton } from './SteerButton.js';
 import { followUpAction, isOpenTask, reviewAction } from './task-actions.js';
 import { ModelSettings, settingsSummary } from './ModelSettings.js';
+import { ServiceUpdate } from './ServiceUpdate.js';
 
 const labels: Record<Status, string> = {
   running: 'In progress',
@@ -972,6 +973,20 @@ function App() {
           </span>
         </header>
         <main>
+          <ServiceUpdate
+            key={`${connectionVersion}:${target()}`}
+            auth={auth}
+            activeRuns={
+              tasks.filter(
+                (task) => task.collectorId === auth.collectorId && !task.demo && !task.endedAt,
+              ).length
+            }
+            onUpdated={(next) => {
+              setAuth(next);
+              setSnapshot(null);
+              setConnectionVersion((value) => value + 1);
+            }}
+          />
           <div className="page-heading">
             <div>
               <div className="eyebrow">CODEX AT A GLANCE</div>
@@ -1361,6 +1376,10 @@ function App() {
         <RunForm
           auth={auth}
           target={launch}
+          taskDirectories={tasks
+            .filter((task) => task.collectorId === auth.collectorId && !!task.workingDirectory)
+            .sort((a, b) => b.activityAt.localeCompare(a.activityAt))
+            .map((task) => task.workingDirectory!)}
           onClose={() => setLaunch(null)}
           onReplySent={() => {
             setSection('tasks');

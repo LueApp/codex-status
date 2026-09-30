@@ -100,7 +100,7 @@ Execution happens on the machine hosting the connected service. A central monito
 
 **New task → Start in** requires a project folder on the connected machine. Type its absolute path (or `~/…` on an updated service), or use **Browse folders → Use this folder**. The browser lists folders on the service machine, including when you are visiting from a phone. It can navigate Home/Parent or a typed path; it does not create folders or read file contents. Listing is bounded to 100 folders and 1,000 inspected entries; type a full path to reach a folder outside that listing. Normal Codex repository/workspace checks still apply.
 
-The form shows up to eight recently used folders for the connected service in this browser. Press **Tab** in the working-directory field to complete a unique folder name; when several names match, choose from the suggestions. Recent folders are saved only after a new task is accepted.
+The form shows up to eight recent folders from this browser, connected task history, and saved sessions on the selected machine. Press **Tab** in the working-directory or browser path field to complete a folder name; when several names match, choose from the suggestions. Older services can complete known recent paths; update the machine service to browse and complete other folders. A new folder joins the browser's recent list after a task is accepted.
 
 Replies show the saved folder near the prompt. Open **Session settings** to change it. An untouched reply omits the override and reuses the saved location. Codex 0.128.0 can keep the original folder in thread metadata after an override; the wrapper therefore uses the latest recognized turn location and a durable local record of the last selected folder. The location survives collector restarts. The backend validates existing, accessible directories before accepting a new launch; relative browser paths, files and missing folders receive a clear error. CLI `--cwd` also validates folders and retains relative-path support. Symlinks and home shortcuts resolve on the Codex machine. Acknowledged request retries return their original record even if the folder later moves.
 
@@ -187,6 +187,8 @@ npm run collector -- report --task DASHBOARD_TASK_UUID \
 See [Cloudflare settings](docs/deployment.md) for the exact dashboard values and `codex-status.lue-app.com` custom domain. A public [setup guide](docs/guide.html) is included in the site build so users do not need access to this private repository.
 
 The Linux installer requires Node 24.15+ (24.x), Codex CLI, curl, and a systemd user session. It downloads a SHA-256-verified runtime with production dependencies included, uses no sudo, and preserves existing credentials/configuration. The web2local deployment script stays below its 1 MiB limit. Start/connect pairs a browser and starts stopped services without restarting an active service.
+
+The connected dashboard checks the machine service version against the website installer and opens an update panel when a newer version is available. The panel offers a web2local update when the service and browser are on the same Linux machine, and a downloadable installer with a terminal command for other connections. Finish active runs first: updating restarts the service and collector. The panel remains available from the dashboard even when the versions match.
 
 | Location                                       | Contents                                      |
 | ---------------------------------------------- | --------------------------------------------- |

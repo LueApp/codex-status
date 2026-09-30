@@ -25,12 +25,14 @@ export function RunForm({
   onClose,
   onTask,
   onReplySent,
+  taskDirectories = [],
 }: {
   auth: AuthState;
   target: ResumeTarget;
   onClose: () => void;
   onTask: (id: string) => void;
   onReplySent: () => void;
+  taskDirectories?: string[];
 }) {
   const form = useRef<HTMLFormElement>(null),
     promptInput = useRef<HTMLTextAreaElement>(null);
@@ -189,6 +191,8 @@ export function RunForm({
       onSaved={setSavedCwd}
       sessionId={target.sessionId}
       canBrowse={!!auth.canBrowseDirectories}
+      collectorId={auth.collectorId}
+      taskDirectories={taskDirectories}
       machine={auth.machine ?? 'Connected machine'}
       disabled={busy || !!record}
     />
