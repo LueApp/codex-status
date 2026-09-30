@@ -86,17 +86,19 @@ test('stop targets a live execution, enforces operator access, and records actua
     flush();
     const tasks = (await pc.app.inject({ url: '/api/snapshot', headers })).json().tasks;
     assert.equal(tasks.length, 2);
+    const firstTask = tasks.find((task: any) => task.stopControl?.id === ids[0]);
+    assert.ok(firstTask);
     const initialLease = Number(
-      spool.db.prepare('SELECT lease FROM runs WHERE id=?').get(tasks[0].id)!.lease,
+      spool.db.prepare('SELECT lease FROM runs WHERE id=?').get(firstTask.id)!.lease,
     );
     await until(
       async () =>
-        Number(spool.db.prepare('SELECT lease FROM runs WHERE id=?').get(tasks[0].id)!.lease) >
+        Number(spool.db.prepare('SELECT lease FROM runs WHERE id=?').get(firstTask.id)!.lease) >
         initialLease,
     );
     spool.recover();
     assert.equal(
-      spool.batch().some((event) => event.data.kind === 'run-ended' && event.taskId === tasks[0].id),
+      spool.batch().some((event) => event.data.kind === 'run-ended' && event.taskId === firstTask.id),
       false,
       'a live App Server run must keep its launcher lease',
     );
@@ -146,7 +148,7 @@ test('stop targets a live execution, enforces operator access, and records actua
     await until(async () => {
       flush();
       return pc.store
-        .timeline(tasks[0].id)
+        .timeline(firstTask.id)
         .events.some(
           (event) =>
             event.data.kind === 'user-message' && event.data.text === 'Keep the current scope.',
