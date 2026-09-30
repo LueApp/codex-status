@@ -42,6 +42,7 @@ test('remote route allowlist excludes control administration, ingestion and arbi
   assert.ok(
     allowedRemoteRequest('GET', '/api/tasks/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/events?limit=40'),
   );
+  assert.ok(allowedRemoteRequest('GET', '/api/health'));
   for (const path of [
     '/api/remote-control',
     '/api/remote-control/pair/confirm',
@@ -216,8 +217,17 @@ test(
       assert.equal((await snap(idA, a)).collectors[0].machine, 'Alice PC');
       assert.equal((await snap(idB, b)).collectors[0].machine, 'Bob PC');
       assert.equal((await (await read(r.origin, '/remote/account', a)).json()).machines.length, 1);
-      for (const path of ['/api/snapshot', '/api/auth', '/api/sessions', '/api/executions'])
+      for (const path of [
+        '/api/snapshot',
+        '/api/auth',
+        '/api/health',
+        '/api/sessions',
+        '/api/executions',
+      ])
         assert.equal((await read(r.origin, control(idA, path), b)).status, 404);
+      const health = await (await read(r.origin, control(idA, '/api/health'), a)).json();
+      assert.equal(health.service, 'codex-status');
+      assert.equal(typeof health.version, 'string');
       assert.equal(
         (
           await post(

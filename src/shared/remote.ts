@@ -11,9 +11,14 @@ export function allowedRemoteRequest(method: string, path: string) {
   const pathname = path.split('?')[0];
   if (method === 'GET') {
     if (
-      ['/api/auth', '/api/snapshot', '/api/events', '/api/executions', '/api/sessions'].includes(
-        pathname,
-      )
+      [
+        '/api/auth',
+        '/api/health',
+        '/api/snapshot',
+        '/api/events',
+        '/api/executions',
+        '/api/sessions',
+      ].includes(pathname)
     )
       return true;
     return /^\/api\/(?:tasks\/[a-f0-9-]{36}(?:\/events)?|sessions\/history\/[a-f0-9-]{36})$/.test(
