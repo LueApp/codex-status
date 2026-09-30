@@ -590,6 +590,7 @@ try {
   expect(launches.at(-1).mode).toBe('resume');
   expect(launches.at(-1).sessionId).toBe(sessionId);
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(page.getByLabel('Dashboard password', { exact: true })).toBeVisible();
   await page.reload();
   await expect(page.getByLabel('Dashboard password', { exact: true })).toBeVisible();
   // An older machine service must not silently ignore overrides from a newer site.
