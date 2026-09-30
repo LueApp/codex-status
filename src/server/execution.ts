@@ -49,8 +49,12 @@ export class Executions {
   }
   async stop(id: string) {
     const entry = this.controls.get(id);
-    if (!entry)
+    if (!entry) {
+      const row = this.store.db.prepare('SELECT json FROM executions WHERE id=?').get(id) as
+        { json: string } | undefined;
+      if (row && (JSON.parse(row.json) as ExecutionRecord).stopRequested) return;
       throw new Error('This run is no longer controlled by this service. Stop it on its machine.');
+    }
     if (entry.record.stopRequested) return;
     await new Promise<void>((resolve, reject) => {
       entry.child.send({ type: 'stop' }, (error) => (error ? reject(error) : resolve()));

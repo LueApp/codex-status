@@ -106,6 +106,9 @@ export interface Task {
   lastSeq: number;
   missingEvents: number;
 }
+export function hasActiveExecution(task: Pick<Task, 'status' | 'endedAt'>) {
+  return task.endedAt === null && (task.status === 'running' || task.status === 'needs_input');
+}
 export interface Collector {
   id: string;
   machine: string;

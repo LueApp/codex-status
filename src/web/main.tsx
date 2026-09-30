@@ -8,6 +8,7 @@ import {
   type Status,
   type Task,
   type TaskEvent,
+  hasActiveExecution,
 } from '../shared/events.js';
 import './style.css';
 import './landing.css';
@@ -176,6 +177,7 @@ function TaskCard({
   const completed = t.milestones?.filter((m) => m.completed) ?? [];
   const remaining = t.milestones?.filter((m) => !m.completed) ?? [];
   const [liveInputOpen, setLiveInputOpen] = useState(false);
+  const canControlRun = !!canStop && hasActiveExecution(t);
   return (
     <article
       className={`task-card ${t.status === 'needs_input' ? 'attention-card' : ''} ${liveInputOpen ? 'live-input-expanded' : ''}`}
@@ -286,10 +288,10 @@ function TaskCard({
       <footer className="card-footer">
         <Connection task={t} collector={collector} now={now} timeout={timeout} />
         <div className="card-actions">
-          {canStop && t.stopControl && (
+          {canControlRun && t.stopControl && (
             <StopButton key={t.stopControl.id} control={t.stopControl} />
           )}
-          {canStop && t.steerControl?.available && (
+          {canControlRun && t.steerControl?.available && (
             <SteerButton
               key={t.steerControl.id}
               control={t.steerControl}
@@ -468,6 +470,7 @@ function TaskDetail({
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [liveInputOpen, setLiveInputOpen] = useState(false);
+  const canControlRun = !!canStop && hasActiveExecution(task);
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
@@ -516,10 +519,10 @@ function TaskDetail({
           </div>
           <h2 id="detail-title">{task.title}</h2>
           <Badge status={task.status} />
-          {canStop && task.stopControl && (
+          {canControlRun && task.stopControl && (
             <StopButton key={task.stopControl.id} control={task.stopControl} />
           )}
-          {canStop && task.steerControl?.available && (
+          {canControlRun && task.steerControl?.available && (
             <SteerButton
               key={task.steerControl.id}
               control={task.steerControl}
@@ -527,7 +530,7 @@ function TaskDetail({
               onOpenChange={setLiveInputOpen}
             />
           )}
-          {liveInputOpen && task.steerControl?.available && (
+          {liveInputOpen && canControlRun && task.steerControl?.available && (
             <SteerForm
               className="detail-live-input-form"
               control={task.steerControl}

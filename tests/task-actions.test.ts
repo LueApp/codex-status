@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { reduceTask, type Task } from '../src/shared/events.js';
+import { hasActiveExecution, reduceTask, type Task } from '../src/shared/events.js';
 import { followUpAction, isOpenTask } from '../src/web/task-actions.js';
 
 function task(): Task {
@@ -37,6 +37,14 @@ test('turn-ended work stays open for follow-up until completion is reported', ()
   assert.equal(isOpenTask({ ...t, status: 'running' }), true);
   assert.equal(isOpenTask({ ...t, status: 'needs_input' }), true);
   assert.equal(isOpenTask({ ...t, status: 'completed' }), false);
+});
+test('run controls are hidden after a task ends even if a stale control remains', () => {
+  const t = task();
+  assert.equal(hasActiveExecution(t), false);
+  assert.equal(hasActiveExecution({ ...t, status: 'running', endedAt: null }), true);
+  assert.equal(hasActiveExecution({ ...t, status: 'needs_input', endedAt: null }), true);
+  assert.equal(hasActiveExecution({ ...t, status: 'review', endedAt: null }), false);
+  assert.equal(hasActiveExecution({ ...t, status: 'running' }), false);
 });
 test('follow-up actions respect access, machine ownership, session identity and running work', () => {
   const t = task(),

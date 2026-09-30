@@ -184,7 +184,7 @@ test('stop targets a live execution, enforces operator access, and records actua
       async () => (await records()).find((r: any) => r.id === ids[0]).status === 'stopped',
     );
     assert.equal((await records()).find((r: any) => r.id === ids[1]).status, 'running');
-    assert.equal((await stop(ids[0])).statusCode, 409, 'an old request cannot stop another run');
+    assert.equal((await stop(ids[0])).statusCode, 200, 'a stop retry remains harmless after exit');
     if (page) {
       const { expect } = await import('@playwright/test');
       const task = tasks.find((t: any) => t.stopControl.id === ids[1]);
