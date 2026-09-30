@@ -692,7 +692,10 @@ function App() {
   }, [selected, snapshot?.tasks]);
   const checkAuth = () => {
     api<AuthState>('/api/auth')
-      .then(setAuth)
+      .then((next) => {
+        if (!next.authenticated) clearSession();
+        setAuth(next);
+      })
       .catch(() => {
         setFeed('reconnecting');
         setSetup(true);

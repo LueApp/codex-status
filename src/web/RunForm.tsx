@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, type AuthState } from './transport.js';
+import { api, connectionScope, type AuthState } from './transport.js';
 import {
   isGitRepositoryError,
   runSettingsSchema,
@@ -11,6 +11,7 @@ import { Attachments } from './Attachments.js';
 import type { UploadedTransfer } from '../shared/uploads.js';
 import type { Attachment } from '../shared/attachments.js';
 import { DirectoryField } from './DirectoryField.js';
+import { rememberDirectory } from './recent-directories.js';
 export interface ResumeTarget {
   sessionId?: string;
   title?: string;
@@ -338,6 +339,8 @@ export function RunForm({
                     reasoningEffort: auth.canConfigureModels ? effort || undefined : undefined,
                   }),
                 });
+                if (!target.sessionId && !['failed', 'unknown'].includes(result.status))
+                  rememberDirectory(connectionScope(), cwd);
                 setRecord(result);
               } catch (cause) {
                 setError((cause as Error).message);

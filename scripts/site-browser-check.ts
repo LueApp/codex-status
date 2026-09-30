@@ -122,8 +122,12 @@ try {
   await page.route(`${service}/api/directories`, async (route) => {
     const path = route.request().postDataJSON().path || '/work';
     expect(route.request().headers()['authorization']).toMatch(/^Bearer /);
-    const folders =
-      path === '/work' ? [{ name: 'project with spaces', path: '/work/project with spaces' }] : [];
+    const folders = ['/work', '/work/'].includes(path)
+      ? [
+          { name: 'project notes', path: '/work/project notes' },
+          { name: 'project with spaces', path: '/work/project with spaces' },
+        ]
+      : [];
     await route.fulfill({
       headers: { 'access-control-allow-origin': siteOrigin, 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -230,6 +234,9 @@ try {
   await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible({
     timeout: 15000,
   });
+  await expect(page.getByRole('status')).toHaveText('Live updates');
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
   await expect(page.getByRole('status')).toHaveText('Live updates');
   await page.getByRole('button', { name: 'Sessions', exact: true }).click();
   await expect(
@@ -532,6 +539,15 @@ try {
   await page.getByRole('button', { name: '+ New task', exact: true }).click();
   await expect(page.getByLabel('Working directory', { exact: true })).toBeFocused();
   await page.getByLabel('Task title', { exact: true }).fill('A remote task');
+  await page.getByLabel('Working directory', { exact: true }).fill('/work/pro');
+  await page.getByLabel('Working directory', { exact: true }).press('Tab');
+  await expect(page.getByLabel('Working directory', { exact: true })).toHaveValue('/work/project ');
+  await page.getByLabel('Working directory', { exact: true }).fill('/work/project with s');
+  await page.getByLabel('Working directory', { exact: true }).press('Tab');
+  await expect(page.getByLabel('Working directory', { exact: true })).toHaveValue(
+    '/work/project with spaces/',
+  );
+  await page.getByLabel('Working directory', { exact: true }).fill('/work');
   await page.getByRole('button', { name: 'Browse folders', exact: true }).click();
   await page.getByRole('button', { name: 'project with spaces/', exact: true }).click();
   await page.getByRole('button', { name: 'Use this folder', exact: true }).click();
@@ -551,6 +567,12 @@ try {
   expect(launches.at(-1).model).toBe('provider/custom-model');
   expect(launches.at(-1).reasoningEffort).toBe('low');
   await page.getByRole('button', { name: 'Close run form', exact: true }).click();
+  await page.getByRole('button', { name: '+ New task', exact: true }).click();
+  await page.getByRole('button', { name: '/work/project with spaces', exact: true }).click();
+  await expect(page.getByLabel('Working directory', { exact: true })).toHaveValue(
+    '/work/project with spaces',
+  );
+  await page.getByRole('button', { name: 'Close run form', exact: true }).click();
   await page.getByRole('button', { name: 'Sessions', exact: true }).click();
   await page
     .locator('.session-row')
@@ -568,6 +590,8 @@ try {
   expect(launches.at(-1).mode).toBe('resume');
   expect(launches.at(-1).sessionId).toBe(sessionId);
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await page.reload();
+  await expect(page.getByLabel('Dashboard password', { exact: true })).toBeVisible();
   // An older machine service must not silently ignore overrides from a newer site.
   await page.route(`${service}/api/auth`, async (route) => {
     const response = await route.fetch();

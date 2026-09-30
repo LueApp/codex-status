@@ -1,9 +1,15 @@
 import { serviceOrigin } from '../shared/connection.js';
+const activeTargetKey = 'codex-status-active-target';
+const sessionKey = (origin: string) => `codex-status-session:${origin}`;
 let base = location.origin,
   token = '';
 const tokens = new Map<string, string>();
 const remoteDevices = new Map<string, string>();
 try {
+  const savedTarget = sessionStorage.getItem(activeTargetKey);
+  if (savedTarget) base = serviceOrigin(savedTarget);
+  token = sessionStorage.getItem(sessionKey(base)) ?? '';
+  if (token) tokens.set(base, token);
   const device = sessionStorage.getItem('codex-status-active-device');
   if (device && /^[a-f0-9]{32}$/.test(device)) remoteDevices.set(location.origin, device);
 } catch {
@@ -29,17 +35,34 @@ export function selectRemoteMachine(id: string) {
   }
 }
 export const target = () => base;
+export const connectionScope = () =>
+  remoteDevices.has(base) ? `${base}/remote/${remoteDevices.get(base)}` : base;
 export function setTarget(value: string) {
   base = serviceOrigin(value);
-  token = tokens.get(base) ?? '';
+  try {
+    sessionStorage.setItem(activeTargetKey, base);
+    token = tokens.get(base) ?? sessionStorage.getItem(sessionKey(base)) ?? '';
+  } catch {
+    token = tokens.get(base) ?? '';
+  }
 }
 export function setSession(value: string) {
   token = value;
   tokens.set(base, value);
+  try {
+    sessionStorage.setItem(sessionKey(base), value);
+  } catch {
+    /* Storage is optional. */
+  }
 }
 export function clearSession() {
   token = '';
   tokens.delete(base);
+  try {
+    sessionStorage.removeItem(sessionKey(base));
+  } catch {
+    /* Storage is optional. */
+  }
 }
 export function rememberConnection(address: string, label = '') {
   try {

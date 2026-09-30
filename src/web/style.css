@@ -1850,6 +1850,32 @@ pre.command {
   margin: 7px 0;
   line-height: 1.5;
 }
+.recent-directories,
+.directory-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 12px;
+}
+.recent-directories > span {
+  width: 100%;
+  color: #75877d;
+  font-size: 11px;
+}
+.recent-directories button,
+.directory-suggestions button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  border: 1px solid #dce5df;
+  border-radius: 5px;
+  padding: 5px 8px;
+  font-size: 12px;
+  text-align: left;
+}
+.recent-directories button:hover,
+.directory-suggestions button:hover {
+  background: #edf5f0;
+}
 .browse-button,
 .folder-actions button,
 .folder-address button {

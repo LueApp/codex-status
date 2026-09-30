@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { api } from './transport.js';
+import { api, connectionScope } from './transport.js';
 import type { DirectoryListing } from '../shared/directories.js';
+import { recentDirectories } from './recent-directories.js';
+import { completeDirectory, completionQuery } from './directory-completion.js';
 
 export function DirectoryField({
   value,
@@ -25,6 +27,11 @@ export function DirectoryField({
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
   const request = useRef<AbortController | null>(null);
+  const completionRequest = useRef<AbortController | null>(null);
+  const currentValue = useRef(value);
+  currentValue.current = value;
+  const [matches, setMatches] = useState<DirectoryListing['folders']>([]);
+  const recent = !sessionId ? recentDirectories(connectionScope()) : [];
   useEffect(() => {
     if (!sessionId || !canBrowse) return;
     const abort = new AbortController();
@@ -42,7 +49,36 @@ export function DirectoryField({
       });
     return () => abort.abort();
   }, [sessionId, canBrowse, onSaved]);
-  useEffect(() => () => request.current?.abort(), []);
+  useEffect(
+    () => () => {
+      request.current?.abort();
+      completionRequest.current?.abort();
+    },
+    [],
+  );
+  const complete = async () => {
+    const typed = currentValue.current;
+    const query = completionQuery(typed);
+    if (!query) return;
+    completionRequest.current?.abort();
+    const abort = new AbortController();
+    completionRequest.current = abort;
+    setError('');
+    try {
+      const listing = await api<DirectoryListing>('/api/directories', {
+        method: 'POST',
+        signal: abort.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: query.parent }),
+      });
+      if (abort.signal.aborted || currentValue.current !== typed) return;
+      const result = completeDirectory(typed, listing);
+      setMatches(result.matches.length > 1 ? result.matches : []);
+      if (result.value !== typed) onChange(result.value);
+    } catch (cause) {
+      if (!abort.signal.aborted && currentValue.current === typed) setError((cause as Error).message);
+    }
+  };
   const load = async (path?: string) => {
     request.current?.abort();
     const abort = new AbortController();
@@ -77,7 +113,17 @@ export function DirectoryField({
           disabled={disabled}
           maxLength={4000}
           value={value}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => {
+            completionRequest.current?.abort();
+            setMatches([]);
+            onChange(e.target.value);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Tab' && canBrowse && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void complete();
+            }
+          }}
           placeholder={
             sessionId
               ? 'Saved session folder (or enter an override)'
@@ -88,8 +134,38 @@ export function DirectoryField({
       <small>
         {sessionId
           ? 'The saved folder is reused unless you change it.'
-          : 'Choose an existing project folder on this machine.'}
+          : canBrowse
+            ? 'Choose an existing project folder on this machine. Press Tab to complete a path.'
+            : 'Choose an existing project folder on this machine.'}
       </small>
+      {matches.length > 1 && (
+        <div className="directory-suggestions" aria-label="Matching folders">
+          {matches.map((folder) => (
+            <button
+              key={folder.path}
+              type="button"
+              disabled={disabled}
+              onClick={() => {
+                setMatches([]);
+                onChange(`${folder.path}/`);
+              }}
+            >
+              {folder.name}/
+            </button>
+          ))}
+        </div>
+      )}
+      {error && !open && <p className="warning" role="alert">{error}</p>}
+      {recent.length > 0 && (
+        <div className="recent-directories" aria-label="Recent locations">
+          <span>Recent locations</span>
+          {recent.map((path) => (
+            <button key={path} type="button" disabled={disabled} title={path} onClick={() => onChange(path)}>
+              {path}
+            </button>
+          ))}
+        </div>
+      )}
       {canBrowse && (
         <button
           type="button"
