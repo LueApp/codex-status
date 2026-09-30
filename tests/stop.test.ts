@@ -86,6 +86,20 @@ test('stop targets a live execution, enforces operator access, and records actua
     flush();
     const tasks = (await pc.app.inject({ url: '/api/snapshot', headers })).json().tasks;
     assert.equal(tasks.length, 2);
+    const initialLease = Number(
+      spool.db.prepare('SELECT lease FROM runs WHERE id=?').get(tasks[0].id)!.lease,
+    );
+    await until(
+      async () =>
+        Number(spool.db.prepare('SELECT lease FROM runs WHERE id=?').get(tasks[0].id)!.lease) >
+        initialLease,
+    );
+    spool.recover();
+    assert.equal(
+      spool.batch().some((event) => event.data.kind === 'run-ended' && event.taskId === tasks[0].id),
+      false,
+      'a live App Server run must keep its launcher lease',
+    );
     assert.deepEqual(new Set(tasks.map((t: any) => t.stopControl.id)), new Set(ids));
     assert.deepEqual(new Set(tasks.map((t: any) => t.steerControl.id)), new Set(ids));
     assert.equal((await stop(ids[0], {} as typeof headers)).statusCode, 401);

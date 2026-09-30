@@ -254,6 +254,7 @@ export async function runActive(options: {
     }
   }
 
+  const lease = setInterval(() => spool.lease(taskId), 5000);
   const rpc = new ActiveSessionRpc();
   let threadId: string | null = null;
   let turnId: string | null = null;
@@ -422,6 +423,7 @@ export async function runActive(options: {
     emit({ kind: 'run-ended', exitCode: 1, interrupted, stopped });
     process.exitCode = 1;
   } finally {
+    clearInterval(lease);
     process.off('message', control);
     rpc.close();
   }
