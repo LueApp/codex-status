@@ -734,27 +734,31 @@ p {
   font-size: 11px;
   color: #82958a;
 }
-.live-input-control {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
 .live-input-form {
-  position: absolute;
-  z-index: 5;
-  top: calc(100% + 8px);
-  right: 0;
+  position: static;
   display: grid;
   gap: 7px;
-  width: min(360px, 80vw);
+  width: 100%;
+  box-sizing: border-box;
   padding: 10px;
   background: #fff;
   border: 1px solid #dce5df;
   border-radius: 8px;
   box-shadow: 0 8px 24px #1c32241c;
 }
+.card-live-input-form {
+  margin-top: 10px;
+  border-color: #e6ece8;
+  box-shadow: none;
+}
+.detail-live-input-form {
+  margin: 10px 0 0;
+  max-width: 440px;
+}
 .live-input-form textarea {
   width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   resize: vertical;
   border: 1px solid #dce5df;
   border-radius: 5px;
@@ -765,6 +769,13 @@ p {
 .live-input-form button {
   justify-self: end;
   padding: 5px 10px;
+}
+.task-card.live-input-expanded {
+  height: auto;
+  min-height: 466px;
+  overflow: visible;
+  position: relative;
+  z-index: 2;
 }
 @media (max-width: 720px) {
   .card-actions {

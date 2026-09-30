@@ -98,7 +98,9 @@ test('stop targets a live execution, enforces operator access, and records actua
     );
     spool.recover();
     assert.equal(
-      spool.batch().some((event) => event.data.kind === 'run-ended' && event.taskId === firstTask.id),
+      spool
+        .batch()
+        .some((event) => event.data.kind === 'run-ended' && event.taskId === firstTask.id),
       false,
       'a live App Server run must keep its launcher lease',
     );
@@ -163,15 +165,20 @@ test('stop targets a live execution, enforces operator access, and records actua
       await page.getByLabel('Dashboard password').fill(config.viewerPassword!);
       await page.getByRole('button', { name: 'Open dashboard' }).click();
       const task = tasks.find((t: any) => t.stopControl.id === ids[0]);
-      await expect(
-        page
-          .locator(`[data-task-id="${task.id}"]`)
-          .getByRole('button', { name: 'Stop', exact: true }),
-      ).toBeVisible();
-      await page
-        .locator(`[data-task-id="${task.id}"]`)
-        .getByRole('button', { name: 'Stop', exact: true })
-        .click();
+      const card = page.locator(`[data-task-id="${task.id}"]`);
+      await expect(card.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
+      await card.getByRole('button', { name: 'Send live input', exact: true }).click();
+      const cardInput = card.getByRole('textbox', { name: 'Live input for current Codex turn' });
+      await expect(cardInput).toBeVisible();
+      const cardBox = await card.boundingBox();
+      const cardInputBox = await cardInput.boundingBox();
+      expect(cardBox && cardInputBox).toBeTruthy();
+      expect(cardInputBox!.x).toBeGreaterThanOrEqual(cardBox!.x);
+      expect(cardInputBox!.x + cardInputBox!.width).toBeLessThanOrEqual(
+        cardBox!.x + cardBox!.width,
+      );
+      await card.getByRole('button', { name: 'Close live input', exact: true }).click();
+      await card.getByRole('button', { name: 'Stop', exact: true }).click();
     } else assert.equal((await stop(ids[0])).statusCode, 200);
     await until(
       async () => (await records()).find((r: any) => r.id === ids[0]).status === 'stopped',
@@ -185,7 +192,24 @@ test('stop targets a live execution, enforces operator access, and records actua
         .locator(`[data-task-id="${task.id}"]`)
         .getByRole('button', { name: 'View details' })
         .click();
-      await page.getByRole('dialog').getByRole('button', { name: 'Stop', exact: true }).click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByRole('button', { name: 'Send live input', exact: true }).click();
+      const detailInput = dialog.getByRole('textbox', {
+        name: 'Live input for current Codex turn',
+      });
+      await expect(detailInput).toBeVisible();
+      const detailBox = await dialog.boundingBox();
+      const detailInputBox = await detailInput.boundingBox();
+      expect(detailBox && detailInputBox).toBeTruthy();
+      expect(detailInputBox!.x).toBeGreaterThanOrEqual(detailBox!.x);
+      expect(detailInputBox!.x + detailInputBox!.width).toBeLessThanOrEqual(
+        detailBox!.x + detailBox!.width,
+      );
+      const inputToggle = dialog.getByRole('button', { name: 'Close live input', exact: true });
+      const toggleBox = await inputToggle.boundingBox();
+      expect(detailInputBox!.y).toBeGreaterThan(toggleBox!.y);
+      await inputToggle.click();
+      await dialog.getByRole('button', { name: 'Stop', exact: true }).click();
       await expect(
         page.getByRole('dialog').getByRole('button', { name: 'Stopping…', exact: true }),
       ).toBeDisabled();

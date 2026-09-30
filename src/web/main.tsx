@@ -19,7 +19,7 @@ import { RunForm, type ResumeTarget } from './RunForm.js';
 import { Sessions } from './Sessions.js';
 import { LocationPicker } from './LocationPicker.js';
 import { StopButton } from './StopButton.js';
-import { SteerButton } from './SteerButton.js';
+import { SteerButton, SteerForm } from './SteerButton.js';
 import { followUpAction, isOpenTask, reviewAction } from './task-actions.js';
 import { ModelSettings, settingsSummary } from './ModelSettings.js';
 import { ServiceUpdate } from './ServiceUpdate.js';
@@ -175,9 +175,10 @@ function TaskCard({
 }) {
   const completed = t.milestones?.filter((m) => m.completed) ?? [];
   const remaining = t.milestones?.filter((m) => !m.completed) ?? [];
+  const [liveInputOpen, setLiveInputOpen] = useState(false);
   return (
     <article
-      className={`task-card ${t.status === 'needs_input' ? 'attention-card' : ''}`}
+      className={`task-card ${t.status === 'needs_input' ? 'attention-card' : ''} ${liveInputOpen ? 'live-input-expanded' : ''}`}
       data-task-id={t.id}
     >
       <div className="card-top">
@@ -289,7 +290,12 @@ function TaskCard({
             <StopButton key={t.stopControl.id} control={t.stopControl} />
           )}
           {canStop && t.steerControl?.available && (
-            <SteerButton key={t.steerControl.id} control={t.steerControl} />
+            <SteerButton
+              key={t.steerControl.id}
+              control={t.steerControl}
+              open={liveInputOpen}
+              onOpenChange={setLiveInputOpen}
+            />
           )}
           <button onClick={onOpen}>
             View details <Icon name="chevron" size={14} />
@@ -321,6 +327,13 @@ function TaskCard({
           )}
         </div>
       </footer>
+      {liveInputOpen && t.steerControl?.available && (
+        <SteerForm
+          className="card-live-input-form"
+          control={t.steerControl}
+          onClose={() => setLiveInputOpen(false)}
+        />
+      )}
       {reviewError && (
         <p className="review-inline-error" role="alert">
           {reviewError}
@@ -454,6 +467,7 @@ function TaskDetail({
   const [page, setPage] = useState<Page | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [liveInputOpen, setLiveInputOpen] = useState(false);
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
@@ -506,7 +520,19 @@ function TaskDetail({
             <StopButton key={task.stopControl.id} control={task.stopControl} />
           )}
           {canStop && task.steerControl?.available && (
-            <SteerButton key={task.steerControl.id} control={task.steerControl} />
+            <SteerButton
+              key={task.steerControl.id}
+              control={task.steerControl}
+              open={liveInputOpen}
+              onOpenChange={setLiveInputOpen}
+            />
+          )}
+          {liveInputOpen && task.steerControl?.available && (
+            <SteerForm
+              className="detail-live-input-form"
+              control={task.steerControl}
+              onClose={() => setLiveInputOpen(false)}
+            />
           )}
           <p>{task.objective}</p>
           {onFollowUp && (
