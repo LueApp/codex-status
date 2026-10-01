@@ -166,7 +166,10 @@ test('stop targets a live execution, enforces operator access, and records actua
       await page.getByRole('button', { name: 'Open dashboard' }).click();
       const task = tasks.find((t: any) => t.stopControl.id === ids[0]);
       const card = page.locator(`[data-task-id="${task.id}"]`);
-      await expect(card.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
+      await expect(card.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(1);
+      await expect(card.getByRole('button', { name: 'Send live input', exact: true })).toHaveCount(
+        1,
+      );
       await card.getByRole('button', { name: 'Send live input', exact: true }).click();
       const cardInput = card.getByRole('textbox', { name: 'Live input for current Codex turn' });
       await expect(cardInput).toBeVisible();
@@ -233,10 +236,20 @@ test('stop targets a live execution, enforces operator access, and records actua
     }
     if (page) {
       const { expect } = await import('@playwright/test');
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0, {
+        timeout: 5000,
+      });
+      await expect(
+        dialog.getByRole('button', { name: 'Send live input', exact: true }),
+      ).toHaveCount(0);
       await page.reload();
       await page.getByRole('button', { name: /^Finished/ }).click();
       await expect(page.locator('.task-card .badge.stopped')).toHaveCount(2);
       await expect(page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Send live input', exact: true })).toHaveCount(
+        0,
+      );
     }
     assert.ok(allowedRemoteRequest('POST', `/api/executions/${ids[0]}/stop`));
     assert.ok(allowedRemoteRequest('POST', `/api/executions/${ids[0]}/steer`));

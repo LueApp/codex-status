@@ -289,11 +289,11 @@ function TaskCard({
         <Connection task={t} collector={collector} now={now} timeout={timeout} />
         <div className="card-actions">
           {canControlRun && t.stopControl && (
-            <StopButton key={t.stopControl.id} control={t.stopControl} />
+            <StopButton key={`stop-${t.stopControl.id}`} control={t.stopControl} />
           )}
           {canControlRun && t.steerControl?.available && (
             <SteerButton
-              key={t.steerControl.id}
+              key={`steer-${t.steerControl.id}`}
               control={t.steerControl}
               open={liveInputOpen}
               onOpenChange={setLiveInputOpen}
@@ -329,7 +329,7 @@ function TaskCard({
           )}
         </div>
       </footer>
-      {liveInputOpen && t.steerControl?.available && (
+      {liveInputOpen && canControlRun && t.steerControl?.available && (
         <SteerForm
           className="card-live-input-form"
           control={t.steerControl}
@@ -520,11 +520,11 @@ function TaskDetail({
           <h2 id="detail-title">{task.title}</h2>
           <Badge status={task.status} />
           {canControlRun && task.stopControl && (
-            <StopButton key={task.stopControl.id} control={task.stopControl} />
+            <StopButton key={`stop-${task.stopControl.id}`} control={task.stopControl} />
           )}
           {canControlRun && task.steerControl?.available && (
             <SteerButton
-              key={task.steerControl.id}
+              key={`steer-${task.steerControl.id}`}
               control={task.steerControl}
               open={liveInputOpen}
               onOpenChange={setLiveInputOpen}
