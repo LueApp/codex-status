@@ -60,7 +60,7 @@ install_tmp="$(mktemp -d)"
 trap 'rm -rf "$install_tmp"' EXIT
 command -v curl >/dev/null || { echo 'Install curl first.' >&2; exit 1; }
 curl --noproxy "\${NO_PROXY:-\${no_proxy:-}},127.0.0.1,localhost,::1" -fsS "\${1:?Website origin is required}/downloads/runtime.tar.gz" -o "$install_tmp/runtime.tar.gz"
-printf '%s  %s\\n' '${hash}' "$install_tmp/runtime.tar.gz" | sha256sum -c -
+printf '%s  %s\\n' '${runtimeHash}' "$install_tmp/runtime.tar.gz" | sha256sum -c -
 tar -xzf "$install_tmp/runtime.tar.gz" -C "$install_tmp"
 bash "$install_tmp/scripts/install-machine.sh" "\${1:-}" "\${2:-}" "\${3:-}"
 `;
