@@ -1,4 +1,13 @@
-import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import {
+  mkdtempSync,
+  mkdirSync,
+  cpSync,
+  readFileSync,
+  writeFileSync,
+  rmSync,
+  createReadStream,
+  statSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -23,11 +32,12 @@ try {
   mkdirSync(join(stage, 'scripts'));
   for (const name of ['configure-machine.mjs', 'install-machine.sh'])
     cpSync(join('scripts', name), join(stage, 'scripts', name));
-  const archive = execFileSync(
+  const archivePath = join(out, 'downloads', 'runtime.tar.gz');
+  execFileSync(
     'tar',
     [
       '-czf',
-      '-',
+      archivePath,
       'dist',
       'web-dist',
       'node_modules',
@@ -35,10 +45,11 @@ try {
       'package.json',
       'package-lock.json',
     ],
-    { cwd: stage, maxBuffer: 40 * 1024 * 1024 },
+    { cwd: stage, stdio: 'pipe' },
   );
-  const hash = createHash('sha256').update(archive).digest('hex');
-  writeFileSync(join(out, 'downloads', 'runtime.tar.gz'), archive);
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(archivePath)) hash.update(chunk);
+  const runtimeHash = hash.digest('hex');
   const source = `#!/usr/bin/env bash
 # Codex Status: checksummed Linux user-service installer. No sudo.
 # Website/port/pairing-hash arguments contain no dashboard or Codex credentials.
@@ -60,7 +71,7 @@ bash "$install_tmp/scripts/install-machine.sh" "\${1:-}" "\${2:-}" "\${3:-}"
       {
         version: JSON.parse(readFileSync('package.json', 'utf8')).version,
         sha256: createHash('sha256').update(source).digest('hex'),
-        runtimeSha256: hash,
+        runtimeSha256: runtimeHash,
       },
       null,
       2,
@@ -71,7 +82,7 @@ bash "$install_tmp/scripts/install-machine.sh" "\${1:-}" "\${2:-}" "\${3:-}"
     `/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' http://127.0.0.1:* http://localhost:* https:; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'\n/downloads/*\n  Cache-Control: no-cache\n`,
   );
   console.log(
-    `Static website and checksummed installer and runtime archive built in site-dist/ (${Math.round(archive.length / 1024)} KiB runtime).`,
+    `Static website and checksummed installer and runtime archive built in site-dist/ (${Math.round(statSync(archivePath).size / 1024)} KiB runtime).`,
   );
 } finally {
   rmSync(stage, { recursive: true, force: true });
