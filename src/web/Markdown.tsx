@@ -31,12 +31,13 @@ function MermaidDiagram({ source }: { source: string }) {
   return (
     <figure className="mermaid-block">
       {current?.svg ? (
-        <div
-          className="mermaid-diagram"
-          role="img"
-          aria-label="Mermaid diagram"
-          dangerouslySetInnerHTML={{ __html: current.svg }}
-        />
+        <div className="mermaid-diagram">
+          <img
+            className="mermaid-image"
+            src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(current.svg)}`}
+            alt="Mermaid diagram"
+          />
+        </div>
       ) : (
         <>
           {current?.failed ? (

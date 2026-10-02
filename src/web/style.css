@@ -2201,7 +2201,7 @@ pre.command {
   border: 1px solid var(--line);
   border-radius: 8px;
 }
-.markdown-body .mermaid-diagram svg {
+.markdown-body .mermaid-image {
   display: block;
   width: auto;
   max-width: none;
