@@ -13,7 +13,13 @@ function MermaidDiagram({ source }: { source: string }) {
     void import('mermaid')
       .then(async ({ default: mermaid }) => {
         if (!mermaidInitialized) {
-          mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'base' });
+          mermaid.initialize({
+            startOnLoad: false,
+            securityLevel: 'strict',
+            theme: 'base',
+            htmlLabels: false,
+            flowchart: { useMaxWidth: false },
+          });
           mermaidInitialized = true;
         }
         const { svg } = await mermaid.render(id, source);
