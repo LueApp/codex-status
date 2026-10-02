@@ -2189,6 +2189,47 @@ pre.command {
   white-space: pre;
   font-size: 12px;
 }
+.markdown-body .mermaid-block {
+  max-width: 100%;
+  margin: 1em 0;
+}
+.markdown-body .mermaid-diagram {
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 12px;
+  background: #f7f9f8;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.markdown-body .mermaid-diagram svg {
+  display: block;
+  width: auto;
+  max-width: none;
+  height: auto;
+}
+.markdown-body .mermaid-loading,
+.markdown-body .mermaid-error {
+  margin: 0 0 0.5em;
+  color: #596d62;
+  font-size: 0.9em;
+}
+.markdown-body .mermaid-error {
+  color: #8b3a2b;
+}
+.markdown-body .mermaid-source {
+  margin: 0;
+}
+.markdown-body .mermaid-source-details {
+  margin-top: 0.5em;
+  font-size: 0.9em;
+}
+.markdown-body .mermaid-source-details summary {
+  color: var(--teal);
+  cursor: pointer;
+}
+.markdown-body .mermaid-source-details pre {
+  margin-top: 0.5em;
+}
 .markdown-body blockquote {
   border-left: 3px solid #b9d3c5;
   margin: 1em 0;

@@ -1,6 +1,73 @@
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { memo } from 'react';
+import { isValidElement, memo, useEffect, useId, useState, type ReactNode } from 'react';
+
+let mermaidInitialized = false;
+
+function MermaidDiagram({ source }: { source: string }) {
+  const id = `mermaid-${useId().replaceAll(':', '')}`;
+  const [result, setResult] = useState<{ source: string; svg?: string; failed?: boolean }>();
+
+  useEffect(() => {
+    let active = true;
+    void import('mermaid')
+      .then(async ({ default: mermaid }) => {
+        if (!mermaidInitialized) {
+          mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'base' });
+          mermaidInitialized = true;
+        }
+        const { svg } = await mermaid.render(id, source);
+        if (active) setResult({ source, svg });
+      })
+      .catch(() => {
+        if (active) setResult({ source, failed: true });
+      });
+    return () => {
+      active = false;
+    };
+  }, [id, source]);
+
+  const current = result?.source === source ? result : undefined;
+  return (
+    <figure className="mermaid-block">
+      {current?.svg ? (
+        <div
+          className="mermaid-diagram"
+          role="img"
+          aria-label="Mermaid diagram"
+          dangerouslySetInnerHTML={{ __html: current.svg }}
+        />
+      ) : (
+        <>
+          {current?.failed ? (
+            <p className="mermaid-error" role="status">
+              This diagram could not be rendered. Its source is shown below.
+            </p>
+          ) : (
+            <p className="mermaid-loading" role="status">
+              Rendering diagram…
+            </p>
+          )}
+          <pre className="mermaid-source">
+            <code>{source}</code>
+          </pre>
+        </>
+      )}
+      {current?.svg && (
+        <details className="mermaid-source-details">
+          <summary>View diagram source</summary>
+          <pre className="mermaid-source">
+            <code>{source}</code>
+          </pre>
+        </details>
+      )}
+    </figure>
+  );
+}
+
+function MermaidCode({ source }: { source: string }) {
+  return <MermaidDiagram source={source} />;
+}
 
 function safeLink(value: string) {
   if (value.startsWith('#')) return value;
@@ -32,6 +99,22 @@ export const Markdown = memo(function Markdown({
         unwrapDisallowed={inline}
         urlTransform={(url, key) => (key === 'href' ? safeLink(url) : undefined)}
         components={{
+          code: ({ className, children, node: _node, ...props }) => {
+            if (!inline && className?.split(/\s+/).includes('language-mermaid')) {
+              return <MermaidCode source={String(children).replace(/\n$/, '')} />;
+            }
+            return (
+              <code className={className} {...props}>
+                {children}
+              </code>
+            );
+          },
+          pre: ({ children, node: _node, ...props }) =>
+            isValidElement(children) && children.type === MermaidCode ? (
+              children
+            ) : (
+              <pre {...props}>{children as ReactNode}</pre>
+            ),
           a: ({ href, children }) =>
             href ? (
               <a
