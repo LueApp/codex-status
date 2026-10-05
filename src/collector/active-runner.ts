@@ -9,8 +9,10 @@ import { parsePlanReport } from './plan-report.js';
 import { requestedModelSettings, takeModelFlag } from './model-flags.js';
 import type { EventData } from '../shared/events.js';
 import { sessionTitle } from '../shared/titles.js';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const bypassFlag = '--dangerously-bypass-approvals-and-sandbox';
+const maxTurnRetries = 5;
 const textInput = (text: string) => ({ type: 'text', text, text_elements: [] });
 
 function settingsFromFlags(flags: string[]) {
@@ -261,10 +263,7 @@ export async function runActive(options: {
   let stopped = false;
   let stopRequested = false;
   let interrupted = false;
-  let resolveTurn!: (result: any) => void;
-  const completed = new Promise<any>((resolve) => {
-    resolveTurn = resolve;
-  });
+  let resolveTurn: ((result: any) => void) | undefined;
   let started = false;
   let sawPlan = false;
   rpc.onNotification = (method, params) => {
@@ -277,6 +276,7 @@ export async function runActive(options: {
     }
     if (method === 'turn/started' && params.threadId === threadId) {
       turnId = params.turn?.id ?? turnId;
+      const firstTurn = !started;
       if (!started) {
         started = true;
         if (process.send && process.connected)
@@ -290,17 +290,22 @@ export async function runActive(options: {
           () => {},
         );
       }
-      emit({
-        kind: 'started',
-        progressRequested: requestProgress,
-        workingDirectory: cwd,
-        project: data.project,
-        codexVersion,
-      });
+      if (firstTurn)
+        emit({
+          kind: 'started',
+          progressRequested: requestProgress,
+          workingDirectory: cwd,
+          project: data.project,
+          codexVersion,
+        });
     }
-    if (method === 'turn/completed' && params.threadId === threadId) {
+    if (
+      method === 'turn/completed' &&
+      params.threadId === threadId &&
+      (!turnId || !params.turn?.id || params.turn.id === turnId)
+    ) {
       turnId = null;
-      resolveTurn(params.turn);
+      resolveTurn?.(params.turn);
     }
     for (const event of appServerEvent(
       method,
@@ -310,6 +315,8 @@ export async function runActive(options: {
       options.captureOutput,
       options.maxOutput,
     )) {
+      // A failed attempt is not the end of the task when an automatic retry follows.
+      if (event.kind === 'turn-ended') continue;
       if (event.kind === 'plan' && event.milestones.length) sawPlan = true;
       emit(event);
     }
@@ -380,28 +387,61 @@ export async function runActive(options: {
       f === '--image' && flags[i + 1] ? [{ type: 'localImage', path: flags[i + 1] }] : [],
     );
     const prompt = monitoredPrompt(options.prompt, requestProgress, planRunId);
-    const turn = await rpc.request('turn/start', {
-      threadId,
-      input: [textInput(prompt), ...imageInputs],
-      cwd,
-      approvalPolicy: 'never',
-      ...(settings.model ? { model: settings.model } : {}),
-      ...(settings.effort ? { effort: settings.effort } : {}),
-    });
-    turnId = turn.turn?.id ?? turnId;
-    if (turnId && process.send && process.connected)
-      process.send({ type: 'turn', taskId, turnId }, () => {});
-    const result = await Promise.race([
-      completed,
-      new Promise<never>((_, reject) => {
-        const timer = setTimeout(
-          () => reject(new Error('Codex turn did not finish after App Server disconnected')),
-          24 * 60 * 60 * 1000,
-        );
-        timer.unref();
-      }),
-    ]);
+    let result: any;
+    for (let retry = 0; ; retry++) {
+      const completed = new Promise<any>((resolve) => {
+        resolveTurn = resolve;
+      });
+      let turn: any;
+      try {
+        turn = await rpc.request('turn/start', {
+          threadId,
+          input: [textInput(prompt), ...imageInputs],
+          cwd,
+          approvalPolicy: 'never',
+          ...(settings.model ? { model: settings.model } : {}),
+          ...(settings.effort ? { effort: settings.effort } : {}),
+        });
+      } catch (error) {
+        resolveTurn = undefined;
+        if (stopRequested || retry >= maxTurnRetries) throw error;
+        emit({
+          kind: 'notice',
+          text: `Codex could not start the turn. Retrying (${retry + 1}/${maxTurnRetries})…`,
+        });
+        await delay(Math.min(5000, 500 * 2 ** retry));
+        if (stopRequested) throw error;
+        continue;
+      }
+      turnId = turn.turn?.id ?? turnId;
+      if (turnId && process.send && process.connected)
+        process.send({ type: 'turn', taskId, turnId }, () => {});
+      result = await Promise.race([
+        completed,
+        new Promise<never>((_, reject) => {
+          const timer = setTimeout(
+            () => reject(new Error('Codex turn did not finish after App Server disconnected')),
+            24 * 60 * 60 * 1000,
+          );
+          timer.unref();
+        }),
+      ]);
+      resolveTurn = undefined;
+      if (result?.status !== 'failed' || stopRequested || retry >= maxTurnRetries) break;
+      emit({
+        kind: 'notice',
+        text: `Codex reported a failed turn. Retrying (${retry + 1}/${maxTurnRetries})…`,
+      });
+      await delay(Math.min(5000, 500 * 2 ** retry));
+      if (stopRequested) break;
+    }
     await stopPromise;
+    const failed = result?.status === 'failed';
+    emit({
+      kind: 'turn-ended',
+      failed,
+      ...(failed ? { message: 'Codex turn failed after automatic retries' } : {}),
+    });
     if (requestProgress && !sawPlan)
       emit({
         kind: 'notice',
@@ -409,12 +449,12 @@ export async function runActive(options: {
       });
     emit({
       kind: 'run-ended',
-      exitCode: result?.status === 'failed' ? 1 : 0,
+      exitCode: failed ? 1 : 0,
       interrupted,
       stopped,
     });
     if (process.send && process.connected && stopped) process.send({ type: 'stopped' }, () => {});
-    process.exitCode = result?.status === 'failed' ? 1 : 0;
+    process.exitCode = failed ? 1 : 0;
   } catch (error) {
     interrupted = true;
     const errorText = error instanceof Error ? error.message : 'Codex App Server run failed';
