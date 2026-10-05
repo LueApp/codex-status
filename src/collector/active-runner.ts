@@ -392,27 +392,14 @@ export async function runActive(options: {
       const completed = new Promise<any>((resolve) => {
         resolveTurn = resolve;
       });
-      let turn: any;
-      try {
-        turn = await rpc.request('turn/start', {
-          threadId,
-          input: [textInput(prompt), ...imageInputs],
-          cwd,
-          approvalPolicy: 'never',
-          ...(settings.model ? { model: settings.model } : {}),
-          ...(settings.effort ? { effort: settings.effort } : {}),
-        });
-      } catch (error) {
-        resolveTurn = undefined;
-        if (stopRequested || retry >= maxTurnRetries) throw error;
-        emit({
-          kind: 'notice',
-          text: `Codex could not start the turn. Retrying (${retry + 1}/${maxTurnRetries})…`,
-        });
-        await delay(Math.min(5000, 500 * 2 ** retry));
-        if (stopRequested) throw error;
-        continue;
-      }
+      const turn = await rpc.request('turn/start', {
+        threadId,
+        input: [textInput(prompt), ...imageInputs],
+        cwd,
+        approvalPolicy: 'never',
+        ...(settings.model ? { model: settings.model } : {}),
+        ...(settings.effort ? { effort: settings.effort } : {}),
+      });
       turnId = turn.turn?.id ?? turnId;
       if (turnId && process.send && process.connected)
         process.send({ type: 'turn', taskId, turnId }, () => {});
