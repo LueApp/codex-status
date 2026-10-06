@@ -43,7 +43,10 @@ try {
     class FakeNotification {
       static get permission() { return state.permission; }
       static async requestPermission() { state.requests++; state.permission = 'granted'; return 'granted'; }
-      constructor(title, options) { this.title = title; this.options = options; state.notifications.push(this); }
+      constructor(title, options) {
+        if (state.shouldThrow) throw new Error('Delivery failed');
+        this.title = title; this.options = options; state.notifications.push(this);
+      }
       close() { this.closed = true; }
     }
     Object.defineProperty(window, 'Notification', { value: FakeNotification, configurable: true });
@@ -85,12 +88,17 @@ try {
   ).toBeVisible();
   await expect(page.getByRole('button', { name: /^Finished/ })).toContainText('1');
   expect(await count()).toBe(0);
+  await page.getByRole('button', { name: 'Send test notification', exact: true }).click();
+  expect(await count()).toBe(1);
+  await expect(page.getByText(/Notification requested/)).toBeVisible();
+  await page.evaluate(() => (window as any).__notificationState.notifications[0].onshow());
+  await expect(page.getByText('Notification sent to your desktop.')).toBeVisible();
   await page.getByRole('button', { name: 'Desktop notifications: On', exact: true }).click();
   ingest({ kind: 'started' });
   await expect(card.locator('.badge')).toHaveText('In progress');
   ingest({ kind: 'turn-ended', failed: true });
   await expect(page.getByRole('button', { name: /^Finished/ })).toContainText('1');
-  expect(await count()).toBe(0);
+  expect(await count()).toBe(1);
   await page.evaluate(() => {
     (window as any).__notificationState.permission = 'denied';
     (Notification as any).requestPermission = async () => 'denied';
@@ -128,10 +136,26 @@ try {
       { timeout: 10000 },
     )
     .toBe(1);
+  // Both lifecycle events happen before the next poll: no running snapshot is seen.
+  ingest({ kind: 'started' });
+  ingest({ kind: 'turn-ended', failed: false });
+  ingest({ kind: 'run-ended', exitCode: 0, interrupted: false });
+  await expect
+    .poll(
+      () => remotePage.evaluate(() => (window as any).__notificationState.notifications.length),
+      { timeout: 10000 },
+    )
+    .toBe(2);
+  await expect(remotePage.locator(`[data-task-id="${id}"] .badge`)).toHaveText('Review outcome');
+  await remotePage.evaluate(() => {
+    (window as any).__notificationState.shouldThrow = true;
+  });
+  await remotePage.getByRole('button', { name: 'Send test notification', exact: true }).click();
+  await expect(remotePage.getByText(/Notification delivery failed/)).toBeVisible();
   await remotePage.getByRole('button', { name: 'Desktop notifications: On', exact: true }).click();
   await expect(remotePage.locator('.feed-status')).toHaveText('Updates paused while hidden');
   console.log(
-    'Notifications browser PASS: opt-in permission, turn ending, stop, click-to-open, resume, reload, disable, denied permission and remote background polling. OS delivery uses a mock.',
+    'Notifications browser PASS: opt-in permission, turn ending, stop, click-to-open, resume, reload, disable, denied permission, delivery test/error and remote background polling with skipped run snapshots. OS delivery uses a mock.',
   );
 } finally {
   await browser.close();

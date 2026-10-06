@@ -73,9 +73,54 @@ test('new short tasks alert after baseline; older tasks newly appearing do not',
   const historical = task({
     status: 'review',
     startedAt: '2026-10-04T08:00:00.000Z',
+    runStartedAt: undefined,
     endedAt: now,
   });
   assert.deepEqual(tracker.update(snapshot([fresh, historical], 2)), [fresh]);
   assert.match(notificationText(fresh), /Task stopped: Fix build\nPC/);
   assert.match(notificationText(historical), /Turn ended · review outcome/);
+});
+
+test('a resumed run ending between snapshots alerts even when both snapshots show review', () => {
+  const tracker = new TaskNotificationTracker();
+  const ended = task({ status: 'review', endedAt: now });
+  tracker.update(snapshot([ended]));
+  const resumed = reduceTask(
+    ended,
+    {
+      version: 1,
+      id: randomUUID(),
+      taskId: ended.id,
+      seq: 2,
+      at: '2026-10-05T08:00:01.000Z',
+      data: { kind: 'started' },
+    },
+    'local',
+  );
+  const finished = reduceTask(
+    resumed,
+    {
+      version: 1,
+      id: randomUUID(),
+      taskId: ended.id,
+      seq: 3,
+      at: '2026-10-05T08:00:02.000Z',
+      data: { kind: 'turn-ended', failed: false },
+    },
+    'local',
+  );
+  assert.deepEqual(tracker.update(snapshot([finished], 2)), [finished]);
+  const cleanup = reduceTask(
+    finished,
+    {
+      version: 1,
+      id: randomUUID(),
+      taskId: ended.id,
+      seq: 4,
+      at: '2026-10-05T08:00:03.000Z',
+      data: { kind: 'run-ended', exitCode: 0, interrupted: false },
+    },
+    'local',
+  );
+  assert.deepEqual(tracker.update(snapshot([cleanup], 3)), []);
 });

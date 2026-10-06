@@ -19,9 +19,15 @@ export class TaskNotificationTracker {
     const alerts = snapshot.tasks.filter((task) => {
       if (!this.baseline || task.demo || !endings[task.status]) return false;
       const previous = this.previous.get(task.id);
-      if (!previous) return !!task.endedAt && task.startedAt >= this.baseline;
+      if (!previous)
+        return !!task.endedAt && (task.runStartedAt ?? task.startedAt) >= this.baseline;
       // Review actions and process cleanup after turn-ended must not alert again.
-      return hasActiveExecution(previous) && !hasActiveExecution(task);
+      return (
+        (hasActiveExecution(previous) && !hasActiveExecution(task)) ||
+        (!!task.endedAt &&
+          !!task.runStartedAt &&
+          task.runStartedAt !== (previous.runStartedAt ?? previous.startedAt))
+      );
     });
     this.baseline ??= snapshot.now;
     this.revision = snapshot.revision;

@@ -98,6 +98,7 @@ export interface Task {
   modelSettings?: RunSettings;
   input: string | null;
   startedAt: string;
+  runStartedAt?: string;
   activityAt: string;
   endedAt: string | null;
   threadId: string | null;
@@ -164,6 +165,7 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
       progressRequested: d.progressRequested,
       input: null,
       startedAt: event.at,
+      runStartedAt: event.at,
       activityAt: event.at,
       endedAt: null,
       threadId: null,
@@ -195,6 +197,7 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
       t.threadId = d.threadId;
       break;
     case 'started':
+      t.runStartedAt = event.at;
       if (d.codexVersion !== undefined) t.codexVersion = d.codexVersion;
       if (d.workingDirectory !== undefined) t.workingDirectory = d.workingDirectory;
       if (d.project !== undefined) t.project = d.project;
