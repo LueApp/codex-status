@@ -2326,3 +2326,26 @@ pre.command {
 .detail-review {
   flex-wrap: wrap;
 }
+.desktop-notifications {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.desktop-notifications button {
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.desktop-notifications button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.desktop-notifications small {
+  max-width: 100%;
+}

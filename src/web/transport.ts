@@ -148,8 +148,10 @@ export function subscribe(
   onEvent: (event: string, data: string) => void,
   onState: (state: string) => void,
   onAuthLost: () => void,
+  backgroundUpdates = false,
 ) {
-  if (remoteDevices.has(base)) return subscribeRemote(onEvent, onState, onAuthLost);
+  if (remoteDevices.has(base))
+    return subscribeRemote(onEvent, onState, onAuthLost, backgroundUpdates);
   let stopped = false,
     active: AbortController | null = null,
     lastMessage = Date.now();
@@ -222,6 +224,7 @@ function subscribeRemote(
   onEvent: (event: string, data: string) => void,
   onState: (state: string) => void,
   onAuthLost: () => void,
+  backgroundUpdates: boolean,
 ) {
   let stopped = false,
     active: AbortController | null = null,
@@ -230,7 +233,7 @@ function subscribeRemote(
     timer: ReturnType<typeof setTimeout> | undefined;
   const poll = async () => {
     if (stopped || inFlight) return;
-    if (document.hidden) {
+    if (document.hidden && !backgroundUpdates) {
       onState('paused');
       return;
     }
@@ -259,11 +262,11 @@ function subscribeRemote(
         }
       }
     } catch {
-      if (!stopped && !document.hidden) onState('reconnecting');
+      if (!stopped && (!document.hidden || backgroundUpdates)) onState('reconnecting');
     } finally {
       inFlight = false;
     }
-    if (!stopped && !document.hidden) {
+    if (!stopped && (!document.hidden || backgroundUpdates)) {
       if (wakeAfterFlight) {
         wakeAfterFlight = false;
         void poll();
@@ -272,7 +275,7 @@ function subscribeRemote(
   };
   const visibility = () => {
     clearTimeout(timer);
-    if (document.hidden) {
+    if (document.hidden && !backgroundUpdates) {
       active?.abort();
       onState('paused');
     } else if (inFlight) wakeAfterFlight = true;

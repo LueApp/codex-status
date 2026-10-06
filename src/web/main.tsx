@@ -24,6 +24,8 @@ import { SteerButton, SteerForm } from './SteerButton.js';
 import { followUpAction, isOpenTask, reviewAction } from './task-actions.js';
 import { ModelSettings, settingsSummary } from './ModelSettings.js';
 import { ServiceUpdate } from './ServiceUpdate.js';
+import { DesktopNotifications } from './DesktopNotifications.js';
+import { notificationsEnabled } from './task-notifications.js';
 
 const labels: Record<Status, string> = {
   running: 'In progress',
@@ -684,6 +686,7 @@ function TaskDetail({
 function App() {
   const [auth, setAuth] = useState<AuthState | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [desktopNotifications, setDesktopNotifications] = useState(notificationsEnabled);
   const [feed, setFeed] = useState('connecting');
   const [clock, setClock] = useState(Date.now());
   const offset = useRef(0);
@@ -750,8 +753,9 @@ function App() {
       },
       setFeed,
       checkAuth,
+      desktopNotifications,
     );
-  }, [auth?.authenticated, setup, connectionVersion]);
+  }, [auth?.authenticated, setup, connectionVersion, desktopNotifications]);
   if (setup || (auth && !auth.authenticated))
     return (
       <Landing
@@ -1002,6 +1006,15 @@ function App() {
           </span>
         </header>
         <main>
+          <DesktopNotifications
+            key={connectionVersion}
+            snapshot={snapshot}
+            onEnabledChange={setDesktopNotifications}
+            onOpen={(id) => {
+              setSection('tasks');
+              setSelected(id);
+            }}
+          />
           <ServiceUpdate
             key={`${connectionVersion}:${target()}`}
             auth={auth}

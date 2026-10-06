@@ -1,0 +1,81 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { reduceTask, type Snapshot, type Status, type Task } from '../src/shared/events.js';
+import { TaskNotificationTracker, notificationText } from '../src/web/task-notifications.js';
+
+const now = '2026-10-05T08:00:00.000Z';
+function task(overrides: Partial<Task> = {}): Task {
+  return {
+    ...reduceTask(
+      null,
+      {
+        version: 1,
+        id: randomUUID(),
+        taskId: randomUUID(),
+        seq: 1,
+        at: now,
+        data: {
+          kind: 'created',
+          title: 'Fix build',
+          objective: '',
+          project: 'project',
+          machine: 'PC',
+          demo: false,
+        },
+      },
+      'local',
+    ),
+    ...overrides,
+  };
+}
+function snapshot(tasks: Task[], revision = 1): Snapshot {
+  return { tasks, revision, now, collectors: [], heartbeatTimeoutMs: 35000, tasksTruncated: false };
+}
+test('historical and demo endings are silent; each observed run ending alerts once', () => {
+  for (const status of ['review', 'completed', 'stopped', 'failed', 'interrupted'] as Status[]) {
+    const tracker = new TaskNotificationTracker();
+    const active = task();
+    const demo = task({ demo: true });
+    assert.deepEqual(tracker.update(snapshot([active, demo, task({ status, endedAt: now })])), []);
+    const ended = { ...active, status, endedAt: now };
+    assert.deepEqual(tracker.update(snapshot([ended, { ...demo, status, endedAt: now }], 2)), [
+      ended,
+    ]);
+    assert.deepEqual(tracker.update(snapshot([ended], 2)), []);
+    assert.deepEqual(tracker.update(snapshot([{ ...ended, status: 'completed' }], 3)), []);
+    assert.deepEqual(tracker.update(snapshot([active], 4)), []);
+    assert.deepEqual(
+      tracker
+        .update(snapshot([{ ...ended, endedAt: '2026-10-05T08:05:00.000Z' }], 5))
+        .map((t) => t.id),
+      [active.id],
+    );
+  }
+});
+test('input waiting is active; cleanup, stale snapshots and manual reviews stay silent', () => {
+  const tracker = new TaskNotificationTracker();
+  const active = task({ status: 'needs_input' });
+  tracker.update(snapshot([active]));
+  const ended = { ...active, status: 'review' as const, endedAt: now };
+  assert.deepEqual(tracker.update(snapshot([ended], 3)), [ended]);
+  assert.deepEqual(tracker.update(snapshot([active], 2)), []);
+  assert.deepEqual(
+    tracker.update(snapshot([{ ...ended, endedAt: '2026-10-05T08:00:01.000Z' }], 4)),
+    [],
+  );
+  assert.deepEqual(tracker.update(snapshot([{ ...ended, status: 'completed' }], 5)), []);
+});
+test('new short tasks alert after baseline; older tasks newly appearing do not', () => {
+  const tracker = new TaskNotificationTracker();
+  tracker.update(snapshot([]));
+  const fresh = task({ status: 'stopped', endedAt: now });
+  const historical = task({
+    status: 'review',
+    startedAt: '2026-10-04T08:00:00.000Z',
+    endedAt: now,
+  });
+  assert.deepEqual(tracker.update(snapshot([fresh, historical], 2)), [fresh]);
+  assert.match(notificationText(fresh), /Task stopped: Fix build\nPC/);
+  assert.match(notificationText(historical), /Turn ended · review outcome/);
+});

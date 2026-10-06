@@ -17,6 +17,7 @@
     "test": "node --import tsx --test tests/*.test.ts",
     "test:stop": "node --import tsx scripts/stop-browser-check.ts",
     "test:browser": "node --import tsx scripts/browser-check.ts",
+    "test:notifications": "node --import tsx scripts/notifications-browser-check.ts",
     "test:codex": "node --import tsx scripts/smoke-codex.ts",
     "test:exec-resume": "node --import tsx scripts/smoke-exec-resume.ts",
     "test:progress": "node --import tsx scripts/smoke-progress.ts",
