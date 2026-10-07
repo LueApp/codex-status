@@ -1,6 +1,7 @@
 import type { EventData } from '../shared/events.js';
 import { sanitize } from './redact.js';
 import { parsePlanReport } from './plan-report.js';
+import { progressEvent } from './progress-event.js';
 
 // Only this file knows the codex exec JSONL item/event vocabulary.
 export interface EventAdapter {
@@ -35,8 +36,7 @@ export class ExecAdapter implements EventAdapter {
             })),
           },
         ];
-        if (report.remainingText)
-          events.push({ kind: 'progress', text: redact(report.remainingText).slice(0, 8000) });
+        if (report.remainingText) events.push(progressEvent(report.remainingText, redact));
         return events;
       }
       if (report?.invalid)
@@ -45,7 +45,7 @@ export class ExecAdapter implements EventAdapter {
             kind: 'notice',
             text: 'Codex emitted an invalid structured plan report. Its text was kept, but no milestones were inferred.',
           },
-          { kind: 'progress', text: redact(original.item.text).slice(0, 8000) },
+          progressEvent(original.item.text, redact),
         ];
     }
     const e = sanitize(raw, redact) as Record<string, any>;
@@ -68,7 +68,9 @@ export class ExecAdapter implements EventAdapter {
     const i = e.item;
     switch (i.type) {
       case 'agent_message':
-        return e.type === 'item.completed' ? [{ kind: 'progress', text: str(i.text) }] : [];
+        return e.type === 'item.completed'
+          ? [progressEvent(typeof i.text === 'string' ? i.text : '')]
+          : [];
       case 'command_execution': {
         const output = typeof i.aggregated_output === 'string' ? i.aggregated_output : '';
         return [

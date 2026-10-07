@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { runSettingsSchema, type RunSettings } from './models.js';
+import { extractTimeRemaining } from './time-remaining.js';
 
 const short = z.string().max(500);
 const message = z.string().max(8000);
@@ -24,7 +25,7 @@ export const eventDataSchema = z.discriminatedUnion('kind', [
     project: short.optional(),
     codexVersion: z.string().max(100).optional(),
   }),
-  z.object({ kind: z.literal('progress'), text: message }),
+  z.object({ kind: z.literal('progress'), text: message, timeRemaining: z.string().max(240).optional() }),
   z.object({
     kind: z.literal('plan'),
     milestones: z.array(milestoneSchema).max(50),
@@ -92,6 +93,8 @@ export interface Task {
   status: Status;
   stage: string;
   latestProgress: string | null;
+  timeRemaining?: string | null;
+  timeRemainingAt?: string | null;
   milestones: z.infer<typeof milestoneSchema>[] | null;
   planSource?: 'native' | 'message' | null;
   progressRequested?: boolean;
@@ -161,6 +164,8 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
       status: 'running',
       stage: d.progressRequested ? 'Starting Codex · plan requested' : 'Starting Codex',
       latestProgress: null,
+      timeRemaining: null,
+      timeRemainingAt: null,
       milestones: null,
       progressRequested: d.progressRequested,
       input: null,
@@ -209,6 +214,8 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
       t.milestones = null;
       t.planSource = null;
       t.latestProgress = null;
+      t.timeRemaining = null;
+      t.timeRemainingAt = null;
       t.outcome = null;
       t.validation = null;
       t.input = null;
@@ -217,6 +224,8 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
     case 'progress':
       t.latestProgress = d.text;
       t.outcome = d.text;
+      t.timeRemaining = d.timeRemaining ?? extractTimeRemaining(d.text);
+      t.timeRemainingAt = t.timeRemaining ? event.at : null;
       break;
     case 'user-message':
       t.activityAt = event.at;

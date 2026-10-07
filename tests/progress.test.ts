@@ -14,6 +14,8 @@ import {
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { monitoredPrompt } from '../src/collector/progress-instructions.js';
+import { progressEvent } from '../src/collector/progress-event.js';
+import { extractTimeRemaining } from '../src/shared/time-remaining.js';
 import { ExecAdapter } from '../src/collector/adapter.js';
 import { Spool } from '../src/collector/spool.js';
 import { Store } from '../src/server/store.js';
@@ -60,6 +62,13 @@ test('native plans progress, survive duplicate delivery/restart, and reset for a
     emit(plan([true, false, false]));
     assert.equal(store.task(id)!.milestones!.filter((m) => m.completed).length, 1);
     assert.equal(store.task(id)!.stage, 'Next milestone: Fix');
+    emit({ kind: 'progress', text: 'Fixing it.\nTime remaining: 15–25 minutes' });
+    assert.equal(store.task(id)!.timeRemaining, '15–25 minutes');
+    assert.ok(store.task(id)!.timeRemainingAt);
+    emit({ kind: 'progress', text: 'A new finding requires more inspection.' });
+    assert.equal(store.task(id)!.timeRemaining, null, 'a new reply clears a stale estimate');
+    emit({ kind: 'progress', text: 'Fixing it.\nTime remaining: unknown — next checkpoint: after tests' });
+    assert.equal(store.task(id)!.timeRemaining, 'unknown — next checkpoint: after tests');
     store.ingest('local', [old]);
     assert.equal(store.task(id)!.milestones![0].completed, true);
     emit(plan([true, true, true]));
@@ -79,6 +88,8 @@ test('native plans progress, survive duplicate delivery/restart, and reset for a
     assert.equal(store.task(id)!.milestones, null);
     assert.equal(store.task(id)!.validation, null);
     assert.equal(store.task(id)!.latestProgress, null);
+    assert.equal(store.task(id)!.timeRemaining, null);
+    assert.equal(store.task(id)!.timeRemainingAt, null);
     assert.equal(store.task(id)!.outcome, null);
     assert.equal(store.task(id)!.progressRequested, true);
     assert.equal(store.task(id)!.status, 'running');
@@ -96,6 +107,33 @@ test('native plans progress, survive duplicate delivery/restart, and reset for a
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('time assessments come from explicit assistant lines, including long redacted replies', () => {
+  assert.equal(extractTimeRemaining('I may need 20 minutes.'), null);
+  assert.equal(extractTimeRemaining('**Time remaining:** 20–30 minutes'), '20–30 minutes');
+  assert.equal(
+    extractTimeRemaining('> Time remaining: 1 minute\n```\nTime remaining: 2 minutes\n```\nTime remaining: unknown — after inspection'),
+    'unknown — after inspection',
+  );
+  assert.equal(extractTimeRemaining('Time remaining: 10 minutes\nTime remaining: 5 minutes'), '5 minutes');
+  const message = 'a'.repeat(9000) + '\nTime remaining: about 30 minutes with private-path';
+  const event = progressEvent(message, (text) => text.replaceAll('private-path', '[REDACTED]'));
+  assert.equal(event.kind, 'progress');
+  if (event.kind === 'progress') {
+    assert.equal(event.text.length, 8000);
+    assert.equal(event.timeRemaining, 'about 30 minutes with [REDACTED]');
+    assert.ok(!JSON.stringify(event).includes('private-path'));
+  }
+  const adapter = new ExecAdapter();
+  assert.ok(
+    !adapter
+      .parse({
+        type: 'item.completed',
+        item: { type: 'command_execution', command: 'test', aggregated_output: 'Time remaining: 1 minute' },
+      })
+      .some((item) => item.kind === 'progress'),
+  );
 });
 
 test('malformed or empty plans and prose checklists cannot create milestone completion', () => {

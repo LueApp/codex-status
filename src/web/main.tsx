@@ -209,6 +209,10 @@ function TaskCard({
         <span className="eyebrow">CURRENT STAGE</span>
         <strong title={t.stage}>{t.stage}</strong>
       </div>
+      <div className="time-remaining" title={t.timeRemainingAt ? `Codex reported this at ${new Date(t.timeRemainingAt).toLocaleString()}` : 'Codex has not reported a time assessment for this run'}>
+        <span>TIME REMAINING · CODEX REPORT</span>
+        <strong>{t.timeRemaining ?? 'Not reported yet'}</strong>
+      </div>
       <p className="progress-text" title={t.latestProgress ?? undefined}>
         <Markdown inline>
           {t.latestProgress ?? 'Waiting for a meaningful progress update.'}
@@ -254,7 +258,7 @@ function TaskCard({
             <p>
               {t.progressRequested && t.status !== 'running'
                 ? 'Codex did not provide a structured plan.'
-                : 'No progress estimate available.'}
+                : 'No milestone report available.'}
             </p>
           </>
         )}
@@ -587,6 +591,13 @@ function TaskDetail({
               Working directory: <code>{task.workingDirectory ?? 'Not provided'}</code>
             </p>
             <dl>
+              <dt>Time remaining (Codex report)</dt>
+              <dd>
+                {task.timeRemaining ?? 'Not reported for this run'}
+                {task.timeRemainingAt && (
+                  <small> · reported {new Date(task.timeRemainingAt).toLocaleString()}</small>
+                )}
+              </dd>
               <dt>Input requested</dt>
               <dd>
                 {task.input ?? 'Not reported. Exec does not provide interactive approval prompts.'}

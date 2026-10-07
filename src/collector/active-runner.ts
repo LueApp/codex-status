@@ -6,6 +6,7 @@ import { sanitize } from './redact.js';
 import { Spool } from './spool.js';
 import { monitoredPrompt } from './progress-instructions.js';
 import { parsePlanReport } from './plan-report.js';
+import { progressEvent } from './progress-event.js';
 import { requestedModelSettings, takeModelFlag } from './model-flags.js';
 import type { EventData } from '../shared/events.js';
 import { sessionTitle } from '../shared/titles.js';
@@ -99,12 +100,11 @@ function appServerEvent(
               })),
             },
           ];
-          if (report.remainingText)
-            events.push({ kind: 'progress', text: redact(report.remainingText).slice(0, 8000) });
+          if (report.remainingText) events.push(progressEvent(report.remainingText, redact));
           return events;
         }
       }
-      return [{ kind: 'progress', text: str(item.text) }];
+      return [progressEvent(typeof item.text === 'string' ? item.text : '', redact)];
     }
     if (item.type === 'userMessage' && method === 'item/started') {
       const text = Array.isArray(item.content)

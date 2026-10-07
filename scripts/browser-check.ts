@@ -33,7 +33,7 @@ store.ingest('demo-studio', [
     at: new Date().toISOString(),
     data: {
       kind: 'progress',
-      text: '**Cache ready.** Checking `thumbnails` before the regression suite.',
+      text: '**Cache ready.** Checking `thumbnails` before the regression suite.\nTime remaining: 15–25 minutes',
     },
   },
 ]);
@@ -131,6 +131,7 @@ try {
   const card = page.locator('[data-task-id="d0000000-0000-4000-8000-000000000001"]');
   const initial = await card.boundingBox();
   await expect(card.locator('.progress-text strong')).toHaveText('Cache ready.');
+  await expect(card.locator('.time-remaining')).toContainText('15–25 minutes');
   const id = 'd0000000-0000-4000-8000-000000000001';
   const startSeq = store.task(id)!.lastSeq;
   const output =
@@ -162,6 +163,8 @@ try {
   expect(after?.height).toBe(initial?.height);
   await card.getByRole('button', { name: 'View details' }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(page.getByRole('dialog')).toContainText('Time remaining (Codex report)');
+  await expect(page.getByRole('dialog')).toContainText('15–25 minutes');
   await page.getByRole('tab', { name: 'commands', exact: true }).click();
   await expect(page.locator('.timeline-event')).toHaveCount(40);
   await expect(page.locator('.output').first()).toContainText('<script>');
