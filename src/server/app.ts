@@ -18,7 +18,7 @@ import { EXECUTION_BODY_LIMIT } from '../shared/attachments.js';
 import { Uploads, UploadError } from './uploads.js';
 import { uploadCreateSchema, uploadChunkSchema, UPLOAD_BODY_LIMIT } from '../shared/uploads.js';
 import { executionSchema } from '../shared/execution.js';
-import { Executions, type ExecutionConfig } from './execution.js';
+import { Executions, ExecutionCapacityError, type ExecutionConfig } from './execution.js';
 import { listDirectories, DirectoryError } from '../collector/working-directory.js';
 import { resumeMetadata } from '../collector/exec-runner.js';
 import {
@@ -347,8 +347,10 @@ export async function buildApp(config: AppConfig) {
     } catch (error) {
       if (error instanceof DirectoryError || error instanceof UploadError)
         return reply.code(400).send({ error: error.message });
+      if (error instanceof ExecutionCapacityError)
+        return reply.code(409).send({ error: error.message });
       return reply.code(409).send({
-        error: 'Launch conflict or two active runs. Check existing runs before retrying.',
+        error: 'Launch conflict. Check existing runs before retrying.',
       });
     }
   });

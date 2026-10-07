@@ -18,13 +18,22 @@ import { saveAttachments } from './attachments.js';
 
 export interface ExecutionConfig {
   enabled: boolean;
+  maxConcurrentRuns?: number;
   collectorId: string;
   collectorToken: string;
   spoolPath: string;
   machine: string;
   backendUrl: string;
 }
+export class ExecutionCapacityError extends Error {
+  constructor(limit: number) {
+    super(
+      `All ${limit} concurrent run slots are occupied on this machine. Wait for a run to finish or stop a run before retrying.`,
+    );
+  }
+}
 export class Executions {
+  private readonly maxConcurrentRuns: number;
   private children = new Set<ChildProcess>();
   private controls = new Map<
     string,
@@ -110,6 +119,9 @@ export class Executions {
     readonly config: ExecutionConfig,
     private changed: () => void = () => {},
   ) {
+    this.maxConcurrentRuns = config.maxConcurrentRuns ?? 8;
+    if (!Number.isSafeInteger(this.maxConcurrentRuns) || this.maxConcurrentRuns < 1)
+      throw new Error('MAX_CONCURRENT_RUNS must be a positive safe integer');
     store.db.exec(
       'CREATE TABLE IF NOT EXISTS executions (id TEXT PRIMARY KEY,digest TEXT NOT NULL,json TEXT NOT NULL)',
     );
@@ -155,7 +167,8 @@ export class Executions {
       if (existing.digest !== digest) throw new Error('Request ID conflict');
       return JSON.parse(existing.json as string) as ExecutionRecord;
     }
-    if (this.children.size >= 2) throw new Error('Two runs are already active on this machine');
+    if (this.children.size >= this.maxConcurrentRuns)
+      throw new ExecutionCapacityError(this.maxConcurrentRuns);
     let requestedDirectory = input.cwd;
     if (!requestedDirectory && input.mode === 'resume') {
       try {
@@ -176,7 +189,8 @@ export class Executions {
       if (raced.digest !== digest) throw new Error('Request ID conflict');
       return JSON.parse(raced.json as string) as ExecutionRecord;
     }
-    if (this.children.size >= 2) throw new Error('Two runs are already active on this machine');
+    if (this.children.size >= this.maxConcurrentRuns)
+      throw new ExecutionCapacityError(this.maxConcurrentRuns);
     const attachments = saveAttachments(this.config.spoolPath, input.attachments);
     if (input.uploadIds?.length) {
       const uploaded = new Uploads(this.store, this.config.spoolPath).references(input.uploadIds);

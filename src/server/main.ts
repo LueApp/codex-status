@@ -48,6 +48,10 @@ const { app, store } = await buildApp({
   pairingPath: process.env.PAIRING_PATH,
   execution: {
     enabled: process.env.EXECUTION_ENABLED === '1',
+    maxConcurrentRuns:
+      process.env.MAX_CONCURRENT_RUNS === undefined
+        ? undefined
+        : Number(process.env.MAX_CONCURRENT_RUNS),
     collectorId: process.env.LOCAL_COLLECTOR_ID ?? 'local',
     collectorToken: collectors[process.env.LOCAL_COLLECTOR_ID ?? 'local'] ?? '',
     spoolPath: resolve(process.env.SPOOL_PATH ?? './data/collector.sqlite'),
