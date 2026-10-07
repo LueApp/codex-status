@@ -197,6 +197,8 @@ try {
   await page.getByLabel('Your prompt', { exact: true }).fill('Verify the relay fixture.');
   await page.getByLabel('Model', { exact: true }).selectOption('fixture-model');
   await page.getByLabel('Reasoning level', { exact: true }).selectOption('high');
+  await expect(page.getByLabel('Fast mode', { exact: true })).toHaveValue('');
+  await page.getByLabel('Fast mode', { exact: true }).selectOption('fast');
   await page.getByRole('checkbox', { name: 'Bypass approvals and sandbox' }).check();
   await page.getByRole('checkbox', { name: 'Allow this run outside a Git repository' }).check();
   await page.getByRole('button', { name: 'Run task', exact: true }).click();
@@ -204,6 +206,7 @@ try {
   expect(calls()[0].args).toContain('--dangerously-bypass-approvals-and-sandbox');
   expect(calls()[0].args).toContain('model_reasoning_effort="high"');
   expect(calls()[0].cwd).toBe(dir);
+  expect(calls()[0].serviceTier).toBe('fast');
   await page.getByRole('button', { name: 'Close run form', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Phone relay fixture', exact: true })).toBeVisible({
     timeout: 10000,
@@ -240,6 +243,7 @@ try {
   await until(() => calls().length === 2, 'Phone did not resume the fixture session');
   expect(calls()[1].args).toContain('resume');
   expect(calls()[1].args).toContain(sessionId);
+  expect(calls()[1].serviceTier).toBe('fast');
   expect(calls()[1].args).toContain('--dangerously-bypass-approvals-and-sandbox');
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await until(
@@ -266,6 +270,8 @@ try {
   ).toBeVisible();
   await page.screenshot({ path: 'artifacts/reply-settings-mobile.png' });
   await page.getByText('Session settings', { exact: true }).click();
+  await expect(page.getByLabel('Fast mode', { exact: true })).toHaveValue('fast');
+  await page.getByLabel('Fast mode', { exact: true }).selectOption('default');
   await page.getByRole('checkbox', { name: 'Bypass approvals and sandbox' }).uncheck();
   await page.getByRole('checkbox', { name: 'Allow this run outside a Git repository' }).uncheck();
   await page.getByLabel('Sandbox', { exact: true }).selectOption('read-only');
@@ -277,6 +283,7 @@ try {
   expect(calls()[2].args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
   expect(calls()[2].args).not.toContain('--skip-git-repo-check');
   expect(calls()[2].args).toContain('read-only');
+  expect(calls()[2].serviceTier).toBeNull();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await until(
     () =>
@@ -290,8 +297,11 @@ try {
   await expect(
     page.getByText('Reply settings: Bypass off · Git check on · Read only', { exact: true }),
   ).toBeVisible();
+  await page.getByText('Session settings', { exact: true }).click();
+  await expect(page.getByLabel('Fast mode', { exact: true })).toHaveValue('default');
   await page.getByRole('button', { name: 'Close run form', exact: true }).click();
   await page.getByRole('button', { name: '+ New task', exact: true }).click();
+  await expect(page.getByLabel('Fast mode', { exact: true })).toHaveValue('');
   await expect(
     page.getByRole('checkbox', { name: 'Bypass approvals and sandbox' }),
   ).not.toBeChecked();

@@ -212,6 +212,7 @@ export class Executions {
         bypass: input.bypass,
         skipGitRepoCheck: input.skipGitRepoCheck ?? false,
         sandbox: input.sandbox,
+        ...(input.serviceTier ? { serviceTier: input.serviceTier } : {}),
       },
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     };
@@ -227,6 +228,7 @@ export class Executions {
       ...(input.objective ? ['--objective', input.objective] : []),
       ...(input.model ? ['--model', input.model] : []),
       ...(input.reasoningEffort ? ['--reasoning-effort', input.reasoningEffort] : []),
+      ...(input.serviceTier ? ['--service-tier', input.serviceTier] : []),
       '--',
       ...attachments.images.flatMap((path) => ['--image', path]),
       ...(input.skipGitRepoCheck ? ['--skip-git-repo-check'] : []),

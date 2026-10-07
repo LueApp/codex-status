@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { api } from './transport.js';
-import { fallbackEfforts, type ModelOptions } from '../shared/models.js';
+import { fallbackEfforts, type ModelOptions, type RunSettings } from '../shared/models.js';
 
 export function ModelControls({
   model,
   effort,
+  serviceTier,
+  onServiceTierChange,
   cwd,
   sessionId,
   disabled,
@@ -12,6 +14,8 @@ export function ModelControls({
 }: {
   model: string;
   effort: string;
+  serviceTier: NonNullable<RunSettings['requestedServiceTier']> | '';
+  onServiceTierChange: (value: NonNullable<RunSettings['requestedServiceTier']> | '') => void;
   cwd: string;
   sessionId?: string;
   disabled: boolean;
@@ -54,7 +58,7 @@ export function ModelControls({
   ];
   return (
     <fieldset className="model-controls" disabled={disabled}>
-      <legend>Model and reasoning</legend>
+      <legend>Model, reasoning and speed</legend>
       <div className="model-inputs">
         <label>
           Model
@@ -111,6 +115,22 @@ export function ModelControls({
           </select>
         </label>
       </div>
+      <label>
+        Fast mode
+        <select
+          aria-label="Fast mode"
+          value={serviceTier}
+          onChange={(e) => onServiceTierChange(e.target.value as typeof serviceTier)}
+        >
+          <option value="">Codex defaults</option>
+          <option value="fast">On</option>
+          <option value="default">Off</option>
+        </select>
+      </label>
+      <small>
+        Fast mode requests faster processing and may use more credits. Availability depends on your
+        model and account.
+      </small>
       {custom && (
         <label>
           Custom model ID
@@ -126,7 +146,7 @@ export function ModelControls({
       )}
       <p className="muted">
         {options
-          ? `Configured here: ${options.configured.model ?? 'model unspecified'} · reasoning ${options.configured.reasoningEffort ?? 'unspecified'}.`
+          ? `Configured here: ${options.configured.model ?? 'model unspecified'} · reasoning ${options.configured.reasoningEffort ?? 'unspecified'} · Fast mode ${options.configured.serviceTier === 'fast' || options.configured.serviceTier === 'priority' ? 'on' : options.configured.serviceTier ? options.configured.serviceTier : 'default'}.`
           : error
             ? 'Codex defaults remain available.'
             : 'Reading this machine’s Codex settings…'}

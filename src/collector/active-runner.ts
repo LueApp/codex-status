@@ -59,6 +59,7 @@ function settingsFromFlags(flags: string[]) {
       f.startsWith('--sandbox=') ||
       f.startsWith('--reasoning-effort=') ||
       f.startsWith('--model=') ||
+      f.startsWith('--config=') ||
       f.startsWith('-m') ||
       f.startsWith('-c')
     )
@@ -353,6 +354,9 @@ export async function runActive(options: {
           threadId: sessionId,
           cwd,
           ...(settings.model ? { model: settings.model } : {}),
+          ...(modelSettings.requestedServiceTier
+            ? { serviceTier: modelSettings.requestedServiceTier === 'fast' ? 'fast' : null }
+            : {}),
           approvalPolicy: 'never',
           sandbox: settings.sandbox,
           persistExtendedHistory: true,
@@ -360,6 +364,9 @@ export async function runActive(options: {
       : await rpc.request('thread/start', {
           cwd,
           ...(settings.model ? { model: settings.model } : {}),
+          ...(modelSettings.requestedServiceTier
+            ? { serviceTier: modelSettings.requestedServiceTier === 'fast' ? 'fast' : null }
+            : {}),
           approvalPolicy: 'never',
           sandbox: settings.sandbox,
           experimentalRawEvents: false,
@@ -373,6 +380,9 @@ export async function runActive(options: {
       modelSettings.observed = {
         model: typeof thread.model === 'string' ? thread.model : null,
         reasoningEffort: typeof thread.reasoningEffort === 'string' ? thread.reasoningEffort : null,
+        ...('serviceTier' in thread
+          ? { serviceTier: typeof thread.serviceTier === 'string' ? thread.serviceTier : null }
+          : {}),
         source: 'app-server',
         at: null,
         workingDirectory: cwd,
@@ -399,6 +409,9 @@ export async function runActive(options: {
         approvalPolicy: 'never',
         ...(settings.model ? { model: settings.model } : {}),
         ...(settings.effort ? { effort: settings.effort } : {}),
+        ...(modelSettings.requestedServiceTier
+          ? { serviceTier: modelSettings.requestedServiceTier === 'fast' ? 'fast' : null }
+          : {}),
       });
       turnId = turn.turn?.id ?? turnId;
       if (turnId && process.send && process.connected)

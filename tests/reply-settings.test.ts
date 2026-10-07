@@ -27,8 +27,18 @@ test('reply choices are session-local, survive restart, and retain explicit off 
   let pc = await buildApp(config);
   const session = randomUUID(),
     other = randomUUID();
-  const on: RunSettings = { bypass: true, skipGitRepoCheck: true, sandbox: 'workspace-write' };
-  const off: RunSettings = { bypass: false, skipGitRepoCheck: false, sandbox: 'read-only' };
+  const on: RunSettings = {
+    bypass: true,
+    skipGitRepoCheck: true,
+    sandbox: 'workspace-write',
+    serviceTier: 'fast',
+  };
+  const off: RunSettings = {
+    bypass: false,
+    skipGitRepoCheck: false,
+    sandbox: 'read-only',
+    serviceTier: 'default',
+  };
   const insert = (sessionId: string, runSettings?: RunSettings) => {
     const id = randomUUID();
     pc.store.db.prepare('INSERT INTO executions VALUES (?,?,?)').run(

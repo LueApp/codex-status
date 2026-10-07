@@ -173,6 +173,7 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
       bypass: true,
       model: 'fixture-model',
       reasoningEffort: 'high',
+      serviceTier: 'fast',
     };
     assert.equal(
       (
@@ -257,6 +258,7 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
     );
     assert.equal((await app.inject({ url: '/api/auth', headers })).json().canConfigureModels, true);
     assert.equal(options.json().configured.model, 'fixture-custom');
+    assert.equal(options.json().configured.serviceTier, 'fast');
     assert.ok(!options.body.includes('must-not-leak'));
     assert.equal(
       (
@@ -321,6 +323,7 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
       bypass: true,
       skipGitRepoCheck: true,
       sandbox: 'workspace-write',
+      serviceTier: 'fast',
     });
     assert.equal((await app.inject({ url: settingsUrl })).statusCode, 401);
     assert.equal(
@@ -333,6 +336,7 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
       .split('\n')
       .map((v) => JSON.parse(v));
     assert.equal(calls.length, 1);
+    assert.equal(calls[0].serviceTier, 'fast');
     assert.equal(calls[0].cwd, project);
     assert.equal(calls[0].args[calls[0].args.indexOf('-C') + 1], project);
     renameSync(project, join(dir, 'moved-project'));
@@ -371,6 +375,7 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
       prompt: 'REQUIRE_GIT_CHECK',
       bypass: false,
       skipGitRepoCheck: false,
+      serviceTier: 'default',
     };
     await app.inject({ method: 'POST', url: '/api/executions', headers, payload: outsideGit });
     for (let i = 0; i < 100; i++) {
@@ -400,11 +405,13 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
     assert.equal(execution.status, 'ended');
     assert.equal(execution.turnStarted, true);
     const gitCall = JSON.parse(readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n').at(-1)!);
+    assert.equal(gitCall.serviceTier, null, 'Off clears the tier on a resumed session');
     assert.ok(!gitCall.args.includes('--dangerously-bypass-approvals-and-sandbox'));
     assert.deepEqual((await app.inject({ url: settingsUrl, headers })).json().replySettings, {
       bypass: false,
       skipGitRepoCheck: true,
       sandbox: 'workspace-write',
+      serviceTier: 'default',
     });
     assert.equal(
       (

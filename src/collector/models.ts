@@ -43,6 +43,10 @@ export async function modelOptions(input: {
     ).success
       ? config.config.model_reasoning_effort
       : null;
+    result.configured.serviceTier =
+      typeof config?.config?.service_tier === 'string'
+        ? config.config.service_tier.slice(0, 32)
+        : null;
     let cursor: string | null = null;
     const seen = new Set<string>();
     do {

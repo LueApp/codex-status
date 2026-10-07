@@ -12,6 +12,7 @@ import type { UploadedTransfer } from '../shared/uploads.js';
 import type { Attachment } from '../shared/attachments.js';
 import { DirectoryField } from './DirectoryField.js';
 import { rememberDirectory } from './recent-directories.js';
+import type { RunSettings as ModelRunSettings } from '../shared/models.js';
 export interface ResumeTarget {
   sessionId?: string;
   title?: string;
@@ -50,6 +51,9 @@ export function RunForm({
     [sandbox, setSandbox] = useState('workspace-write');
   const [model, setModel] = useState(target.model ?? ''),
     [effort, setEffort] = useState(target.reasoningEffort ?? '');
+  const [serviceTier, setServiceTier] = useState<
+    NonNullable<ModelRunSettings['requestedServiceTier']> | ''
+  >('');
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [record, setRecord] = useState<ExecutionRecord | null>(null);
@@ -76,6 +80,7 @@ export function RunForm({
         setBypass(saved?.bypass ?? false);
         setSkipGitRepoCheck(saved?.skipGitRepoCheck ?? false);
         setSandbox(saved?.sandbox ?? 'workspace-write');
+        setServiceTier(saved?.serviceTier ?? '');
         setSettingsReady(true);
       })
       .catch(() => {
@@ -204,6 +209,11 @@ export function RunForm({
         <ModelControls
           model={model}
           effort={effort}
+          serviceTier={serviceTier}
+          onServiceTierChange={(value) => {
+            setServiceTier(value);
+            requestId.current = crypto.randomUUID();
+          }}
           cwd={cwd}
           sessionId={target.sessionId}
           disabled={busy || !!record}
@@ -341,6 +351,7 @@ export function RunForm({
                     sandbox,
                     model: auth.canConfigureModels ? model || undefined : undefined,
                     reasoningEffort: auth.canConfigureModels ? effort || undefined : undefined,
+                    serviceTier: auth.canConfigureModels ? serviceTier || undefined : undefined,
                   }),
                 });
                 if (!target.sessionId && !['failed', 'unknown'].includes(result.status))

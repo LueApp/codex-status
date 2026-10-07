@@ -1,4 +1,9 @@
-import { modelIdSchema, effortSchema, type RunSettings } from '../shared/models.js';
+import {
+  modelIdSchema,
+  effortSchema,
+  serviceTierSchema,
+  type RunSettings,
+} from '../shared/models.js';
 
 export function takeModelFlag(flags: string[]) {
   let model: string | undefined;
@@ -16,6 +21,7 @@ export function requestedModelSettings(flags: string[]): RunSettings {
   const { model } = takeModelFlag(flags);
   let configModel: string | null = null,
     reasoning: string | null = null;
+  let serviceTier: RunSettings['requestedServiceTier'];
   for (let i = 0; i < flags.length; i++) {
     const flag = flags[i];
     const assignment =
@@ -40,10 +46,15 @@ export function requestedModelSettings(flags: string[]): RunSettings {
       configModel = modelIdSchema.safeParse(value).success ? (value as string) : null;
     if (key === 'model_reasoning_effort')
       reasoning = effortSchema.safeParse(value).success ? (value as string) : null;
+    if (key === 'service_tier') {
+      // Codex's priority spelling is an alias for Fast mode.
+      serviceTier = serviceTierSchema.parse(value === 'priority' ? 'fast' : value);
+    }
   }
   return {
     requestedModel: model ?? configModel,
     requestedReasoningEffort: reasoning,
+    ...(serviceTier ? { requestedServiceTier: serviceTier } : {}),
     observed: null,
   };
 }

@@ -10,7 +10,7 @@ import { resumeMetadata } from './exec-runner.js';
 import { runActive } from './active-runner.js';
 import { SessionCatalog } from './catalog.js';
 import { historyJobSchema } from '../shared/sessions.js';
-import { modelIdSchema, effortSchema } from '../shared/models.js';
+import { modelIdSchema, effortSchema, serviceTierSchema } from '../shared/models.js';
 import { workingDirectory, DirectoryError } from './working-directory.js';
 import { promptTitle } from '../shared/titles.js';
 
@@ -37,6 +37,7 @@ async function main() {
       prompt: { type: 'string' },
       model: { type: 'string', short: 'm' },
       'reasoning-effort': { type: 'string' },
+      'service-tier': { type: 'string' },
       'dangerously-bypass-approvals-and-sandbox': { type: 'boolean' },
       'skip-git-repo-check': { type: 'boolean' },
       'prompt-file': { type: 'string' },
@@ -56,6 +57,11 @@ async function main() {
     codexFlags.push('--dangerously-bypass-approvals-and-sandbox');
   if (values['skip-git-repo-check']) codexFlags.push('--skip-git-repo-check');
   if (values.model) codexFlags.push('--model', modelIdSchema.parse(values.model));
+  if (values['service-tier'])
+    codexFlags.push(
+      '-c',
+      `service_tier=${JSON.stringify(serviceTierSchema.parse(values['service-tier']))}`,
+    );
   if (values['reasoning-effort'])
     codexFlags.push(
       '-c',

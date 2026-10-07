@@ -10,6 +10,7 @@ if (args[0] === 'app-server') {
   let cwd = process.env.CODEX_STATUS_FIXTURE_CWD;
   let sandbox;
   let selectedModel;
+  let selectedServiceTier;
   let resumed = false;
   let activeTurn = null;
   let activePrompt = '';
@@ -27,6 +28,11 @@ if (args[0] === 'app-server') {
     activePrompt = text;
     const model = params.model ?? selectedModel;
     const effort = params.effort;
+    const serviceTier = Object.hasOwn(params, 'serviceTier')
+      ? params.serviceTier
+      : selectedServiceTier;
+    if (serviceTier !== undefined && serviceTier !== null && serviceTier !== 'fast')
+      throw new Error('Unsupported fixture service tier');
     const imageInputs = (params.input ?? []).filter((entry) => entry.type === 'localImage');
     const callArgs = ['exec', ...(resumed ? ['resume', threadId] : []), '-C', cwd];
     if (model) callArgs.push('--model', model);
@@ -40,6 +46,7 @@ if (args[0] === 'app-server') {
         process.env.CODEX_STATUS_FIXTURE_RECORD,
         JSON.stringify({
           args: callArgs,
+          ...(serviceTier !== undefined ? { serviceTier } : {}),
           cwd,
           promptHash: createHash('sha256').update(text).digest('hex'),
           progressRequested: text.endsWith('</codex_status_reporting>'),
@@ -83,6 +90,7 @@ if (args[0] === 'app-server') {
           config: {
             model: 'fixture-custom',
             model_reasoning_effort: 'high',
+            service_tier: 'fast',
             api_key: 'must-not-leak',
           },
         });
@@ -97,11 +105,13 @@ if (args[0] === 'app-server') {
         cwd = params.cwd ?? cwd;
         sandbox = params.sandbox;
         selectedModel = params.model ?? 'fixture-model';
+        selectedServiceTier = params.serviceTier;
         resumed = false;
         respond(request, {
           thread: { id: threadId, cwd, name: 'Fixture task' },
           model: params.model ?? 'fixture-model',
           reasoningEffort: null,
+          ...(selectedServiceTier !== undefined ? { serviceTier: selectedServiceTier } : {}),
         });
         send({
           method: 'thread/started',
@@ -113,11 +123,13 @@ if (args[0] === 'app-server') {
         cwd = params.cwd ?? cwd;
         sandbox = params.sandbox;
         selectedModel = params.model ?? 'fixture-model';
+        selectedServiceTier = params.serviceTier;
         resumed = true;
         respond(request, {
           thread: { id: threadId, cwd, name: 'Fixture saved session', turns: [] },
           model: params.model ?? 'fixture-model',
           reasoningEffort: null,
+          ...(selectedServiceTier !== undefined ? { serviceTier: selectedServiceTier } : {}),
         });
         break;
       case 'turn/start': {

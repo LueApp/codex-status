@@ -14,6 +14,32 @@ import { execArguments } from '../src/collector/exec-runner.js';
 import { executionSchema } from '../src/shared/execution.js';
 import { reduceTask, type TaskEvent } from '../src/shared/events.js';
 
+test('Fast mode validates overrides and leaves old requests at Codex defaults', () => {
+  const base = { id: randomUUID(), mode: 'new', cwd: '/tmp', prompt: 'test' };
+  assert.equal(executionSchema.parse(base).serviceTier, undefined);
+  for (const serviceTier of ['fast', 'default'])
+    assert.equal(executionSchema.parse({ ...base, serviceTier }).serviceTier, serviceTier);
+  for (const serviceTier of ['priority', 'invalid', true, null])
+    assert.equal(executionSchema.safeParse({ ...base, serviceTier }).success, false);
+  for (const flags of [
+    ['-c', 'service_tier="fast"'],
+    ['--config=service_tier="fast"'],
+    ["-cservice_tier='priority'"],
+  ])
+    assert.equal(requestedModelSettings(flags).requestedServiceTier, 'fast');
+  assert.equal(
+    requestedModelSettings(['-c', 'service_tier="default"']).requestedServiceTier,
+    'default',
+  );
+  assert.equal(requestedModelSettings([]).requestedServiceTier, undefined);
+  assert.throws(() => requestedModelSettings(['-c', 'service_tier="invalid"']));
+  assert.equal(
+    requestedModelSettings(['-c', 'service_tier="fast"', '-c', 'service_tier="default"'])
+      .requestedServiceTier,
+    'default',
+  );
+});
+
 test('model overrides occupy the exec resume options and retain reasoning config/bypass', () => {
   for (const flags of [['-m', 'model-one'], ['--model=model-one'], ['-mmodel-one']]) {
     const args = execArguments(

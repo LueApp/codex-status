@@ -24,12 +24,24 @@ export function ModelSettings({
           <dd>{settings.requestedModel ?? 'Codex default (no override)'}</dd>
           <dt>Requested reasoning</dt>
           <dd>{settings.requestedReasoningEffort ?? 'Codex default (no override)'}</dd>
+          <dt>Requested Fast mode</dt>
+          <dd>
+            {settings.requestedServiceTier === 'fast'
+              ? 'On'
+              : settings.requestedServiceTier === 'default'
+                ? 'Off'
+                : 'Codex default (no override)'}
+          </dd>
         </>
       )}
       <dt>Last recorded model</dt>
       <dd>{observed?.model ?? 'Not available'}</dd>
       <dt>Last recorded reasoning</dt>
       <dd>{observed?.reasoningEffort ?? 'Not available'}</dd>
+      <dt>Last recorded service tier</dt>
+      <dd>
+        {observed?.serviceTier === null ? 'Standard' : (observed?.serviceTier ?? 'Not available')}
+      </dd>
       <dt>Settings source</dt>
       <dd>
         {observed
