@@ -458,8 +458,12 @@ try {
   await expect(page.getByLabel('Model', { exact: true })).toHaveValue('fixture-current');
   await expect(page.getByLabel('Reasoning level', { exact: true })).toHaveValue('high');
   await expect(
-    page.getByText('Configured here: fixture-current · reasoning high.', { exact: true }),
+    page.getByText('Configured here: fixture-current · reasoning high · Fast mode default.', {
+      exact: true,
+    }),
   ).toBeVisible();
+  await expect(page.getByLabel('Fast mode', { exact: true })).toHaveValue('');
+  await page.getByLabel('Fast mode', { exact: true }).selectOption('fast');
   await page.getByLabel('Model', { exact: true }).selectOption('fixture-model');
   await expect(page.getByLabel('Reasoning level', { exact: true })).toHaveValue('medium');
   expect(
@@ -477,6 +481,7 @@ try {
   expect(launches.at(-1).prompt).toBe('Continue directly from Overview');
   expect(launches.at(-1).model).toBe('fixture-model');
   expect(launches.at(-1).reasoningEffort).toBe('high');
+  expect(launches.at(-1).serviceTier).toBe('fast');
   await overviewTask.getByRole('button', { name: 'View details', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Follow up', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(1);
@@ -589,6 +594,8 @@ try {
   await page.getByLabel('Model', { exact: true }).selectOption('__custom');
   await page.getByLabel('Custom model ID', { exact: true }).fill('provider/custom-model');
   await page.getByLabel('Reasoning level', { exact: true }).selectOption('low');
+  await expect(page.getByLabel('Fast mode', { exact: true })).toHaveValue('');
+  await page.getByLabel('Fast mode', { exact: true }).selectOption('default');
   await page.getByRole('checkbox', { name: 'Bypass approvals and sandbox' }).check();
   await page.getByRole('button', { name: 'Run task', exact: true }).click();
   await expect(page.getByText('Run accepted', { exact: true })).toBeVisible();
@@ -597,6 +604,7 @@ try {
   expect(launches.at(-1).bypass).toBe(true);
   expect(launches.at(-1).model).toBe('provider/custom-model');
   expect(launches.at(-1).reasoningEffort).toBe('low');
+  expect(launches.at(-1).serviceTier).toBe('default');
   await page.getByRole('button', { name: 'Close run form', exact: true }).click();
   await page.getByRole('button', { name: '+ New task', exact: true }).click();
   await page.getByRole('button', { name: '/work/project with spaces', exact: true }).click();
@@ -651,6 +659,7 @@ try {
     ),
   ).toBeVisible();
   await expect(page.getByLabel('Model', { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel('Fast mode', { exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Close run form', exact: true }).click();
   await page.getByRole('button', { name: '+ New task', exact: true }).click();
   await expect(page.getByText('Recent locations', { exact: true })).toBeVisible();
@@ -666,6 +675,7 @@ try {
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(launches.at(-1).model).toBeUndefined();
   expect(launches.at(-1).reasoningEffort).toBeUndefined();
+  expect(launches.at(-1).serviceTier).toBeUndefined();
   expect(errors).toEqual([]);
   console.log(
     'Public-site browser PASS: no-bridge guidance, denied installation, approved hash-checked deployment contract, one-use pairing, cross-origin SSE/password connection, new/resume forms, mobile layout and no credentials in persistent storage. Native deployment and Codex execution were mocked in this browser check.',
