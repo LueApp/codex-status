@@ -13,6 +13,7 @@ import {
 import './style.css';
 import './landing.css';
 import { api, subscribe, clearSession, target, setTarget, type AuthState } from './transport.js';
+import { recoverAuthentication } from './auth-recovery.js';
 import { Landing } from './Landing.js';
 import { Markdown } from './Markdown.js';
 import { RemotePanel } from './RemoteControl.js';
@@ -701,6 +702,7 @@ function App() {
   const [setup, setSetup] = useState(false);
   const previousTarget = useRef(target());
   const [connectionVersion, setConnectionVersion] = useState(0);
+  const [authCheckVersion, setAuthCheckVersion] = useState(0);
   const [launch, setLaunch] = useState<ResumeTarget | null>(null);
   const [replySentAt, setReplySentAt] = useState(0);
   const [reviewBusy, setReviewBusy] = useState<string | null>(null);
@@ -723,18 +725,18 @@ function App() {
       });
     return () => abort.abort();
   }, [selected, snapshot?.tasks]);
-  const checkAuth = () => {
-    api<AuthState>('/api/auth')
-      .then((next) => {
+  const checkAuth = () => setAuthCheckVersion((version) => version + 1);
+  useEffect(() => {
+    if (setup) return;
+    return recoverAuthentication(
+      (next) => {
         if (!next.authenticated) clearSession();
         setAuth(next);
-      })
-      .catch(() => {
-        setFeed('reconnecting');
-        setSetup(true);
-      });
-  };
-  useEffect(checkAuth, []);
+      },
+      () => setFeed('reconnecting'),
+      () => setSetup(true),
+    );
+  }, [setup, connectionVersion, authCheckVersion]);
   useEffect(() => {
     const id = setInterval(() => setClock(Date.now()), 1000);
     return () => clearInterval(id);
@@ -755,7 +757,7 @@ function App() {
       checkAuth,
       desktopNotifications,
     );
-  }, [auth?.authenticated, setup, connectionVersion, desktopNotifications]);
+  }, [auth, setup, connectionVersion, desktopNotifications]);
   if (setup || (auth && !auth.authenticated))
     return (
       <Landing
@@ -798,8 +800,9 @@ function App() {
       <div className="loading-screen">
         {feed === 'reconnecting' ? (
           <>
-            <p>Dashboard unavailable.</p>
+            <p>Reconnecting to your dashboard automatically…</p>
             <button onClick={checkAuth}>Retry connection</button>
+            <button onClick={() => setSetup(true)}>Connect a different machine</button>
           </>
         ) : (
           'Connecting to your dashboard…'

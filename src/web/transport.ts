@@ -154,7 +154,9 @@ export function subscribe(
     return subscribeRemote(onEvent, onState, onAuthLost, backgroundUpdates);
   let stopped = false,
     active: AbortController | null = null,
-    lastMessage = Date.now();
+    lastMessage = Date.now(),
+    wakeAfterFlight = false,
+    timer: ReturnType<typeof setTimeout> | undefined;
   const offline = () => {
     active?.abort();
     onState('reconnecting');
@@ -162,61 +164,91 @@ export function subscribe(
   const watchdog = setInterval(() => {
     if (Date.now() - lastMessage > 45000) active?.abort();
   }, 5000);
-  window.addEventListener('offline', offline);
-  void (async () => {
-    while (!stopped) {
-      active = new AbortController();
-      lastMessage = Date.now();
-      try {
-        if (!navigator.onLine) throw new Error('Offline');
-        const response = await request('/api/events', {
-          headers: { Accept: 'text/event-stream' },
-          signal: active.signal,
-        });
-        if (response.status === 401) {
-          onAuthLost();
-          break;
-        }
-        if (!response.ok || !response.body) throw new Error('Stream unavailable');
-        const reader = response.body.getReader(),
-          decoder = new TextDecoder();
-        let buffer = '';
-        while (!stopped) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          lastMessage = Date.now();
-          buffer += decoder.decode(value, { stream: true });
-          if (buffer.length > 64 * 1024 * 1024) throw new Error('Snapshot too large');
-          let end;
-          while ((end = buffer.indexOf('\n\n')) >= 0) {
-            const block = buffer.slice(0, end);
-            buffer = buffer.slice(end + 2);
-            let event = 'message';
-            const data = [];
-            for (const line of block.split('\n')) {
-              if (line.startsWith('event:')) event = line.slice(6).trim();
-              if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
-            }
-            if (data.length) {
-              onEvent(event, data.join('\n'));
-              onState('live');
-            }
+  const connect = async () => {
+    if (stopped || active) return;
+    const controller = new AbortController();
+    active = controller;
+    lastMessage = Date.now();
+    try {
+      if (!navigator.onLine) throw new Error('Offline');
+      const response = await request('/api/events', {
+        headers: { Accept: 'text/event-stream' },
+        signal: controller.signal,
+      });
+      if (stopped || controller.signal.aborted) return;
+      if (response.status === 401) {
+        stopped = true;
+        onAuthLost();
+        return;
+      }
+      if (!response.ok || !response.body) throw new Error('Stream unavailable');
+      const reader = response.body.getReader(),
+        decoder = new TextDecoder();
+      let buffer = '';
+      while (!stopped && !controller.signal.aborted) {
+        const { value, done } = await reader.read();
+        if (done || stopped || controller.signal.aborted) break;
+        lastMessage = Date.now();
+        buffer += decoder.decode(value, { stream: true });
+        if (buffer.length > 64 * 1024 * 1024) throw new Error('Snapshot too large');
+        let end;
+        while ((end = buffer.indexOf('\n\n')) >= 0) {
+          const block = buffer.slice(0, end);
+          buffer = buffer.slice(end + 2);
+          let event = 'message';
+          const data = [];
+          for (const line of block.split('\n')) {
+            if (line.startsWith('event:')) event = line.slice(6).trim();
+            if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
+          }
+          if (data.length) {
+            onEvent(event, data.join('\n'));
+            onState('live');
           }
         }
-      } catch {
-        /* Keep the last snapshot while reconnecting. */
       }
+    } catch {
+      /* Keep the last snapshot while reconnecting. */
+    } finally {
+      active = null;
       if (!stopped) {
         onState('reconnecting');
-        await new Promise((r) => setTimeout(r, 2000));
+        if (wakeAfterFlight) {
+          wakeAfterFlight = false;
+          void connect();
+        } else timer = setTimeout(connect, 2000);
       }
     }
-  })();
+  };
+  const wake = () => {
+    if (stopped) return;
+    clearTimeout(timer);
+    if (active) {
+      if (Date.now() - lastMessage > 45000) {
+        wakeAfterFlight = true;
+        active.abort();
+      }
+    } else void connect();
+  };
+  const visible = () => {
+    if (!document.hidden) wake();
+  };
+  window.addEventListener('offline', offline);
+  window.addEventListener('online', wake);
+  window.addEventListener('focus', visible);
+  window.addEventListener('pageshow', visible);
+  document.addEventListener('visibilitychange', visible);
+  void connect();
   return () => {
     stopped = true;
+    clearTimeout(timer);
     active?.abort();
     clearInterval(watchdog);
     window.removeEventListener('offline', offline);
+    window.removeEventListener('online', wake);
+    window.removeEventListener('focus', visible);
+    window.removeEventListener('pageshow', visible);
+    document.removeEventListener('visibilitychange', visible);
   };
 }
 

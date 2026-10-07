@@ -178,6 +178,8 @@ Run `npm run build && npm run test:progress -- --service-env` for the opt-in rea
 
 Collector heartbeats are independent of task activity: normally every ten seconds, with a 35-second freshness threshold. Browser SSE connectivity is shown independently and reconnects with a persisted snapshot. Elapsed time is wall time from first monitored start to last recorded end; resumed tasks include intervening pauses. No progress percentages, estimates or success are inferred.
 
+Temporary service failures retry automatically while preserving the current session and dashboard state. Returning to the tab or restoring network connectivity triggers another connection attempt, and stale streams are replaced after computer sleep. Expired sessions still require signing in or pairing again.
+
 After reviewing an outcome, optionally record it locally:
 
 ```bash
