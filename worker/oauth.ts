@@ -13,6 +13,7 @@ import {
   readCookie,
   type Env,
 } from './common.js';
+import { sessionLifetimeSeconds } from '../src/shared/session.js';
 
 export async function oauth(req: Request, env: Env): Promise<Response> {
   assertConfigured(env);
@@ -132,11 +133,11 @@ export async function oauth(req: Request, env: Env): Promise<Response> {
       env.ACCOUNT_DB.prepare('INSERT INTO sessions VALUES (?,?,?)').bind(
         await hash(raw),
         id,
-        Date.now() + 43200000,
+        Date.now() + sessionLifetimeSeconds * 1000,
       ),
     ]);
     const responseHeaders = new Headers({ ...headers, Location: '/#remote' });
-    responseHeaders.append('Set-Cookie', cookie(env, 'account', raw, 43200));
+    responseHeaders.append('Set-Cookie', cookie(env, 'account', raw, sessionLifetimeSeconds));
     responseHeaders.append('Set-Cookie', cookie(env, 'oauth', '', 0, true));
     return new Response(null, { status: 302, headers: responseHeaders });
   } catch {

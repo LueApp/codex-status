@@ -99,6 +99,7 @@ test(
       );
       const set = accepted.headers.getSetCookie().find((c) => c.startsWith('dev_codex_account='))!;
       assert.match(set, /HttpOnly; SameSite=Strict/);
+      assert.match(set, /Max-Age=2592000/);
       const cookie = set.split(';')[0];
       assert.equal(
         (await (await read(r.origin, '/remote/account', cookie)).json()).user.id,
@@ -124,6 +125,94 @@ test(
     }
   },
 );
+test(
+  'account sessions renew in the browser and database without reviving expired or signed-out sessions',
+  { timeout: 30000 },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'codex-account-renew-'));
+    const g = githubFixture(),
+      r = await localRelay(dir, g);
+    try {
+      const cookie = await login(r.origin, g, alice);
+      const sessionHash = digest(cookie.split('=')[1]);
+      const record = () =>
+        r.db
+          .prepare('SELECT expires_at FROM sessions WHERE hash=?')
+          .bind(sessionHash)
+          .first<{ expires_at: number }>();
+      assert.ok((await record())!.expires_at > Date.now() + 29 * 86400000);
+      const fresh = await read(r.origin, '/remote/account', cookie);
+      assert.equal(fresh.headers.get('set-cookie'), null);
+      await r.db
+        .prepare('UPDATE sessions SET expires_at=? WHERE hash=?')
+        .bind(Date.now() + 3600000, sessionHash)
+        .run();
+      const renewed = await read(r.origin, '/remote/account', cookie);
+      assert.equal((await renewed.json()).user.id, 'github:101');
+      assert.match(
+        renewed.headers.get('set-cookie')!,
+        /HttpOnly; SameSite=Strict; Max-Age=2592000/,
+      );
+      assert.equal(renewed.headers.get('set-cookie')!.split(';')[0], cookie);
+      assert.ok((await record())!.expires_at > Date.now() + 29 * 86400000);
+      assert.equal(
+        (await read(r.origin, '/remote/account', cookie)).headers.get('set-cookie'),
+        null,
+      );
+      await r.db.prepare('UPDATE sessions SET expires_at=0 WHERE hash=?').bind(sessionHash).run();
+      const expired = await read(r.origin, '/remote/account', cookie);
+      assert.equal((await expired.json()).user, null);
+      assert.equal(expired.headers.get('set-cookie'), null);
+      assert.equal((await record())!.expires_at, 0);
+      const next = await login(r.origin, g, alice);
+      const signedOut = await post(r.origin, '/auth/logout', {}, next);
+      assert.equal(signedOut.status, 200);
+      assert.match(signedOut.headers.get('set-cookie')!, /Max-Age=0/);
+      assert.equal((await (await read(r.origin, '/remote/account', next)).json()).user, null);
+    } finally {
+      await r.mf.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'remote dashboard requests renew the account session while ownership and expiry still apply',
+  { timeout: 30000 },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'codex-remote-renew-'));
+    const g = githubFixture(),
+      r = await localRelay(dir, g),
+      pc = await buildApp(base());
+    try {
+      await pc.app.listen({ host: '127.0.0.1', port: 0 });
+      const cookie = await login(r.origin, g, alice),
+        id = await pair(pc, r.origin, cookie);
+      const sessionHash = digest(cookie.split('=')[1]);
+      await r.db
+        .prepare('UPDATE sessions SET expires_at=? WHERE hash=?')
+        .bind(Date.now() + 3600000, sessionHash)
+        .run();
+      const response = await read(r.origin, control(id), cookie);
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get('set-cookie')!, /Max-Age=2592000/);
+      const record = await r.db
+        .prepare('SELECT expires_at FROM sessions WHERE hash=?')
+        .bind(sessionHash)
+        .first<{ expires_at: number }>();
+      assert.ok(record!.expires_at > Date.now() + 29 * 86400000);
+      await r.db.prepare('UPDATE sessions SET expires_at=0 WHERE hash=?').bind(sessionHash).run();
+      const expired = await read(r.origin, control(id), cookie);
+      assert.equal(expired.status, 401);
+      assert.equal(expired.headers.get('set-cookie'), null);
+    } finally {
+      await pc.app.close();
+      await r.mf.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 test(
   'pairing requires account claim and explicit local approval; wrong owners, replay and expired codes fail',
   { timeout: 30000 },

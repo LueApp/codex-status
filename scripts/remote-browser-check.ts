@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { buildApp, type AppConfig } from '../src/server/app.js';
 import { SessionStore } from '../src/server/sessions.js';
@@ -179,10 +179,32 @@ try {
   await expect(
     page.getByRole('button', { name: 'Open Browser fixture PC', exact: true }),
   ).toBeVisible();
+  const accountCookie = (await phone.cookies()).find(
+    (cookie) => cookie.name === 'dev_codex_account',
+  )!;
+  expect(accountCookie.expires).toBeGreaterThan(Date.now() / 1000 + 29 * 86400);
+  // A failed status request must preserve the account already shown in this tab.
+  await page.route(`${relay.origin}/remote/status`, (route) => route.abort(), { times: 1 });
+  const failedStatus = page.waitForEvent('requestfailed', {
+    predicate: (request) => request.url() === `${relay.origin}/remote/status`,
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await failedStatus;
+  await page.waitForTimeout(100);
+  await expect(page.getByText('@alice', { exact: true })).toBeVisible();
+  await expect(
+    page.getByText('Account sign-in is not configured on this website yet.'),
+  ).toHaveCount(0);
   await page.screenshot({ path: 'artifacts/account-phone-machines.png' });
   await page.getByRole('button', { name: 'Open Browser fixture PC', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
   await expect(page.locator('.feed-status')).toHaveText('Updates every 5 seconds');
+  // Simulate an older account session approaching its 12-hour deadline.
+  const accountHash = createHash('sha256').update(accountCookie.value).digest('hex');
+  await relay.db
+    .prepare('UPDATE sessions SET expires_at=? WHERE hash=?')
+    .bind(Date.now() + 3600000, accountHash)
+    .run();
   await expect(
     page.getByText(
       'Dashboard connection interrupted. Showing the last received state while reconnecting.',
@@ -191,6 +213,18 @@ try {
   ).toHaveCount(0);
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
+  await expect
+    .poll(
+      async () =>
+        (await relay.db
+          .prepare('SELECT expires_at FROM sessions WHERE hash=?')
+          .bind(accountHash)
+          .first<{ expires_at: number }>())!.expires_at,
+    )
+    .toBeGreaterThan(Date.now() + 29 * 86400000);
+  expect(
+    (await phone.cookies()).find((cookie) => cookie.name === 'dev_codex_account')!.expires,
+  ).toBeGreaterThan(Date.now() / 1000 + 29 * 86400);
   await page.getByRole('button', { name: '+ New task', exact: true }).click();
   await page.getByLabel('Task title', { exact: true }).fill('Phone relay fixture');
   await page.getByLabel('Working directory', { exact: true }).fill(dir);

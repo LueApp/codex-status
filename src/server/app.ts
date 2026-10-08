@@ -14,6 +14,7 @@ import { Store } from './store.js';
 import { SessionStore } from './sessions.js';
 import { consumePairing, approvedPairingOrigin } from './pairing.js';
 import { serviceOrigin } from '../shared/connection.js';
+import { sessionLifetimeSeconds, sessionRenewalHeader } from '../shared/session.js';
 import { EXECUTION_BODY_LIMIT } from '../shared/attachments.js';
 import { Uploads, UploadError } from './uploads.js';
 import { uploadCreateSchema, uploadChunkSchema, UPLOAD_BODY_LIMIT } from '../shared/uploads.js';
@@ -41,6 +42,8 @@ export interface AppConfig extends AuthConfig {
   execution?: ExecutionConfig;
 }
 export async function buildApp(config: AppConfig) {
+  const sessionCookie = (token: string) =>
+    `dashboard_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${sessionLifetimeSeconds}${config.secureCookie ? '; Secure' : ''}`;
   const app = Fastify({ logger: false, bodyLimit: 1024 * 1024, requestTimeout: 15000 });
   const store = new Store(config.dbPath);
   const sessions = new SessionStore(store);
@@ -131,6 +134,7 @@ export async function buildApp(config: AppConfig) {
         .header('Vary', 'Origin')
         .header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
         .header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Codex-Status')
+        .header('Access-Control-Expose-Headers', sessionRenewalHeader)
         .header('Access-Control-Allow-Private-Network', 'true');
     }
     if (req.method === 'OPTIONS') return reply.code(204).send();
@@ -153,7 +157,13 @@ export async function buildApp(config: AppConfig) {
       (req as typeof req & { collectorId: string }).collectorId = id;
       return;
     }
-    if (path === '/api/login' || path === '/api/auth' || path === '/api/pair') return;
+    if (path === '/api/login' || path === '/api/pair') return;
+    if (path.startsWith('/api/') && path !== '/api/logout') {
+      const renewed = await auth.renew(req);
+      if (renewed)
+        reply.header(sessionRenewalHeader, renewed).header('Set-Cookie', sessionCookie(renewed));
+    }
+    if (path === '/api/auth') return;
     if (path.startsWith('/api/') && !(await auth.viewer(req)))
       return reply.code(401).send({ error: 'Viewer authentication required' });
   });
@@ -250,10 +260,7 @@ export async function buildApp(config: AppConfig) {
       origin && origin !== `${req.protocol}://${req.headers.host}` ? origin : undefined,
     );
     if (!token) return reply.code(401).send({ error: 'Sign-in failed' });
-    reply.header(
-      'Set-Cookie',
-      `dashboard_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200${config.secureCookie ? '; Secure' : ''}`,
-    );
+    reply.header('Set-Cookie', sessionCookie(token));
     return { ok: true, session: token };
   });
   app.post('/api/pair', async (req, reply) => {

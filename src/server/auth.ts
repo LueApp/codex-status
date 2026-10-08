@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { createRemoteJWKSet, jwtVerify, SignJWT, type JWTPayload } from 'jose';
 import type { FastifyRequest } from 'fastify';
 import { allowedRemoteRequest } from '../shared/remote.js';
+import { sessionLifetimeSeconds, sessionRenewWindowSeconds } from '../shared/session.js';
 
 export interface AuthConfig {
   mode: 'local' | 'cloudflare';
@@ -80,17 +81,31 @@ export function createAuth(config: AuthConfig, remoteSecret?: string) {
       return null;
     }
   };
-  const issue = (origin?: string) =>
-    new SignJWT({ role: 'operator', ...(origin ? { origin } : {}) })
+  const issue = (origin?: string, role: 'operator' | 'viewer' = 'operator') => {
+    const issuedAt = Math.floor(Date.now() / 1000);
+    return new SignJWT({ role, ...(origin ? { origin } : {}) })
       .setProtectedHeader({ alg: 'HS256' })
-      .setIssuedAt()
+      .setIssuedAt(issuedAt)
       .setIssuer('codex-status')
       .setAudience('viewer')
-      .setExpirationTime('12h')
+      .setExpirationTime(issuedAt + sessionLifetimeSeconds)
       .sign(key);
+  };
   return {
     isRemote,
     issue,
+    async renew(req: FastifyRequest) {
+      if (config.mode !== 'local' || isRemote(req)) return null;
+      const payload = await localSession(req);
+      if (
+        !payload ||
+        (payload.role !== 'operator' && payload.role !== 'viewer') ||
+        typeof payload.exp !== 'number' ||
+        payload.exp - Math.floor(Date.now() / 1000) > sessionRenewWindowSeconds
+      )
+        return null;
+      return issue(typeof payload.origin === 'string' ? payload.origin : undefined, payload.role);
+    },
     async login(password: string, origin?: string) {
       if (config.mode !== 'local' || !equalSecret(password, config.viewerPassword)) return null;
       return issue(origin);

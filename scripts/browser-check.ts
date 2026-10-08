@@ -100,6 +100,9 @@ try {
     return route.abort();
   });
   await page.goto(`http://127.0.0.1:${port}`);
+  await expect(
+    page.getByText('Account sign-in is not configured on this website yet.'),
+  ).toBeVisible();
   await page.getByLabel('Dashboard password').fill(password);
   await page.getByRole('button', { name: 'Open dashboard' }).click();
   await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();

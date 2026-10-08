@@ -23,6 +23,8 @@ async function accountApi<T>(path: string, body?: unknown): Promise<T> {
       body === undefined ? {} : { 'Content-Type': 'application/json', 'X-Codex-Status': '1' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  // Local dashboards and static-only sites have no account endpoints.
+  if (path === '/remote/status' && response.status === 404) return { configured: false } as T;
   const value = await response.json().catch(() => null);
   if (!value) throw new Error('Account sign-in is not configured on this website yet.');
   if (!response.ok) throw new Error(value.error ?? 'Request could not be completed.');
@@ -47,9 +49,7 @@ export function RemoteConnect({
   const refresh = async () => {
     const status = await accountApi<{ configured: boolean; accountPairing?: boolean }>(
       '/remote/status',
-    ).catch(() => ({
-      configured: false,
-    }));
+    );
     setAccount(
       status.configured && 'accountPairing' in status && status.accountPairing
         ? await accountApi<Account>('/remote/account')
@@ -59,15 +59,21 @@ export function RemoteConnect({
   useEffect(() => {
     let mounted = true;
     const update = () => {
-      if (mounted) void refresh().catch(() => {});
+      if (mounted && !document.hidden) void refresh().catch(() => {});
     };
     update();
-    const timer = setInterval(() => {
-      if (!document.hidden) update();
-    }, 15000);
+    const timer = setInterval(update, 15000);
+    window.addEventListener('online', update);
+    window.addEventListener('focus', update);
+    window.addEventListener('pageshow', update);
+    document.addEventListener('visibilitychange', update);
     return () => {
       mounted = false;
       clearInterval(timer);
+      window.removeEventListener('online', update);
+      window.removeEventListener('focus', update);
+      window.removeEventListener('pageshow', update);
+      document.removeEventListener('visibilitychange', update);
     };
   }, []);
   return (

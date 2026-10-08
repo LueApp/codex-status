@@ -1,4 +1,5 @@
 import { serviceOrigin } from '../shared/connection.js';
+import { sessionRenewalHeader } from '../shared/session.js';
 const activeTargetKey = 'codex-status-active-target';
 const sessionKey = (origin: string) => `codex-status-session:${origin}`;
 let base = location.origin,
@@ -94,6 +95,7 @@ export function savedConnections(): { address: string; label: string }[] {
 }
 export async function request(path: string, options: RequestInit = {}) {
   const requestBase = base;
+  const requestToken = token;
   const headers = new Headers(options.headers);
   const remoteDevice = remoteDevices.get(base);
   if (token && !remoteDevice) headers.set('Authorization', `Bearer ${token}`);
@@ -110,6 +112,16 @@ export async function request(path: string, options: RequestInit = {}) {
     cache: 'no-store',
     signal: options.signal ?? AbortSignal.timeout(10000),
   });
+  const renewed = response.headers.get(sessionRenewalHeader);
+  if (
+    response.ok &&
+    renewed &&
+    !remoteDevice &&
+    !remoteDevices.has(base) &&
+    base === requestBase &&
+    token === requestToken
+  )
+    setSession(renewed);
   return response;
 }
 export async function api<T>(path: string, options?: RequestInit): Promise<T> {

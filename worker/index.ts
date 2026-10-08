@@ -16,6 +16,7 @@ import {
   ownedDevice,
   rate,
   requireUser,
+  renewAccountSession,
   session,
   type Device,
   type Env,
@@ -115,12 +116,17 @@ export default {
             return { ...d, ...status };
           }),
         );
-        return json({
-          user: { id: user.id, login: user.login },
-          machines,
-          configured: true,
-          maxMachines: limit(env.MAX_MACHINES_PER_USER, 3, 100),
-        });
+        return renewAccountSession(
+          req,
+          env,
+          user,
+          json({
+            user: { id: user.id, login: user.login },
+            machines,
+            configured: true,
+            maxMachines: limit(env.MAX_MACHINES_PER_USER, 3, 100),
+          }),
+        );
       }
       const user = await requireUser(req, env);
       if (path === '/auth/logout' && req.method === 'POST') {
@@ -151,13 +157,14 @@ export default {
         const fresh = await requireUser(req, env);
         if (fresh.id !== user.id) throw new HttpError(401, 'Account changed');
         await ownedDevice(env, device.id, fresh);
-        return env.MACHINE_RELAY.get(env.MACHINE_RELAY.idFromName(device.id)).fetch(
+        const response = await env.MACHINE_RELAY.get(env.MACHINE_RELAY.idFromName(device.id)).fetch(
           new Request('https://relay/internal/request', {
             method: 'POST',
             signal: req.signal,
             body: JSON.stringify({ method: req.method, path: apiPath, body: text }),
           }),
         );
+        return renewAccountSession(req, env, fresh, response);
       }
       if (['/remote/register', '/remote/pair', '/remote/agent'].includes(path))
         throw new HttpError(

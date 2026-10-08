@@ -184,7 +184,7 @@ Run `npm run build && npm run test:progress -- --service-env` for the opt-in rea
 
 Collector heartbeats are independent of task activity: normally every ten seconds, with a 35-second freshness threshold. Browser SSE connectivity is shown independently and reconnects with a persisted snapshot. Elapsed time is wall time from first monitored start to last recorded end; resumed tasks include intervening pauses. The dashboard displays only Codex-reported time assessments and does not infer progress percentages, estimates or success.
 
-Temporary service failures retry automatically while preserving the current session and dashboard state. Returning to the tab or restoring network connectivity triggers another connection attempt, and stale streams are replaced after computer sleep. Expired sessions still require signing in or pairing again.
+Temporary service failures retry automatically while preserving the current session and dashboard state. Returning to the tab or restoring network connectivity triggers another connection attempt, and stale streams are replaced after computer sleep. Account and local-service sessions last up to 30 days and renew during use, at most once per day. Sessions that have already expired still require signing in or pairing again.
 
 After reviewing an outcome, optionally record it locally:
 
@@ -226,7 +226,7 @@ Then connect the public page to `http://127.0.0.1:14310`, or open that address d
 
 ## Privacy and reliability
 
-Pairing uses a browser-generated random secret held only in memory. Only its SHA-256 and the exact public origin enter the approved script and a private, one-use record, which expires after fifteen minutes. The browser proves possession directly to the service. Installation is not considered successful until authenticated service access works. Cross-origin sessions use short-lived bearer tokens kept in tab-scoped session storage so refresh can reconnect; signing out removes them. Saved connections in persistent storage contain addresses/labels, never credentials. Same-origin local login also supports an HttpOnly/SameSite cookie.
+Pairing uses a browser-generated random secret held only in memory. Only its SHA-256 and the exact public origin enter the approved script and a private, one-use record, which expires after fifteen minutes. The browser proves possession directly to the service. Installation is not considered successful until authenticated service access works. Cross-origin sessions use renewable bearer tokens kept in tab-scoped session storage so refresh can reconnect; signing out removes them. Saved connections in persistent storage contain addresses/labels, never credentials. Same-origin local login also supports an HttpOnly/SameSite cookie.
 
 Local password/pairing grants operator access. Collector ingestion tokens cannot view or execute. Optional legacy Cloudflare Access mode verifies JWT signatures, issuer, audience and identity; execution additionally requires the email in `OPERATOR_EMAILS`. The public introduction itself contains no secrets and need not be Access-protected. CORS permits only exact approved origins; Host checks protect against DNS rebinding. Public-site-to-Access-protected API cookie flows depend on browser/Access settings; use the private service’s own Access-protected page when needed.
 

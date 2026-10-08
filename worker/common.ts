@@ -1,3 +1,5 @@
+import { sessionLifetimeSeconds, sessionRenewWindowSeconds } from '../src/shared/session.js';
+
 export interface Env {
   ACCOUNT_DB: D1Database;
   MACHINE_RELAY: DurableObjectNamespace;
@@ -15,6 +17,10 @@ export interface Env {
 export interface User {
   id: string;
   login: string;
+}
+export interface AccountSession extends User {
+  sessionHash: string;
+  expiresAt: number;
 }
 export interface Device {
   id: string;
@@ -180,19 +186,43 @@ export async function prune(env: Env) {
     env.ACCOUNT_DB.prepare('DELETE FROM devices WHERE revoked_at<?').bind(now - 30 * 86400000),
   ]);
 }
-export async function session(
-  req: Request,
-  env: Env,
-): Promise<(User & { sessionHash: string }) | null> {
+export async function session(req: Request, env: Env): Promise<AccountSession | null> {
   const raw = readCookie(req, env, 'account');
   if (!/^[a-f0-9]{64}$/.test(raw)) return null;
   const sessionHash = await hash(raw);
   const user = await env.ACCOUNT_DB.prepare(
-    'SELECT users.id,users.login FROM sessions JOIN users ON users.id=sessions.user_id WHERE sessions.hash=? AND sessions.expires_at>?',
+    'SELECT users.id,users.login,sessions.expires_at AS expiresAt FROM sessions JOIN users ON users.id=sessions.user_id WHERE sessions.hash=? AND sessions.expires_at>?',
   )
     .bind(sessionHash, Date.now())
-    .first<User>();
+    .first<User & { expiresAt: number }>();
   return user && !blocked(env, user.id) ? { ...user, sessionHash } : null;
+}
+export async function renewAccountSession(
+  req: Request,
+  env: Env,
+  user: AccountSession,
+  response: Response,
+) {
+  const now = Date.now();
+  if (!response.ok || user.expiresAt - now > sessionRenewWindowSeconds * 1000) return response;
+  try {
+    // Update only a still-valid, unchanged record. Sign-out and expiry must win.
+    const renewed = await env.ACCOUNT_DB.prepare(
+      'UPDATE sessions SET expires_at=? WHERE hash=? AND expires_at=? AND expires_at>?',
+    )
+      .bind(now + sessionLifetimeSeconds * 1000, user.sessionHash, user.expiresAt, now)
+      .run();
+    if (!renewed.meta.changes) return response;
+    const result = new Response(response.body, response);
+    result.headers.append(
+      'Set-Cookie',
+      cookie(env, 'account', readCookie(req, env, 'account'), sessionLifetimeSeconds),
+    );
+    return result;
+  } catch {
+    // A renewal failure must not hide an acknowledged machine command.
+    return response;
+  }
 }
 export async function requireUser(req: Request, env: Env) {
   const user = await session(req, env);

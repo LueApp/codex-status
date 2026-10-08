@@ -4,7 +4,7 @@ import staticPlugin from '@fastify/static';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { ServerResponse } from 'node:http';
-import { SignJWT } from 'jose';
+import { decodeJwt, SignJWT } from 'jose';
 import { buildApp } from '../src/server/app.js';
 import { seedDemo } from '../src/server/demo-data.js';
 
@@ -50,7 +50,8 @@ const openSession = async (token = session) => {
   await context.addInitScript(
     ({ service, token }) => {
       sessionStorage.setItem('codex-status-active-target', service);
-      sessionStorage.setItem(`codex-status-session:${service}`, token);
+      if (!sessionStorage.getItem(`codex-status-session:${service}`))
+        sessionStorage.setItem(`codex-status-session:${service}`, token);
       localStorage.setItem(
         'codex-status-connections',
         JSON.stringify([{ address: service, label: 'Test PC' }]),
@@ -69,6 +70,29 @@ const unavailable = (page: Page, healthy: () => boolean) =>
   });
 
 try {
+  // An existing browser session adopts a renewed token and keeps it across refresh.
+  {
+    const aged = await new SignJWT({ role: 'operator', origin: siteOrigin })
+      .setProtectedHeader({ alg: 'HS256' })
+      .setIssuer('codex-status')
+      .setAudience('viewer')
+      .setIssuedAt(Math.floor(Date.now() / 1000) - 25 * 60 * 60)
+      .setExpirationTime(Math.floor(Date.now() / 1000) + 3600)
+      .sign(new TextEncoder().encode(sessionSecret));
+    const { context, page } = await openSession(aged);
+    await page.goto(siteOrigin);
+    await live(page);
+    const renewed = await page.evaluate((key) => sessionStorage.getItem(key), sessionKey);
+    expect(renewed).not.toBe(aged);
+    const claims = decodeJwt(renewed!);
+    expect(claims.exp! - claims.iat!).toBe(30 * 86400);
+    expect(claims.origin).toBe(siteOrigin);
+    await page.reload();
+    await live(page);
+    expect(await page.evaluate((key) => sessionStorage.getItem(key), sessionKey)).toBe(renewed);
+    await context.close();
+  }
+
   // A restored tab retries transient failures without losing its stored session.
   {
     const { context, page } = await openSession();
@@ -218,7 +242,7 @@ try {
   }
   expect(errors).toEqual([]);
   console.log(
-    'Reconnect browser PASS: restored-session retries, temporary server errors, online/focus/pageshow/visibility recovery, SSE auth recheck with preserved dashboard state, sleep recovery, retry cancellation and expired-session handling.',
+    'Reconnect browser PASS: renewable sessions across refresh, restored-session retries, temporary server errors, online/focus/pageshow/visibility recovery, SSE auth recheck with preserved dashboard state, sleep recovery, retry cancellation and expired-session handling.',
   );
 } finally {
   await browser.close();
