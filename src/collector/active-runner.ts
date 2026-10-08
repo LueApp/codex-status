@@ -188,8 +188,10 @@ function appServerEvent(
       },
     ];
   }
-  if (method === 'error')
-    return [{ kind: 'error', text: str(p.message) || 'Codex reported an error' }];
+  if (method === 'error') {
+    const text = str(p.error?.message) || str(p.message) || 'Codex reported an error';
+    return [{ kind: p.willRetry === true ? 'notice' : 'error', text }];
+  }
   return [];
 }
 
@@ -428,6 +430,18 @@ export async function runActive(options: {
       ]);
       resolveTurn = undefined;
       if (result?.status !== 'failed' || stopRequested || retry >= maxTurnRetries) break;
+      const message = result.error?.message;
+      if (
+        typeof message === 'string' &&
+        /\b404\b/.test(message) &&
+        /\bcompact(?:ion)?\b/i.test(message)
+      ) {
+        emit({
+          kind: 'notice',
+          text: 'Codex’s compaction endpoint returned HTTP 404. Upgrade Codex CLI before resuming this session; repeating the same turn cannot repair the missing endpoint.',
+        });
+        break;
+      }
       emit({
         kind: 'notice',
         text: `Codex reported a failed turn. Retrying (${retry + 1}/${maxTurnRetries})…`,
@@ -440,7 +454,14 @@ export async function runActive(options: {
     emit({
       kind: 'turn-ended',
       failed,
-      ...(failed ? { message: 'Codex turn failed after automatic retries' } : {}),
+      ...(failed
+        ? {
+            message:
+              typeof result.error?.message === 'string' && result.error.message.trim()
+                ? redact(result.error.message).slice(0, 8000)
+                : 'Codex turn failed after automatic retries',
+          }
+        : {}),
     });
     if (requestProgress && !sawPlan)
       emit({

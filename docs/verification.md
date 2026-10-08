@@ -2,6 +2,14 @@
 
 Executed locally on 2026-09-13–17. The original workspace was empty; no existing application or Nextcloud installation was modified during initial setup.
 
+## App Server error details (version 0.7.3, 2026-10-08)
+
+- Nested `error.message` is preserved, redacted and bounded before upload. Legacy top-level messages and missing-message fallbacks remain supported. The final failure outcome retains the actual turn error instead of replacing it with a generic retry summary. Notifications marked `willRetry` become notices.
+- HTTP 404 during compaction stops automatic wrapper retries and reports an upgrade instruction. Transient turn failures still retry and can finish in Review outcome. CLI/spool/backend regression checks cover the real transport path, redaction, final task state, retry count, reconnect notices and legacy/missing messages.
+- All **91 automated tests**, `npm run site:build` and `npm run test:distribution` pass. The generated manifest and matching runtime archive report **0.7.3**, and the runtime SHA-256 matches the manifest.
+- A private copy of the reported session successfully compacted and completed a verification reply with **Codex 0.161.0** and the original model. The service had selected a stale **0.128.0** executable ahead of an already installed current CLI. The stale CLI also appended 36 records without the pagination ordinals required by the newer session format. Adding ordinals to the copied suffix preserved every record's contents and allowed the current CLI to resume it.
+- The idle local service was installed through the supported installer and reports **0.7.3** at `/api/health`; authenticated login and snapshot reads pass. The executable now resolves to the current npm installation. After a private backup and an open-writer check, the same metadata-only repair was applied to the original session. All service/network/Codex configuration files were preserved byte-for-byte, and the task count was unchanged. No project task was replayed.
+
 ## Remember reply permissions (version 0.6.3, 2026-09-17)
 
 - Replies load the session’s last dashboard-submitted bypass, non-Git and sandbox choices from the connected machine’s database. New sessions start with both switches off. Explicitly disabling either switch persists for later replies. Old executions without recorded settings return no preference; no historical permission or global setting is inferred.

@@ -16,6 +16,7 @@ if (args[0] === 'app-server') {
   let activePrompt = '';
   let finishTimer;
   let keepAlive;
+  let attempts = 0;
   const send = (value) => process.stdout.write(JSON.stringify(value) + '\n');
   const respond = (request, result) => send({ id: request.id, result });
   const recordTurn = (request) => {
@@ -133,6 +134,7 @@ if (args[0] === 'app-server') {
         });
         break;
       case 'turn/start': {
+        attempts++;
         recordTurn(request);
         const prompt = activePrompt.split('\n\n<codex_status_reporting>')[0];
         if (prompt === 'FAIL_SPLIT') {
@@ -146,6 +148,46 @@ if (args[0] === 'app-server') {
           method: 'turn/started',
           params: { threadId, turn: { id: activeTurn, status: 'inProgress' } },
         });
+        if (prompt === 'COMPACT_404' || (prompt === 'TRANSIENT_ERROR' && attempts === 1)) {
+          const secret = process.env.CODEX_STATUS_FIXTURE_SECRET ?? 'fixture-private-secret-value';
+          const error = {
+            message:
+              prompt === 'COMPACT_404'
+                ? `Error running remote compact task: unexpected status 404 Not Found; ${secret}`
+                : `Stream disconnected before completion; ${secret}`,
+          };
+          send({
+            method: 'error',
+            params: { threadId, turnId: activeTurn, error, willRetry: false },
+          });
+          send({
+            method: 'turn/completed',
+            params: { threadId, turn: { id: activeTurn, status: 'failed', error } },
+          });
+          activeTurn = null;
+          break;
+        }
+        if (prompt === 'RETRY_NOTIFICATION') {
+          const secret = process.env.CODEX_STATUS_FIXTURE_SECRET ?? 'fixture-private-secret-value';
+          send({
+            method: 'error',
+            params: {
+              threadId,
+              turnId: activeTurn,
+              error: { message: `Reconnecting; ${secret}` },
+              willRetry: true,
+            },
+          });
+        }
+        if (prompt === 'LEGACY_ERROR' || prompt === 'EMPTY_ERROR')
+          send({
+            method: 'error',
+            params: {
+              threadId,
+              turnId: activeTurn,
+              ...(prompt === 'LEGACY_ERROR' ? { message: 'Legacy error message' } : {}),
+            },
+          });
         if (prompt.startsWith('WAIT_FOR_STOP')) {
           keepAlive = setInterval(() => {}, 1000);
         } else {

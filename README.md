@@ -250,6 +250,12 @@ Redaction runs locally before uploading and before output truncation. It handles
 
 The spool reserves pending creation/latest events and evicts oldest intermediate events at capacity; dropped counts and sequence gaps are visible. UUIDs/sequences persist before upload. Only committed ingestion is acknowledged; duplicate IDs are checked by digest and ownership, and older events cannot overwrite newer summaries. SQLite uses WAL/full synchronization. Retries use bounded backoff/jitter. A wrapper renews its local lease every five seconds; after 45 seconds without it, the daemon reports interruption without resuming/restarting a task. Metadata/deduplication records remain indefinitely; physical SQLite files include index/WAL overhead beyond JSON caps.
 
+## Codex error details and compaction failures
+
+Service **0.7.3+** preserves the App Server's nested error message in the timeline and final failure outcome. Codex's own reconnect attempts appear as notices. A missing compaction endpoint (HTTP 404) stops wrapper retries and reports an instruction to upgrade Codex CLI; transient failures retain bounded retries.
+
+If a run reports `Error running remote compact task: unexpected status 404 Not Found`, check `command -v codex` and `codex --version` on the service's machine. Multiple installations can leave an obsolete executable earlier in the service's `PATH`, even after `npm install -g @openai/codex@latest` updates another installation. Use the current CLI for new runs and the collector. Sessions created with newer paginated history must not be resumed by an older CLI. Finish active runs before changing or restarting services, and preserve private configuration and session history.
+
 ## Integration and verification
 
 Earlier verification covered the one-prompt `codex exec` runner. The current runner owns each active thread through a per-run App Server connection; live input uses `turn/steer` with the active turn ID. Catalog/history retain a separate read-only App Server client. The App Server transport and dashboard compile in the production build; live behavior still needs a real Codex runtime check. [App Server protocol](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/src/protocol/v2/turn.rs) · [App Server overview](https://learn.chatgpt.com/docs/app-server)
