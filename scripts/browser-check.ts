@@ -37,6 +37,12 @@ store.ingest('demo-studio', [
     },
   },
 ]);
+store.db
+  .prepare("UPDATE tasks SET json=json_set(json,'$.timeRemaining',?) WHERE id=?")
+  .run(
+    'unknown — the code paths are mapped; validating the numeric ranges and assembling the file references before the next checkpoint.',
+    'd0000000-0000-4000-8000-000000000004',
+  );
 const catalog = new SessionStore(store);
 store.heartbeat('test', 'fixture-laptop', 0, 0);
 catalog.ingest(
@@ -130,6 +136,30 @@ try {
   await page.getByRole('textbox', { name: 'Search tasks' }).fill('no matching task');
   await page.getByRole('button', { name: 'Clear filters', exact: true }).click();
   await expect(page.locator('.task-card')).toHaveCount(4);
+  // Wrapped time reports must leave every card's footer and actions inside its border.
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [2048, 1440, 1024, 390, 320]) {
+    await page.setViewportSize({ width, height: 1050 });
+    for (const taskCard of await page.locator('.task-card').all()) {
+      const cardBox = (await taskCard.boundingBox())!;
+      const footerBox = (await taskCard.locator('.card-footer').boundingBox())!;
+      expect(footerBox.y + footerBox.height).toBeLessThanOrEqual(cardBox.y + cardBox.height);
+      for (const button of await taskCard.locator('.card-footer button').all()) {
+        const actionCardBox = (await taskCard.boundingBox())!;
+        const buttonBox = (await button.boundingBox())!;
+        expect(buttonBox.x).toBeGreaterThan(actionCardBox.x);
+        expect(buttonBox.x + buttonBox.width).toBeLessThan(actionCardBox.x + actionCardBox.width);
+        expect(buttonBox.y + buttonBox.height).toBeLessThan(actionCardBox.y + actionCardBox.height);
+        if (await button.isEnabled()) await button.click({ trial: true });
+      }
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+    if (width === 2048 || width === 390)
+      await page.locator('.task-grid').screenshot({ path: `artifacts/card-layout-${width}.png` });
+  }
+  await page.setViewportSize({ width: 1440, height: 1050 });
   await page.screenshot({ path: 'artifacts/dashboard-desktop.png', fullPage: true });
   const card = page.locator('[data-task-id="d0000000-0000-4000-8000-000000000001"]');
   const initial = await card.boundingBox();
@@ -288,7 +318,7 @@ try {
   await expect(page.getByLabel('Dashboard password')).toBeVisible();
   expect(errors).toEqual([]);
   console.log(
-    'Browser PASS: task flow, session catalog pagination/search, stored-history pages, text-only logs, desktop/mobile, offline/reconnect and logout. Screenshots in artifacts/.',
+    'Browser PASS: card footer/action containment at 320–2048px, task flow, session catalog pagination/search, stored-history pages, text-only logs, desktop/mobile, offline/reconnect and logout. Screenshots in artifacts/.',
   );
 } finally {
   clearInterval(historyWorker);

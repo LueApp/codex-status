@@ -444,16 +444,17 @@ p {
   gap: 20px;
 }
 .task-card {
+  --card-padding-inline: 26px;
   background: #fff;
   border: 1px solid #e3e8e7;
   border-radius: 10px;
   overflow: hidden;
   box-shadow: 0 2px 4px #23392f02;
-  padding: 20px 22px 0;
+  padding: 24px var(--card-padding-inline) 0;
   display: flex;
   flex-direction: column;
   min-width: 0;
-  height: 466px;
+  min-height: 466px;
 }
 .attention-card {
   border-color: #e6d9bc;
@@ -688,19 +689,24 @@ p {
 }
 .card-footer {
   display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   border-top: 1px solid #edf0ee;
-  margin: 0 -22px;
-  padding: 12px 22px;
+  margin: 0 calc(-1 * var(--card-padding-inline));
+  padding: 16px var(--card-padding-inline);
   background: #fcfdfc;
 }
 .connection {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 6px;
   font-size: 9px;
   color: #9fa8a4;
+  white-space: nowrap;
 }
 .connection.connected {
   color: #789b84;
@@ -722,12 +728,14 @@ p {
   font-size: 10px;
   color: #85998c;
   padding: 0;
+  white-space: nowrap;
 }
 .card-footer button:hover {
   color: #25764e;
 }
 .card-actions {
   display: flex;
+  flex: 1;
   align-items: center;
   gap: 12px;
 }
@@ -792,8 +800,6 @@ p {
   padding: 5px 10px;
 }
 .task-card.live-input-expanded {
-  height: auto;
-  min-height: 466px;
   overflow: visible;
   position: relative;
   z-index: 2;
@@ -1530,11 +1536,7 @@ pre.command {
     font-size: 10px;
   }
   .task-card {
-    padding-inline: 17px;
-  }
-  .card-footer {
-    margin-inline: -17px;
-    padding-inline: 17px;
+    --card-padding-inline: 22px;
   }
   .machine-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1728,10 +1730,6 @@ pre.command {
   .list-caption span:last-child {
     font-size: 8px;
   }
-  .task-card {
-    height: 466px;
-    padding: 20px 19px 0;
-  }
   .card-top {
     gap: 7px;
   }
@@ -1741,10 +1739,6 @@ pre.command {
   .card-meta {
     font-size: 10px;
     gap: 9px;
-  }
-  .card-footer {
-    margin-inline: -19px;
-    padding-inline: 19px;
   }
   .card-title {
     font-size: 16px;
