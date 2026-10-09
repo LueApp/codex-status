@@ -594,6 +594,15 @@ p {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+.next-checkpoint {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 5px;
+}
+.next-checkpoint strong {
+  color: #506e5b;
+}
 .progress-text {
   font-size: 13px;
   line-height: 1.65;
@@ -1694,6 +1703,8 @@ pre.command {
   }
   .view-tabs {
     width: 100%;
+    min-width: 0;
+    overflow-x: auto;
     justify-content: space-between;
     gap: 1px;
   }

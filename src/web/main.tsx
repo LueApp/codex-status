@@ -209,9 +209,29 @@ function TaskCard({
         <span className="eyebrow">CURRENT STAGE</span>
         <strong title={t.stage}>{t.stage}</strong>
       </div>
-      <div className="time-remaining" title={t.timeRemainingAt ? `Codex reported this at ${new Date(t.timeRemainingAt).toLocaleString()}` : 'Codex has not reported a time assessment for this run'}>
+      <div
+        className="time-remaining"
+        title={
+          t.timeRemainingAt
+            ? `Codex reported this at ${new Date(t.timeRemainingAt).toLocaleString()}`
+            : 'Codex has not reported a time assessment for this run'
+        }
+      >
         <span>TIME REMAINING · CODEX REPORT</span>
         <strong>{t.timeRemaining ?? 'Not reported yet'}</strong>
+        {t.nextCheckpointIn && (
+          <div
+            className="next-checkpoint"
+            title={
+              t.nextCheckpointAt
+                ? `Codex reported this at ${new Date(t.nextCheckpointAt).toLocaleString()}`
+                : undefined
+            }
+          >
+            <span>NEXT CHECKPOINT IN · CODEX REPORT</span>
+            <strong>{t.nextCheckpointIn}</strong>
+          </div>
+        )}
       </div>
       <p className="progress-text" title={t.latestProgress ?? undefined}>
         <Markdown inline>
@@ -598,6 +618,17 @@ function TaskDetail({
                   <small> · reported {new Date(task.timeRemainingAt).toLocaleString()}</small>
                 )}
               </dd>
+              {task.nextCheckpointIn && (
+                <>
+                  <dt>Next checkpoint in (Codex report)</dt>
+                  <dd>
+                    {task.nextCheckpointIn}
+                    {task.nextCheckpointAt && (
+                      <small> · reported {new Date(task.nextCheckpointAt).toLocaleString()}</small>
+                    )}
+                  </dd>
+                </>
+              )}
               <dt>Input requested</dt>
               <dd>
                 {task.input ?? 'Not reported. Exec does not provide interactive approval prompts.'}

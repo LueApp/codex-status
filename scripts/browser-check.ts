@@ -33,7 +33,21 @@ store.ingest('demo-studio', [
     at: new Date().toISOString(),
     data: {
       kind: 'progress',
-      text: '**Cache ready.** Checking `thumbnails` before the regression suite.\nTime remaining: 15–25 minutes',
+      text: '**Cache ready.** Checking `thumbnails` before the regression suite.\nTime remaining: 15–25 minutes\nNext checkpoint in: 5–10 minutes',
+    },
+  },
+]);
+const blockedId = 'd0000000-0000-4000-8000-000000000002';
+store.ingest('demo-studio', [
+  {
+    version: 1,
+    id: randomUUID(),
+    taskId: blockedId,
+    seq: store.task(blockedId)!.lastSeq + 1,
+    at: new Date().toISOString(),
+    data: {
+      kind: 'progress',
+      text: 'Waiting for the duplicate preference.\nTime remaining: unknown — awaiting your choice\nNext checkpoint in: 1–2 minutes after your choice',
     },
   },
 ]);
@@ -153,9 +167,10 @@ try {
         if (await button.isEnabled()) await button.click({ trial: true });
       }
     }
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
-      true,
-    );
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      `page must fit a ${width}px viewport`,
+    ).toBe(true);
     if (width === 2048 || width === 390)
       await page.locator('.task-grid').screenshot({ path: `artifacts/card-layout-${width}.png` });
   }
@@ -165,6 +180,14 @@ try {
   const initial = await card.boundingBox();
   await expect(card.locator('.progress-text strong')).toHaveText('Cache ready.');
   await expect(card.locator('.time-remaining')).toContainText('15–25 minutes');
+  await expect(card.locator('.next-checkpoint')).toContainText('5–10 minutes');
+  const blockedCard = page.locator(`[data-task-id="${blockedId}"]`);
+  await expect(blockedCard.locator('.time-remaining')).toContainText(
+    'unknown — awaiting your choice',
+  );
+  await expect(blockedCard.locator('.next-checkpoint')).toContainText(
+    '1–2 minutes after your choice',
+  );
   const id = 'd0000000-0000-4000-8000-000000000001';
   const startSeq = store.task(id)!.lastSeq;
   const output =
@@ -198,6 +221,8 @@ try {
   await expect(page.getByRole('dialog')).toBeVisible();
   await expect(page.getByRole('dialog')).toContainText('Time remaining (Codex report)');
   await expect(page.getByRole('dialog')).toContainText('15–25 minutes');
+  await expect(page.getByRole('dialog')).toContainText('Next checkpoint in (Codex report)');
+  await expect(page.getByRole('dialog')).toContainText('5–10 minutes');
   await page.getByRole('tab', { name: 'commands', exact: true }).click();
   await expect(page.locator('.timeline-event')).toHaveCount(40);
   await expect(page.locator('.output').first()).toContainText('<script>');

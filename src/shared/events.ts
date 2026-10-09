@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { runSettingsSchema, type RunSettings } from './models.js';
-import { extractTimeRemaining } from './time-remaining.js';
+import { extractNextCheckpointIn, extractTimeRemaining } from './time-remaining.js';
 
 const short = z.string().max(500);
 const message = z.string().max(8000);
@@ -25,7 +25,12 @@ export const eventDataSchema = z.discriminatedUnion('kind', [
     project: short.optional(),
     codexVersion: z.string().max(100).optional(),
   }),
-  z.object({ kind: z.literal('progress'), text: message, timeRemaining: z.string().max(240).optional() }),
+  z.object({
+    kind: z.literal('progress'),
+    text: message,
+    timeRemaining: z.string().max(240).optional(),
+    nextCheckpointIn: z.string().max(240).optional(),
+  }),
   z.object({
     kind: z.literal('plan'),
     milestones: z.array(milestoneSchema).max(50),
@@ -95,6 +100,8 @@ export interface Task {
   latestProgress: string | null;
   timeRemaining?: string | null;
   timeRemainingAt?: string | null;
+  nextCheckpointIn?: string | null;
+  nextCheckpointAt?: string | null;
   milestones: z.infer<typeof milestoneSchema>[] | null;
   planSource?: 'native' | 'message' | null;
   progressRequested?: boolean;
@@ -166,6 +173,8 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
       latestProgress: null,
       timeRemaining: null,
       timeRemainingAt: null,
+      nextCheckpointIn: null,
+      nextCheckpointAt: null,
       milestones: null,
       progressRequested: d.progressRequested,
       input: null,
@@ -216,6 +225,8 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
       t.latestProgress = null;
       t.timeRemaining = null;
       t.timeRemainingAt = null;
+      t.nextCheckpointIn = null;
+      t.nextCheckpointAt = null;
       t.outcome = null;
       t.validation = null;
       t.input = null;
@@ -226,6 +237,8 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
       t.outcome = d.text;
       t.timeRemaining = d.timeRemaining ?? extractTimeRemaining(d.text);
       t.timeRemainingAt = t.timeRemaining ? event.at : null;
+      t.nextCheckpointIn = d.nextCheckpointIn ?? extractNextCheckpointIn(d.text);
+      t.nextCheckpointAt = t.nextCheckpointIn ? event.at : null;
       break;
     case 'user-message':
       t.activityAt = event.at;
