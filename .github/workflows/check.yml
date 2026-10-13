@@ -17,5 +17,6 @@ jobs:
       - run: npm run test:distribution
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
+      - run: npm run test:clipboard
       - run: npm run test:reconnect
       - run: npm run test:site

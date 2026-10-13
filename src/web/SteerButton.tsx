@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { api } from './api.js';
+import { usePathPaste } from './use-path-paste.js';
 
 export function SteerButton({
   control,
@@ -25,16 +26,19 @@ export function SteerForm({
   control,
   className,
   onClose,
+  canPasteFilePaths = false,
 }: {
   control: { id: string; available: boolean };
   className?: string;
   onClose: () => void;
+  canPasteFilePaths?: boolean;
 }) {
   const [prompt, setPrompt] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const pathPaste = usePathPaste(canPasteFilePaths, busy || !control.available, setPrompt);
   async function send() {
-    if (!prompt.trim() || busy) return;
+    if (!prompt.trim() || busy || pathPaste.reading) return;
     setBusy(true);
     setError('');
     try {
@@ -57,17 +61,32 @@ export function SteerForm({
         value={prompt}
         onChange={(event) => setPrompt(event.target.value)}
         onKeyDown={(event) => {
+          pathPaste.onKeyDown(event);
           if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
             event.preventDefault();
             void send();
           }
         }}
+        onPaste={pathPaste.onPaste}
         maxLength={64000}
         rows={3}
         placeholder="Add direction to the current Codex turn"
         aria-label="Live input for current Codex turn"
       />
-      <button disabled={!prompt.trim() || busy || !control.available} onClick={() => void send()}>
+      {pathPaste.reading && (
+        <span role="status" className="small-help">
+          Reading copied file paths…
+        </span>
+      )}
+      {pathPaste.error && (
+        <span role="alert" className="warning">
+          {pathPaste.error}
+        </span>
+      )}
+      <button
+        disabled={!prompt.trim() || busy || pathPaste.reading || !control.available}
+        onClick={() => void send()}
+      >
         {busy ? 'Sending…' : 'Send'}
       </button>
       {error && (

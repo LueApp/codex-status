@@ -163,6 +163,7 @@ function TaskCard({
   reviewBusy,
   reviewError,
   canStop,
+  canPasteFilePaths,
 }: {
   task: Task;
   collector?: Collector;
@@ -176,6 +177,7 @@ function TaskCard({
   reviewBusy?: string | null;
   reviewError?: string;
   canStop?: boolean;
+  canPasteFilePaths?: boolean;
 }) {
   const completed = t.milestones?.filter((m) => m.completed) ?? [];
   const remaining = t.milestones?.filter((m) => !m.completed) ?? [];
@@ -359,6 +361,7 @@ function TaskCard({
       {liveInputOpen && canControlRun && t.steerControl?.available && (
         <SteerForm
           className="card-live-input-form"
+          canPasteFilePaths={canPasteFilePaths}
           control={t.steerControl}
           onClose={() => setLiveInputOpen(false)}
         />
@@ -479,6 +482,7 @@ function TaskDetail({
   reviewBusy,
   reviewError,
   canStop,
+  canPasteFilePaths,
 }: {
   task: Task;
   close: () => void;
@@ -489,6 +493,7 @@ function TaskDetail({
   reviewBusy?: string | null;
   reviewError?: string;
   canStop?: boolean;
+  canPasteFilePaths?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState('timeline');
@@ -560,6 +565,7 @@ function TaskDetail({
           {liveInputOpen && canControlRun && task.steerControl?.available && (
             <SteerForm
               className="detail-live-input-form"
+              canPasteFilePaths={canPasteFilePaths}
               control={task.steerControl}
               onClose={() => setLiveInputOpen(false)}
             />
@@ -1284,6 +1290,7 @@ function App() {
                     onFollowUp={followUpAction(t, auth) ? () => followUp(t) : undefined}
                     followUpReason={followUpAction(t, auth)?.reason}
                     canStop={auth.canExecute}
+                    canPasteFilePaths={auth.canPasteFilePaths}
                     review={reviewAction(t, auth)}
                     reviewError={reviewError?.taskId === t.id ? reviewError.text : undefined}
                     onReview={() => void applyReview(t)}
@@ -1492,6 +1499,7 @@ function App() {
           followUpReason={selectedFollowUp?.reason}
           reviewError={reviewError?.taskId === selectedTask.id ? reviewError.text : undefined}
           canStop={auth.canExecute}
+          canPasteFilePaths={auth.canPasteFilePaths}
           review={reviewAction(selectedTask, auth)}
           onReview={() => void applyReview(selectedTask)}
           reviewBusy={reviewBusy}

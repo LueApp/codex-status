@@ -1,5 +1,14 @@
 import { createServer } from 'node:http';
-import { mkdtempSync, mkdirSync, readFileSync, copyFileSync, chmodSync, rmSync } from 'node:fs';
+import {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  copyFileSync,
+  chmodSync,
+  rmSync,
+  existsSync,
+  statSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -44,6 +53,17 @@ try {
   install.stderr.on('data', (b) => (output += b));
   const code = await new Promise((r) => install.on('close', r));
   assert.equal(code, 0, output);
+  const clipboardReader = join(dir, 'app', 'native-dist', 'clipboard-read-' + process.arch);
+  if (process.platform === 'linux') {
+    assert.ok(
+      existsSync(clipboardReader),
+      'Native clipboard reader must be delivered by the existing installer.',
+    );
+    assert.ok(
+      statSync(clipboardReader).mode & 0o100,
+      'Bundled clipboard reader must remain executable.',
+    );
+  }
   const units = ['codex-status.service', 'codex-status-collector.service'].map((name) =>
     join(dir, 'units', name),
   );
@@ -107,9 +127,10 @@ try {
     await fetch(`http://127.0.0.1:${port}/api/auth`, {
       headers: { authorization: `Bearer ${session}` },
     })
-  ).json()) as { authenticated: boolean; canExecute: boolean };
+  ).json()) as { authenticated: boolean; canExecute: boolean; canPasteFilePaths: boolean };
   assert.ok(auth.authenticated);
   assert.ok(auth.canExecute);
+  assert.equal(auth.canPasteFilePaths, process.platform === 'linux');
   console.log(
     'Distribution PASS: installer/runtime hashes, web2local size limit, literal systemd environment paths, isolated-prefix installation, and authenticated production runtime without dev dependencies. No user services were installed.',
   );

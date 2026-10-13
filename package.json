@@ -1,6 +1,6 @@
 {
   "name": "codex-status",
-  "version": "0.7.4",
+  "version": "0.8.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -11,12 +11,13 @@
     "setup:local": "node scripts/setup-local.mjs",
     "dev": "node --env-file=.env --import tsx src/server/main.ts",
     "dev:ui": "vite --host 127.0.0.1",
-    "build": "tsc --noEmit && tsc -p worker/tsconfig.json && vite build && tsc -p tsconfig.server.json",
+    "build": "node scripts/build-clipboard.mjs && tsc --noEmit && tsc -p worker/tsconfig.json && vite build && tsc -p tsconfig.server.json",
     "start": "node --env-file-if-exists=.env dist/server/main.js",
     "collector": "node --env-file=.collector.env --import tsx src/collector/cli.ts",
     "test": "node --import tsx --test tests/*.test.ts",
     "test:stop": "node --import tsx scripts/stop-browser-check.ts",
     "test:browser": "node --import tsx scripts/browser-check.ts",
+    "test:clipboard": "node --import tsx scripts/clipboard-browser-check.ts",
     "test:reconnect": "node --import tsx scripts/reconnect-browser-check.ts",
     "test:notifications": "node --import tsx scripts/notifications-browser-check.ts",
     "test:codex": "node --import tsx scripts/smoke-codex.ts",

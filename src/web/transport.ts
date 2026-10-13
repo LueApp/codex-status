@@ -36,6 +36,8 @@ export function selectRemoteMachine(id: string) {
   }
 }
 export const target = () => base;
+export const isLocalConnection = () =>
+  !remoteDevices.has(base) && ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(base).hostname);
 export const connectionScope = () =>
   remoteDevices.has(base) ? `${base}/remote/${remoteDevices.get(base)}` : base;
 export function setTarget(value: string) {
@@ -148,6 +150,7 @@ export interface AuthState {
   canSkipGitRepoCheck?: boolean;
   canAttachFiles?: boolean;
   canUploadFiles?: boolean;
+  canPasteFilePaths?: boolean;
   canRememberRunSettings?: boolean;
   canReviewTasks?: boolean;
   canManageRemote?: boolean;

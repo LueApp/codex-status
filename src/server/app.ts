@@ -5,6 +5,12 @@ import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { RemoteManager, RemoteError } from './remote.js';
 import { reviewRequest, reviewTask } from './task-review.js';
+import {
+  NativeClipboard,
+  ClipboardError,
+  localClipboardRequest,
+  type ClipboardReader,
+} from './clipboard.js';
 import { ReviewConflict } from '../collector/spool.js';
 import { z } from 'zod';
 import type { ServerResponse, OutgoingHttpHeaders } from 'node:http';
@@ -40,6 +46,7 @@ export interface AppConfig extends AuthConfig {
   allowedHosts?: string[];
   pairingPath?: string;
   execution?: ExecutionConfig;
+  clipboard?: ClipboardReader;
 }
 export async function buildApp(config: AppConfig) {
   const sessionCookie = (token: string) =>
@@ -53,6 +60,7 @@ export async function buildApp(config: AppConfig) {
   }, 60000);
   const remoteSecret = randomBytes(32).toString('base64url');
   const auth = createAuth(config, remoteSecret);
+  const clipboard = config.clipboard ?? new NativeClipboard();
   const remote = new RemoteManager(
     store,
     () => {
@@ -202,6 +210,12 @@ export async function buildApp(config: AppConfig) {
     canBrowseDirectories: !!config.execution?.enabled && (await auth.operator(req)),
     canUploadFiles: !!config.execution?.enabled && (await auth.operator(req)),
     canAttachFiles: !!config.execution?.enabled && (await auth.operator(req)),
+    canPasteFilePaths:
+      config.mode === 'local' &&
+      !!config.execution?.enabled &&
+      clipboard.available &&
+      localClipboardRequest(req) &&
+      (await auth.operator(req)),
     canSkipGitRepoCheck: !!config.execution?.enabled && (await auth.operator(req)),
     canRememberRunSettings: !!config.execution?.enabled && (await auth.operator(req)),
     canReviewTasks: !!config.execution && (await auth.operator(req)),
@@ -289,6 +303,26 @@ export async function buildApp(config: AppConfig) {
         .send({ error: 'Operator access on an execution-enabled machine is required' });
     const { path } = z.object({ path: z.string().max(4000).optional() }).parse(req.body);
     return listDirectories(path);
+  });
+  app.post('/api/clipboard-paths', async (req, reply) => {
+    if (
+      config.mode !== 'local' ||
+      !config.execution?.enabled ||
+      !localClipboardRequest(req) ||
+      req.headers['x-codex-status'] !== '1' ||
+      !(await auth.operator(req))
+    )
+      return reply.code(403).send({
+        error: 'Clipboard path paste requires a direct local connection and operator access.',
+      });
+    if (req.body !== undefined && req.body !== null) z.object({}).strict().parse(req.body);
+    try {
+      return await clipboard.read();
+    } catch (error) {
+      if (error instanceof ClipboardError)
+        return reply.code(error.status).send({ error: error.message });
+      return reply.code(503).send({ error: 'Desktop clipboard access is unavailable.' });
+    }
   });
   app.post('/api/session-location', async (req, reply) => {
     if (!config.execution?.enabled || !(await auth.operator(req)))

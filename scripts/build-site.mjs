@@ -29,6 +29,7 @@ try {
   });
   cpSync('dist', join(stage, 'dist'), { recursive: true });
   cpSync('web-dist', join(stage, 'web-dist'), { recursive: true });
+  cpSync('native-dist', join(stage, 'native-dist'), { recursive: true });
   mkdirSync(join(stage, 'scripts'));
   for (const name of ['configure-machine.mjs', 'install-machine.sh'])
     cpSync(join('scripts', name), join(stage, 'scripts', name));
@@ -40,6 +41,7 @@ try {
       archivePath,
       'dist',
       'web-dist',
+      'native-dist',
       'node_modules',
       'scripts',
       'package.json',

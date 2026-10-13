@@ -1,4 +1,5 @@
 FROM node:24.15.0-bookworm-slim AS build
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -7,6 +8,7 @@ COPY src ./src
 COPY scripts ./scripts
 COPY tests ./tests
 COPY worker ./worker
+COPY native ./native
 RUN npm run build && npm prune --omit=dev
 
 FROM node:24.15.0-bookworm-slim AS runtime
@@ -16,6 +18,7 @@ COPY --from=build --chown=node:node /app/package.json ./
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --from=build --chown=node:node /app/web-dist ./web-dist
+COPY --from=build --chown=node:node /app/native-dist ./native-dist
 RUN mkdir /data && chown node:node /data
 USER node
 EXPOSE 4310

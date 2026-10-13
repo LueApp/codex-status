@@ -1,5 +1,14 @@
 # Verification record
 
+## Integrated clipboard path paste (version 0.8.0, 2026-10-13)
+
+- Ctrl+Shift+V inserts original copied-file paths in new-task, reply, and live-input prompts. Ordinary text paste and Ctrl+V attachments retain their behavior. Async reads preserve a draft that changed during the request and reject insertion beyond the prompt length limit.
+- The existing authenticated Linux service owns clipboard access. Requests require operator access, an explicit application header and a loopback connection; forwarded and account-relay requests are rejected. Only copied-file URI representations are requested. Reads have process lifetime, byte, path-count and concurrency limits.
+- A native reader is bundled with the runtime and copied by the existing installer. Users do not install a separate clipboard tool or service. The service obtains the current graphical-session connection values on demand so desktop login after service startup does not require restarting Codex.
+- All **95 automated tests**, the production/site build, the clipboard browser checks, the existing dashboard browser suite, and the packaged-runtime installation check pass. Isolated Wayland producers verify actual URI transfers over both wlr and ext data-control sockets, including original paths with spaces and Unicode. UI clipboard results and live controls are fixtures; no model task was launched.
+- The generated manifest and runtime archive report **0.8.0**, and the runtime SHA-256 matches the manifest. Installation into an isolated prefix preserves the executable native reader and advertises authenticated local path-paste capability without development dependencies.
+- The earlier standalone clipboard prototype, installed user service and runtime directory were removed. The installed Codex service and collector remain running with their original PIDs on **0.7.4**; the collector database still marks **three active runs**, so the local update was deferred. Their private configuration and databases were not changed. At validation time, the release had not been pushed or published, and an actual reboot had not been tested.
+
 Executed locally on 2026-09-13–17. The original workspace was empty; no existing application or Nextcloud installation was modified during initial setup.
 
 ## App Server error details (version 0.7.3, 2026-10-08)

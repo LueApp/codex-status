@@ -12,6 +12,7 @@ import type { UploadedTransfer } from '../shared/uploads.js';
 import type { Attachment } from '../shared/attachments.js';
 import { DirectoryField } from './DirectoryField.js';
 import { rememberDirectory } from './recent-directories.js';
+import { usePathPaste } from './use-path-paste.js';
 import type { RunSettings as ModelRunSettings } from '../shared/models.js';
 export interface ResumeTarget {
   sessionId?: string;
@@ -58,6 +59,10 @@ export function RunForm({
     [error, setError] = useState(''),
     [record, setRecord] = useState<ExecutionRecord | null>(null);
   const [failedRecord, setFailedRecord] = useState<ExecutionRecord | null>(null);
+  const pathPaste = usePathPaste(!!auth.canPasteFilePaths, busy || !!record, (value) => {
+    setPrompt(value);
+    requestId.current = crypto.randomUUID();
+  });
   const rememberSettings = !!target.sessionId && !!auth.canRememberRunSettings;
   const [settingsReady, setSettingsReady] = useState(!rememberSettings),
     [settingsError, setSettingsError] = useState(''),
@@ -173,6 +178,8 @@ export function RunForm({
           maxLength={64000}
           rows={7}
           value={prompt}
+          onKeyDown={pathPaste.onKeyDown}
+          onPaste={pathPaste.onPaste}
           onChange={(e) => {
             setPrompt(e.target.value);
             requestId.current = crypto.randomUUID();
@@ -184,6 +191,21 @@ export function RunForm({
           }
         />
       </label>
+      {pathPaste.canPaste && (
+        <small className="small-help">
+          Ctrl+Shift+V pastes copied file paths. Ctrl+V attaches files.
+        </small>
+      )}
+      {pathPaste.reading && (
+        <p role="status" className="small-help">
+          Reading copied file paths…
+        </p>
+      )}
+      {pathPaste.error && (
+        <p role="alert" className="warning">
+          {pathPaste.error}
+        </p>
+      )}
     </>
   );
   const directoryField = (
@@ -329,7 +351,8 @@ export function RunForm({
             }}
             onSubmit={async (e) => {
               e.preventDefault();
-              if (!settingsReady || readingAttachments || busy || record) return;
+              if (!settingsReady || readingAttachments || pathPaste.reading || busy || record)
+                return;
               setBusy(true);
               setError('');
               setFailedRecord(null);
@@ -486,7 +509,7 @@ export function RunForm({
               <div className="run-submit">
                 <button
                   className="primary-button"
-                  disabled={busy || readingAttachments || !settingsReady}
+                  disabled={busy || readingAttachments || pathPaste.reading || !settingsReady}
                 >
                   {busy ? 'Submitting…' : target.sessionId ? 'Send reply' : 'Run task'}
                 </button>

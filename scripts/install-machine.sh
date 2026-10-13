@@ -20,7 +20,7 @@ fi
 node_bin="$(command -v node)"
 mkdir -p "$app_dir" "$unit_dir" "$config_dir"
 if [[ "$source_dir" != "$app_dir" ]]; then
-  cp -R "$source_dir/dist" "$source_dir/web-dist" "$source_dir/node_modules" "$source_dir/scripts" "$app_dir/"
+  cp -R "$source_dir/dist" "$source_dir/web-dist" "$source_dir/native-dist" "$source_dir/node_modules" "$source_dir/scripts" "$app_dir/"
   cp "$source_dir/package.json" "$source_dir/package-lock.json" "$app_dir/"
 fi
 "$node_bin" "$app_dir/scripts/configure-machine.mjs" "${1:-}" "${2:-}" "${3:-}"
