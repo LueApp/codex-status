@@ -62,6 +62,7 @@ export function historyPage(
 ): HistoryPage {
   const turns = Array.isArray(raw?.thread?.turns) ? [...raw.thread.turns].reverse() : [];
   const entries: HistoryPage['entries'] = [];
+  const requests: NonNullable<HistoryPage['requests']> = [];
   let turnIndex = cursor.turn,
     itemIndex = cursor.item;
   if (cursor.turnId) {
@@ -136,13 +137,34 @@ export function historyPage(
         status: clean(item.status ?? turn.status, 100),
         truncated: truncated || text.length > 8000,
       };
-      const size = Buffer.byteLength(JSON.stringify(entry));
+      let requestMetadata: NonNullable<HistoryPage['requests']>[number] | undefined;
+      if (!requests.some((request) => request.turnId === entry.turnId)) {
+        const request = (Array.isArray(turn.items) ? turn.items : []).find(
+          (candidate: any) => candidate?.type === 'userMessage',
+        );
+        const text = userPrompt(
+          (Array.isArray(request?.content) ? request.content : [])
+            .filter((part: any) => part?.type === 'text' && typeof part.text === 'string')
+            .map((part: any) => part.text)
+            .join('\n'),
+        );
+        const redacted = redact(text);
+        requestMetadata = {
+          turnId: entry.turnId,
+          text: redacted.slice(0, 8000),
+          truncated: redacted.length > 8000,
+        };
+      }
+      const size =
+        Buffer.byteLength(JSON.stringify(entry)) +
+        (requestMetadata ? Buffer.byteLength(JSON.stringify(requestMetadata)) : 0);
       if (bytes + size > 700 * 1024 && entries.length) {
         itemIndex--;
         break scan;
       }
       bytes += size;
       entries.push(entry);
+      if (requestMetadata) requests.push(requestMetadata);
     }
     if (itemIndex >= items.length) {
       turnIndex++;
@@ -153,6 +175,7 @@ export function historyPage(
   const nextItem = nextTurn ? [...(nextTurn.items ?? [])].reverse()[itemIndex] : null;
   return {
     entries,
+    requests,
     nextCursor:
       turnIndex < turns.length
         ? {

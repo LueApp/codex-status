@@ -16,7 +16,9 @@ import { api, subscribe, clearSession, target, setTarget, type AuthState } from 
 import { recoverAuthentication } from './auth-recovery.js';
 import { Landing } from './Landing.js';
 import { Markdown } from './Markdown.js';
-import { FoldableEvent, FoldingControls, useEventFolding } from './FoldableEvent.js';
+import { FoldingControls, useExchangeFolding } from './ExchangeFolding.js';
+import { RequestExchange } from './RequestExchange.js';
+import { taskExchanges } from './exchanges.js';
 import { RemotePanel } from './RemoteControl.js';
 import { RunForm, type ResumeTarget } from './RunForm.js';
 import { Sessions } from './Sessions.js';
@@ -376,43 +378,12 @@ function TaskCard({
   );
 }
 type Page = { events: TaskEvent[]; nextCursor: number | null; omitted: number };
-function eventPreview({ data }: TaskEvent) {
-  if ('text' in data) return data.text;
-  switch (data.kind) {
-    case 'created':
-      return data.objective;
-    case 'command':
-      return data.command;
-    case 'files':
-      return data.changes.map((change) => `${change.kind}: ${change.path}`).join(', ');
-    case 'plan':
-      return data.milestones.map((milestone) => milestone.text).join(' · ');
-    case 'thread':
-      return data.threadId;
-    case 'settings':
-      return settingsSummary(data.settings);
-    case 'started':
-      return 'Codex turn started.';
-    case 'turn-ended':
-      return data.message ?? (data.failed ? 'Turn failed.' : 'Model turn ended.');
-    case 'run-ended':
-      return data.stopped
-        ? 'Stopped by user.'
-        : data.interrupted
-          ? 'Launcher interrupted.'
-          : `Exit code ${data.exitCode ?? 'unknown'}`;
-    case 'review':
-      return data.action === 'done'
-        ? 'Marked done in the dashboard.'
-        : 'Reopened in the dashboard.';
-  }
-}
 function eventLabel({ data }: TaskEvent) {
   switch (data.kind) {
     case 'created':
       return 'You · request';
     case 'user-message':
-      return 'You · live input';
+      return 'You';
     case 'progress':
       return 'Codex';
     case 'input':
@@ -551,7 +522,11 @@ function TaskDetail({
   const [loading, setLoading] = useState(false);
   const [liveInputOpen, setLiveInputOpen] = useState(false);
   const canControlRun = !!canStop && hasActiveExecution(task);
-  const folding = useEventFolding();
+  const folding = useExchangeFolding();
+  const timelineCache = useRef<{ taskId: string; events: TaskEvent[] }>({
+    taskId: task.id,
+    events: [],
+  });
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
@@ -559,18 +534,50 @@ function TaskDetail({
     const abort = new AbortController();
     setLoading(true);
     setError('');
-    api<Page>(`/api/tasks/${task.id}/events${before ? `?before=${before}` : ''}`, {
-      signal: abort.signal,
-    })
-      .then(setPage)
-      .catch((e) => {
-        if (!abort.signal.aborted) setError(e.message);
-      })
-      .finally(() => {
+    void (async () => {
+      try {
+        if (tab !== 'timeline') {
+          setPage(
+            await api<Page>(`/api/tasks/${task.id}/events${before ? `?before=${before}` : ''}`, {
+              signal: abort.signal,
+            }),
+          );
+          return;
+        }
+        const cached = timelineCache.current.taskId === task.id ? timelineCache.current.events : [];
+        const known = new Set(cached.map((event) => event.id));
+        const newest = await api<Page>(`/api/tasks/${task.id}/events?limit=100`, {
+          signal: abort.signal,
+        });
+        const events = [...newest.events];
+        let part = newest;
+        // Load through the oldest retained request on first open; live refreshes
+        // stop as soon as they overlap the already loaded stream.
+        while (part.nextCursor && !part.events.some((event) => known.has(event.id))) {
+          part = await api<Page>(
+            `/api/tasks/${task.id}/events?limit=100&before=${part.nextCursor}`,
+            { signal: abort.signal },
+          );
+          events.push(...part.events);
+        }
+        const byId = new Map([...cached, ...events].map((event) => [event.id, event]));
+        const retainedFrom = (newest.events[0]?.seq ?? 0) - 999;
+        const merged = [...byId.values()]
+          .filter((event) => event.seq >= retainedFrom)
+          .sort((a, b) => b.seq - a.seq);
+        if (!abort.signal.aborted) {
+          timelineCache.current = { taskId: task.id, events: merged };
+          setPage({ ...newest, events: merged, nextCursor: null });
+        }
+      } catch (cause) {
+        if (!abort.signal.aborted) setError((cause as Error).message);
+      } finally {
         if (!abort.signal.aborted) setLoading(false);
-      });
+      }
+    })();
     return () => abort.abort();
-  }, [task.id, task.lastSeq, before]);
+  }, [task.id, task.lastSeq, before, tab]);
+  const exchanges = tab === 'timeline' ? taskExchanges(page?.events ?? []) : [];
   const visible = page?.events.filter(
     (e) =>
       tab === 'timeline' ||
@@ -728,7 +735,17 @@ function TaskDetail({
           </section>
           <div className="detail-tabs" role="tablist" aria-label="Event type">
             {['timeline', 'commands', 'files', 'errors'].map((t) => (
-              <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>
+              <button
+                key={t}
+                role="tab"
+                aria-selected={tab === t}
+                onClick={() => {
+                  if (tab === t) return;
+                  setTab(t);
+                  setBefore(null);
+                  setPage(null);
+                }}
+              >
                 {t}
               </button>
             ))}
@@ -743,37 +760,81 @@ function TaskDetail({
             <div className="timeline-toolbar">
               <p className="timeline-caption">
                 Newest first ·{' '}
-                {tab === 'timeline' ? '40 events per page' : 'Filtered within this page of events'}
+                {tab === 'timeline'
+                  ? 'One group per request · activity inside each group is oldest first'
+                  : 'Filtered within this page of events'}
               </p>
-              <FoldingControls setAll={folding.setAll} disabled={!visible?.length} />
+              {tab === 'timeline' && (
+                <FoldingControls setAll={folding.setAll} disabled={!exchanges.length} />
+              )}
             </div>
-            {visible?.map((e) => (
-              <FoldableEvent
-                className={e.data.kind}
-                key={e.id}
-                label={eventLabel(e)}
-                at={e.at}
-                preview={eventPreview(e)}
-                folded={folding.isFolded(e.id)}
-                onToggle={() => folding.toggle(e.id)}
-              >
-                <EventContent e={e} />
-              </FoldableEvent>
-            ))}
+            {tab === 'timeline'
+              ? exchanges.map((exchange) => {
+                  const replies = exchange.entries.filter(
+                    (event) => event.data.kind === 'progress',
+                  );
+                  const latest = replies.at(-1)?.data;
+                  const counts = `${replies.length} replies · ${exchange.entries.filter((event) => event.data.kind === 'command').length} command events · ${exchange.entries.filter((event) => event.data.kind === 'files').length} file updates`;
+                  return (
+                    <RequestExchange
+                      key={exchange.id}
+                      request={exchange.request}
+                      at={exchange.at}
+                      summary={latest?.kind === 'progress' ? latest.text : undefined}
+                      counts={counts}
+                      folded={folding.isFolded(exchange.id)}
+                      onToggle={() => folding.toggle(exchange.id)}
+                    >
+                      {exchange.request && (
+                        <article className="timeline-event request">
+                          <div className="event-meta">
+                            <span>You · request</span>
+                          </div>
+                          <Markdown>{exchange.request}</Markdown>
+                        </article>
+                      )}
+                      {exchange.entries
+                        .filter(
+                          (event) =>
+                            event.data.kind !== 'created' && event.id !== exchange.requestEventId,
+                        )
+                        .map((event) => (
+                          <article className={`timeline-event ${event.data.kind}`} key={event.id}>
+                            <div className="event-meta">
+                              <span>{eventLabel(event)}</span>
+                              <time dateTime={event.at}>{new Date(event.at).toLocaleString()}</time>
+                            </div>
+                            <EventContent e={event} />
+                          </article>
+                        ))}
+                    </RequestExchange>
+                  );
+                })
+              : visible?.map((event) => (
+                  <article className={`timeline-event ${event.data.kind}`} key={event.id}>
+                    <div className="event-meta">
+                      <span>{eventLabel(event)}</span>
+                      <time dateTime={event.at}>{new Date(event.at).toLocaleString()}</time>
+                    </div>
+                    <EventContent e={event} />
+                  </article>
+                ))}
             {visible?.length === 0 && (
               <p className="empty-mini">No {tab === 'timeline' ? 'events' : tab} on this page.</p>
             )}
-            <div className="pagination">
-              <button disabled={before === null || loading} onClick={() => setBefore(null)}>
-                Latest events
-              </button>
-              <button
-                disabled={!page?.nextCursor || loading}
-                onClick={() => setBefore(page!.nextCursor)}
-              >
-                Older events <Icon name="chevron" size={14} />
-              </button>
-            </div>
+            {tab !== 'timeline' && (
+              <div className="pagination">
+                <button disabled={before === null || loading} onClick={() => setBefore(null)}>
+                  Latest events
+                </button>
+                <button
+                  disabled={!page?.nextCursor || loading}
+                  onClick={() => setBefore(page!.nextCursor)}
+                >
+                  Older events <Icon name="chevron" size={14} />
+                </button>
+              </div>
+            )}
           </div>
           <p className="detail-footnote">
             Task ID <code>{task.id}</code>

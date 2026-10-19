@@ -43,6 +43,16 @@ export const historyEntrySchema = z.object({
 });
 export const historyPageSchema = z.object({
   entries: z.array(historyEntrySchema).max(40),
+  requests: z
+    .array(
+      z.object({
+        turnId: z.string().max(200),
+        text: z.string().max(8000),
+        truncated: z.boolean(),
+      }),
+    )
+    .max(40)
+    .optional(),
   nextCursor: historyCursorSchema.nullable(),
   readAt: z.string().datetime(),
 });

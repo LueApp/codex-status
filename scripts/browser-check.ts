@@ -76,26 +76,50 @@ catalog.ingest(
   })),
   true,
 );
+const requestItem = (id: string, text: string) => ({
+  id,
+  type: 'userMessage',
+  content: [{ type: 'text', text }],
+});
 const historyFixture = {
   thread: {
     turns: [
       {
+        id: 'old-turn',
+        status: 'completed',
+        completedAt: 1699999990,
+        items: [
+          requestItem('old-request', 'Check the original layout.'),
+          { id: 'old-reply', type: 'agentMessage', text: 'The original layout is checked.' },
+        ],
+      },
+      {
         id: 'fixture-turn',
         status: 'completed',
         completedAt: 1700000000,
-        items: Array.from({ length: 85 }, (_, i) => ({
-          id: `history-${i}`,
-          type: i === 83 ? 'userMessage' : 'agentMessage',
-          content:
-            i === 83
-              ? [{ type: 'text', text: 'Please check the historical messages.' }]
-              : undefined,
-          text:
-            `Historical message ${i} <script>window.__historyExecuted=true</script>` +
-            (i === 84 || i === 44
-              ? '\n\n## Verified result\n\n**Readable Markdown** and `inline code`.\n\n- [x] One check\n- Another item\n\n| Check | Result |\n| --- | --- |\n| Rendering | OK |\n\n```js\nconst message = \"safe\";\n```\n\n[Unsafe](javascript:alert%281%29) ![No remote request](https://tracker.invalid/pixel)'
-              : ''),
-        })),
+        items: [
+          requestItem('long-request', 'Check the historical messages, commands and changed files.'),
+          ...Array.from({ length: 85 }, (_, i) => ({
+            id: `history-${i}`,
+            type: i === 83 ? 'commandExecution' : i === 82 ? 'fileChange' : 'agentMessage',
+            command: i === 83 ? 'fixture history command' : undefined,
+            changes: i === 82 ? [{ path: 'src/history.ts', kind: 'update' }] : undefined,
+            text:
+              `Historical message ${i} <script>window.__historyExecuted=true</script>` +
+              (i === 84
+                ? '\n\n## Verified result\n\n**Readable Markdown** and `inline code`.\n\n- [x] One check\n- Another item\n\n| Check | Result |\n| --- | --- |\n| Rendering | OK |\n\n```js\nconst message = "safe";\n```\n\n[Unsafe](javascript:alert%281%29) ![No remote request](https://tracker.invalid/pixel)'
+                : ''),
+          })),
+        ],
+      },
+      {
+        id: 'latest-turn',
+        status: 'completed',
+        completedAt: 1700000010,
+        items: [
+          requestItem('latest-request', 'Summarize the changes.'),
+          { id: 'latest-reply', type: 'agentMessage', text: 'The changes are ready for review.' },
+        ],
       },
     ],
   },
@@ -231,40 +255,20 @@ try {
   await expect(page.locator('.timeline-event')).toHaveCount(40);
   await expect(page.locator('.output').first()).toContainText('<script>');
   expect(await page.evaluate(() => (window as any).__logExecuted)).toBeUndefined();
-  await page.getByRole('button', { name: 'Fold all', exact: true }).click();
-  await expect(page.locator('.event-toggle[aria-expanded="false"]')).toHaveCount(40);
-  await expect(page.locator('.output')).toHaveCount(0);
-  const newestCommand = page.locator('.timeline-event').first();
-  await expect(newestCommand.locator('.event-preview')).toContainText('fixture command 94');
-  await newestCommand.getByRole('button', { name: 'Expand command', exact: true }).focus();
-  await page.keyboard.press('Enter');
-  await expect(newestCommand.locator('.output')).toBeVisible();
-  await page.keyboard.press('Space');
-  await expect(newestCommand.locator('.output')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Expand all', exact: true }).click();
-  await expect(page.locator('.event-toggle[aria-expanded="true"]')).toHaveCount(40);
   await page.getByRole('button', { name: 'Older events' }).click();
-  await expect(page.locator('.command').first()).toContainText('fixture command 54');
+  await expect(page.locator('pre.command').first()).toContainText('fixture command 54');
   await expect(page.locator('.timeline-event')).toHaveCount(40);
-  await page.screenshot({ path: 'artifacts/dashboard-details.png' });
-  await page
-    .locator('.timeline-event')
-    .first()
-    .getByRole('button', { name: 'Fold command', exact: true })
-    .click();
-  await page.getByRole('button', { name: 'Latest events', exact: true }).click();
-  await expect(page.locator('.command').first()).toContainText('fixture command 94');
-  await page.getByRole('button', { name: 'Older events' }).click();
-  await expect(page.locator('.event-preview').first()).toContainText('fixture command 54');
-  await page.getByRole('button', { name: 'Latest events', exact: true }).click();
-  await expect(page.locator('.command').first()).toContainText('fixture command 94');
-  await page.getByRole('button', { name: 'Fold all', exact: true }).click();
-  await page
-    .locator('.timeline-event')
-    .first()
-    .getByRole('button', { name: 'Expand command', exact: true })
-    .click();
   await page.getByRole('tab', { name: 'timeline', exact: true }).click();
+  await expect(page.locator('.request-exchange')).toHaveCount(1);
+  await expect(page.locator('.exchange-prompt')).toContainText('Reduce load time');
+  await expect(page.locator('.timeline-event')).toHaveCount(0);
+  await page.locator('.exchange-toggle').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('pre.command').filter({ hasText: 'fixture command' })).toHaveCount(95);
+  await expect(page.locator('.timeline-event.request')).toContainText('Reduce load time');
+  await page.locator('.exchange-toggle').focus();
+  await page.keyboard.press('Space');
+  await expect(page.locator('.timeline-event')).toHaveCount(0);
   store.ingest('demo-studio', [
     {
       version: 1,
@@ -272,18 +276,52 @@ try {
       taskId: id,
       seq: store.task(id)!.lastSeq + 1,
       at: new Date().toISOString(),
-      data: { kind: 'progress', text: 'A new Codex response while the timeline is folded.' },
+      data: { kind: 'progress', text: 'A new Codex response inside the folded exchange.' },
     },
   ]);
-  await expect(page.locator('.timeline-event.progress .event-preview')).toHaveText(
-    'A new Codex response while the timeline is folded.',
+  await expect(page.locator('.exchange-reply')).toContainText(
+    'A new Codex response inside the folded exchange.',
     { timeout: 15000 },
   );
+  await expect(page.locator('.request-exchange')).toHaveCount(1);
+  await expect(page.locator('.timeline-event')).toHaveCount(0);
+  const followUpData: TaskEvent['data'][] = [
+    { kind: 'turn-ended', failed: false },
+    { kind: 'started', request: 'Check the follow-up request separately.' },
+    { kind: 'files', changes: [{ path: 'src/follow-up.ts', kind: 'update' }], status: 'completed' },
+    { kind: 'progress', text: 'The follow-up has its own result.' },
+  ];
+  const followUpSeq = store.task(id)!.lastSeq;
+  store.ingest(
+    'demo-studio',
+    followUpData.map((data, index) => ({
+      version: 1,
+      id: randomUUID(),
+      taskId: id,
+      seq: followUpSeq + index + 1,
+      at: new Date().toISOString(),
+      data,
+    })),
+  );
+  await expect(page.locator('.request-exchange')).toHaveCount(2, { timeout: 15000 });
+  await expect(page.locator('.exchange-prompt').first()).toHaveText(
+    'Check the follow-up request separately.',
+  );
+  await expect(page.locator('.timeline-event')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Expand all', exact: true }).click();
+  await expect(page.locator('.exchange-toggle[aria-expanded="true"]')).toHaveCount(2);
+  await expect(page.locator('.request-exchange').first()).toContainText('src/follow-up.ts');
+  await expect(page.locator('.request-exchange').first().locator('pre.command')).toHaveCount(0);
   await expect(
-    page.locator('.timeline-event.command').first().locator('.event-toggle'),
-  ).toHaveAttribute('aria-expanded', 'true');
-  await expect(page.locator('.timeline-event.command .output')).toHaveCount(1);
-  await page.screenshot({ path: 'artifacts/folded-task-timeline.png' });
+    page
+      .locator('.request-exchange')
+      .last()
+      .locator('pre.command')
+      .filter({ hasText: 'fixture command' }),
+  ).toHaveCount(95);
+  await page.getByRole('button', { name: 'Fold all', exact: true }).click();
+  await expect(page.locator('.timeline-event')).toHaveCount(0);
+  await page.screenshot({ path: 'artifacts/folded-task-exchanges.png' });
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.getByRole('button', { name: /^Needs attention/ }).click();
@@ -364,78 +402,79 @@ try {
   await expect(page.locator('.session-row')).toHaveCount(1);
   await page.getByRole('button', { name: 'View session →', exact: true }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
-  await expect(page.locator('.timeline-event')).toHaveCount(40);
-  await expect(page.locator('.timeline-event').first()).toContainText('Historical message 84');
-  expect(await page.evaluate(() => (window as any).__historyExecuted)).toBeUndefined();
-  await expect(page.locator('.timeline-event').first().locator('strong')).toHaveText(
-    'Readable Markdown',
+  await expect(page.locator('.request-exchange')).toHaveCount(2);
+  await expect(page.locator('.timeline-event')).toHaveCount(0);
+  await expect(page.locator('.exchange-prompt').first()).toHaveText('Summarize the changes.');
+  await expect(page.locator('.exchange-prompt').last()).toHaveText(
+    'Check the historical messages, commands and changed files.',
   );
-  await expect(page.locator('.timeline-event').first().locator('table')).toContainText('Rendering');
-  await expect(page.locator('.timeline-event').first().locator('pre code')).toContainText(
-    'const message',
+  const longExchange = page.locator('.request-exchange').filter({
+    has: page.locator('.exchange-prompt', { hasText: 'Check the historical messages' }),
+  });
+  await longExchange.locator('.exchange-toggle').focus();
+  await page.keyboard.press('Enter');
+  await expect(longExchange.locator('.timeline-event.user')).toContainText(
+    'Check the historical messages',
   );
+  await expect(longExchange.locator('strong')).toHaveText('Readable Markdown');
+  await expect(longExchange.locator('table')).toContainText('Rendering');
+  await expect(longExchange.locator('pre code')).toContainText('const message');
+  await expect(longExchange.locator('pre.command')).toHaveText('fixture history command');
+  await expect(longExchange.locator('.timeline-event.files')).toContainText('src/history.ts');
   await expect(page.locator('.timeline-event img')).toHaveCount(0);
   await expect(page.locator('.timeline-event a[href^=javascript]')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__historyExecuted)).toBeUndefined();
   expect(imageRequests).toBe(0);
-  await page.screenshot({ path: 'artifacts/markdown-history-desktop.png' });
-  await expect(page.locator('.timeline-event').nth(1).locator('.event-meta')).toContainText('You');
-  await expect(page.locator('.timeline-event').first().locator('.event-meta')).toContainText(
-    'Codex',
+  await page.screenshot({ path: 'artifacts/expanded-session-exchange.png' });
+  await longExchange
+    .getByRole('button', { name: 'Load earlier activity in this exchange', exact: true })
+    .click();
+  await expect(longExchange.locator('.timeline-event')).toHaveCount(79, { timeout: 15000 });
+  await expect(page.locator('.request-exchange')).toHaveCount(2);
+  await longExchange
+    .getByRole('button', { name: 'Load earlier activity in this exchange', exact: true })
+    .click();
+  await expect(page.locator('.request-exchange')).toHaveCount(3, { timeout: 15000 });
+  await expect(longExchange.locator('.timeline-event')).toHaveCount(86);
+  await expect(longExchange.locator('.timeline-event').first()).toHaveClass(/user/);
+  await expect(longExchange.locator('.timeline-event').last()).toContainText(
+    'Historical message 84',
   );
+  await expect(
+    page.getByRole('button', { name: 'Load older activity', exact: true }),
+  ).toBeDisabled();
   await page.getByRole('button', { name: 'Fold all', exact: true }).click();
-  await expect(page.locator('.event-toggle[aria-expanded="false"]')).toHaveCount(40);
-  await expect(page.locator('.timeline-event .markdown-body')).toHaveCount(0);
-  await expect(page.locator('.event-preview').first()).toContainText('Historical message 84');
-  expect((await page.locator('.event-preview').first().innerText()).length).toBeLessThanOrEqual(
-    181,
-  );
-  await page.locator('.timeline-event').first().getByRole('button').focus();
-  await page.keyboard.press('Enter');
-  await expect(page.locator('.timeline-event').first().locator('table')).toBeVisible();
-  historyFixture.thread.turns[0]!.items.push({
-    id: 'history-85',
+  await expect(page.locator('.timeline-event')).toHaveCount(0);
+  await expect(page.locator('.exchange-toggle[aria-expanded="false"]')).toHaveCount(3);
+  await page.screenshot({ path: 'artifacts/folded-session-exchanges-desktop.png' });
+  await page.getByRole('button', { name: 'Expand all', exact: true }).click();
+  await expect(page.locator('.exchange-toggle[aria-expanded="true"]')).toHaveCount(3);
+  await page.getByRole('button', { name: 'Fold all', exact: true }).click();
+  await longExchange.locator('.exchange-toggle').click();
+  historyFixture.thread.turns[2]!.items.push({
+    id: 'new-latest-reply',
     type: 'agentMessage',
-    content: undefined,
-    text: 'Latest saved Codex response.',
+    command: undefined,
+    changes: undefined,
+    text: 'An updated summary.',
   });
   await page.getByRole('button', { name: 'Refresh history', exact: true }).click();
-  await expect(page.locator('.event-preview').first()).toHaveText('Latest saved Codex response.', {
+  await expect(page.locator('.exchange-reply').first()).toContainText('An updated summary.', {
     timeout: 15000,
   });
-  await expect(page.locator('.timeline-event').nth(1).locator('table')).toBeVisible();
-  await expect(page.locator('.event-toggle[aria-expanded="true"]')).toHaveCount(1);
-  await page.screenshot({ path: 'artifacts/folded-session-desktop.png' });
-  await page.getByRole('button', { name: 'Older messages', exact: true }).click();
-  await expect(page.locator('.timeline-event').first()).toContainText('Historical message 45', {
-    timeout: 15000,
-  });
-  await expect(page.locator('.event-toggle[aria-expanded="false"]')).toHaveCount(40);
-  await page.getByRole('button', { name: 'Newest messages', exact: true }).click();
-  await expect(page.locator('.timeline-event').nth(1).locator('table')).toBeVisible({
-    timeout: 15000,
-  });
-  await page.getByRole('button', { name: 'Expand all', exact: true }).click();
-  await expect(page.locator('.event-toggle[aria-expanded="true"]')).toHaveCount(40);
+  await expect(longExchange.locator('.exchange-toggle')).toHaveAttribute('aria-expanded', 'true');
+  await expect(longExchange.locator('table')).toBeVisible();
   await page.getByRole('button', { name: 'Fold all', exact: true }).click();
-  await page.setViewportSize({ width: 390, height: 844 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
-    true,
-  );
-  await page.screenshot({ path: 'artifacts/session-history-mobile.png' });
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 });
-    await page.locator('.timeline-event').first().getByRole('button').scrollIntoViewIfNeeded();
+    await page.locator('.exchange-toggle').first().scrollIntoViewIfNeeded();
     expect(
       await page
         .locator('.detail-body')
         .evaluate((element) => element.scrollWidth <= element.clientWidth),
     ).toBe(true);
-    for (const button of await page.locator('.folding-controls button').all()) {
-      const box = (await button.boundingBox())!;
-      expect(box.x).toBeGreaterThanOrEqual(0);
-      expect(box.x + box.width).toBeLessThanOrEqual(width);
-    }
-    await page.screenshot({ path: `artifacts/folded-session-${width}.png` });
+    await expect(page.locator('.timeline-event')).toHaveCount(0);
+    await page.screenshot({ path: `artifacts/folded-session-exchanges-${width}.png` });
   }
   await page.getByRole('button', { name: 'Close session', exact: true }).click();
   await context.setOffline(true);
@@ -446,7 +485,7 @@ try {
   await expect(page.getByLabel('Dashboard password')).toBeVisible();
   expect(errors).toEqual([]);
   console.log(
-    'Browser PASS: card footer/action containment at 320–2048px, task flow, session catalog pagination/search, stored-history pages, message folding with keyboard controls and persistence across refresh/pagination/live updates, text-only logs, desktop/mobile, offline/reconnect and logout. Screenshots in artifacts/.',
+    'Browser PASS: card footer/action containment at 320–2048px, task flow, session catalog pagination/search, stored-history pages, request-level exchange folding, commands/files/replies grouped across pages, keyboard controls and refresh/live-update persistence, text-only logs, desktop/mobile, offline/reconnect and logout. Screenshots in artifacts/.',
   );
 } finally {
   clearInterval(historyWorker);

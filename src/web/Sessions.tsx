@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Markdown } from './Markdown.js';
-import { FoldableEvent, FoldingControls, useEventFolding } from './FoldableEvent.js';
+import { FoldingControls, useExchangeFolding } from './ExchangeFolding.js';
+import { RequestExchange } from './RequestExchange.js';
+import { appendHistory, historyExchanges } from './exchanges.js';
 import { api } from './api.js';
 import type { Collector } from '../shared/events.js';
 import type { SessionRow, HistoryCursor, HistoryPage } from '../shared/sessions.js';
@@ -30,14 +32,14 @@ function SessionHistory({
   const [pending, setPending] = useState(true);
   const [refresh, setRefresh] = useState(0);
   const [copied, setCopied] = useState(false);
-  const folding = useEventFolding();
+  const folding = useExchangeFolding();
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
   useEffect(() => {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    setPage(null);
+    if (cursor.turn === 0 && cursor.item === 0) setPage(null);
     setError('');
     setPending(true);
     void (async () => {
@@ -62,7 +64,13 @@ function SessionHistory({
               error: string | null;
             }>(`/api/sessions/history/${job.id}`, { signal: abort.signal });
             if (result.status === 'ready') {
-              setPage(result.page);
+              setPage((current) =>
+                result.page
+                  ? cursor.turn === 0 && cursor.item === 0
+                    ? result.page
+                    : appendHistory(current, result.page)
+                  : current,
+              );
               setPending(false);
             } else if (result.status === 'pending')
               timer = setTimeout(() => {
@@ -94,6 +102,7 @@ function SessionHistory({
       if (timer) clearTimeout(timer);
     };
   }, [session.id, session.collectorId, cursor, refresh]);
+  const exchanges = page ? historyExchanges(page) : [];
   const command = `npm run collector -- resume ${session.id} --prompt-file follow-up.txt`;
   return (
     <dialog
@@ -200,31 +209,75 @@ function SessionHistory({
                 {error}
               </p>
             )}
-            {page?.entries.map((entry) => {
-              const id = JSON.stringify([entry.turnId, entry.id]);
-              const speaker =
-                entry.kind === 'user' ? 'You' : entry.kind === 'assistant' ? 'Codex' : entry.kind;
+            {exchanges.map((exchange) => {
+              const replies = exchange.entries.filter((entry) => entry.kind === 'assistant');
+              const partial = page?.nextCursor?.turnId === exchange.id;
+              const counts = `${replies.length} replies · ${exchange.entries.filter((entry) => entry.kind === 'command').length} commands · ${exchange.entries.filter((entry) => entry.kind === 'files').length} file updates${partial ? ' · more activity available' : ''}`;
+              const requestTruncated = page?.requests?.find(
+                (request) => request.turnId === exchange.id,
+              )?.truncated;
               return (
-                <FoldableEvent
-                  key={id}
-                  label={`${speaker}${entry.status ? ` · ${entry.status}` : ''}`}
-                  at={entry.at}
-                  preview={entry.text}
-                  folded={folding.isFolded(id)}
-                  onToggle={() => folding.toggle(id)}
+                <RequestExchange
+                  key={exchange.id}
+                  request={exchange.request}
+                  at={exchange.at}
+                  summary={replies.at(-1)?.text}
+                  counts={counts}
+                  folded={folding.isFolded(exchange.id)}
+                  onToggle={() => folding.toggle(exchange.id)}
                 >
-                  {entry.kind === 'command' ? (
-                    <pre className="command">{entry.text}</pre>
-                  ) : ['user', 'assistant', 'plan'].includes(entry.kind) ? (
-                    <Markdown>{entry.text}</Markdown>
-                  ) : (
-                    <p className="preserve-text">{entry.text}</p>
+                  {exchange.request &&
+                    !exchange.entries.some(
+                      (entry) => entry.kind === 'user' && entry.text === exchange.request,
+                    ) && (
+                      <article className="timeline-event user">
+                        <div className="event-meta">
+                          <span>You · request</span>
+                        </div>
+                        <Markdown>{exchange.request}</Markdown>
+                        {requestTruncated && <small>Request truncated by collection limits.</small>}
+                      </article>
+                    )}
+                  {partial && (
+                    <p className="muted">
+                      Earlier activity in this exchange has not been loaded yet.
+                    </p>
                   )}
-                  {entry.output && <pre className="output">{entry.output}</pre>}
-                  {entry.truncated && (
-                    <small>Content omitted or truncated by collection limits.</small>
+                  {exchange.entries.map((entry) => (
+                    <article className={`timeline-event ${entry.kind}`} key={entry.id}>
+                      <div className="event-meta">
+                        <span>
+                          {entry.kind === 'user'
+                            ? 'You'
+                            : entry.kind === 'assistant'
+                              ? 'Codex'
+                              : entry.kind}
+                          {entry.status ? ` · ${entry.status}` : ''}
+                        </span>
+                      </div>
+                      {entry.kind === 'command' ? (
+                        <pre className="command">{entry.text}</pre>
+                      ) : ['user', 'assistant', 'plan'].includes(entry.kind) ? (
+                        <Markdown>{entry.text}</Markdown>
+                      ) : (
+                        <p className="preserve-text">{entry.text}</p>
+                      )}
+                      {entry.output && <pre className="output">{entry.output}</pre>}
+                      {entry.truncated && (
+                        <small>Content omitted or truncated by collection limits.</small>
+                      )}
+                    </article>
+                  ))}
+                  {partial && (
+                    <button
+                      className="exchange-load"
+                      disabled={pending}
+                      onClick={() => setCursor(page!.nextCursor!)}
+                    >
+                      Load earlier activity in this exchange
+                    </button>
                   )}
-                </FoldableEvent>
+                </RequestExchange>
               );
             })}
             {page?.entries.length === 0 && (
@@ -236,16 +289,10 @@ function SessionHistory({
               <>
                 <div className="pagination">
                   <button
-                    disabled={pending || (cursor.turn === 0 && cursor.item === 0)}
-                    onClick={() => setCursor({ turn: 0, item: 0 })}
-                  >
-                    Newest messages
-                  </button>
-                  <button
                     disabled={pending || !page.nextCursor}
                     onClick={() => setCursor(page.nextCursor!)}
                   >
-                    Older messages
+                    Load older activity
                   </button>
                 </div>
                 <p className="muted">

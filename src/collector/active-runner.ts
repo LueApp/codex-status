@@ -9,7 +9,7 @@ import { parsePlanReport } from './plan-report.js';
 import { progressEvent } from './progress-event.js';
 import { requestedModelSettings, takeModelFlag } from './model-flags.js';
 import type { EventData } from '../shared/events.js';
-import { sessionTitle } from '../shared/titles.js';
+import { sessionTitle, userPrompt } from '../shared/titles.js';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const bypassFlag = '--dangerously-bypass-approvals-and-sandbox';
@@ -113,7 +113,7 @@ function appServerEvent(
             .map((x: any) => x.text)
             .join('\n')
         : '';
-      return text ? [{ kind: 'user-message', text: str(text) }] : [];
+      return text ? [{ kind: 'user-message', text: str(userPrompt(text)) }] : [];
     }
     if (item.type === 'commandExecution')
       return [
@@ -296,6 +296,7 @@ export async function runActive(options: {
       if (firstTurn)
         emit({
           kind: 'started',
+          request: redact(userPrompt(options.prompt)).slice(0, 8000),
           progressRequested: requestProgress,
           workingDirectory: cwd,
           project: data.project,

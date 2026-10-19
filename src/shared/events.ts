@@ -20,6 +20,7 @@ export const eventDataSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('thread'), threadId: short }),
   z.object({
     kind: z.literal('started'),
+    request: message.optional(),
     progressRequested: z.boolean().optional(),
     workingDirectory: z.string().max(4000).optional(),
     project: short.optional(),

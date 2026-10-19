@@ -234,6 +234,7 @@ export async function runExec(options: {
           event.kind === 'started'
             ? {
                 ...event,
+                request: redact(prompt).slice(0, 8000),
                 progressRequested: requestProgress,
                 workingDirectory: cwd,
                 project: data.project,

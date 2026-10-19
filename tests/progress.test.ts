@@ -268,8 +268,14 @@ test('actual CLI new/resume transport requests progress by default and honors ex
         2,
       );
       assert.ok(
-        !JSON.stringify(events).includes(original),
-        'prompt instructions and content are not uploaded as metadata',
+        !JSON.stringify(events).includes('<codex_status_reporting>'),
+        'launcher reporting instructions are not uploaded with the request',
+      );
+      assert.deepEqual(
+        events
+          .filter((event) => event.data.kind === 'started')
+          .map((event) => event.data.kind === 'started' && event.data.request),
+        [original, original, original, original],
       );
       assert.equal(readFileSync(promptPath, 'utf8'), original, 'original prompt file is unchanged');
     } finally {
