@@ -16,6 +16,7 @@ import { api, subscribe, clearSession, target, setTarget, type AuthState } from 
 import { recoverAuthentication } from './auth-recovery.js';
 import { Landing } from './Landing.js';
 import { Markdown } from './Markdown.js';
+import { FoldableEvent, FoldingControls, useEventFolding } from './FoldableEvent.js';
 import { RemotePanel } from './RemoteControl.js';
 import { RunForm, type ResumeTarget } from './RunForm.js';
 import { Sessions } from './Sessions.js';
@@ -375,11 +376,58 @@ function TaskCard({
   );
 }
 type Page = { events: TaskEvent[]; nextCursor: number | null; omitted: number };
+function eventPreview({ data }: TaskEvent) {
+  if ('text' in data) return data.text;
+  switch (data.kind) {
+    case 'created':
+      return data.objective;
+    case 'command':
+      return data.command;
+    case 'files':
+      return data.changes.map((change) => `${change.kind}: ${change.path}`).join(', ');
+    case 'plan':
+      return data.milestones.map((milestone) => milestone.text).join(' · ');
+    case 'thread':
+      return data.threadId;
+    case 'settings':
+      return settingsSummary(data.settings);
+    case 'started':
+      return 'Codex turn started.';
+    case 'turn-ended':
+      return data.message ?? (data.failed ? 'Turn failed.' : 'Model turn ended.');
+    case 'run-ended':
+      return data.stopped
+        ? 'Stopped by user.'
+        : data.interrupted
+          ? 'Launcher interrupted.'
+          : `Exit code ${data.exitCode ?? 'unknown'}`;
+    case 'review':
+      return data.action === 'done'
+        ? 'Marked done in the dashboard.'
+        : 'Reopened in the dashboard.';
+  }
+}
+function eventLabel({ data }: TaskEvent) {
+  switch (data.kind) {
+    case 'created':
+      return 'You · request';
+    case 'user-message':
+      return 'You · live input';
+    case 'progress':
+      return 'Codex';
+    case 'input':
+      return 'Codex · input requested';
+    case 'report':
+      return 'Local report';
+    default:
+      return data.kind.replaceAll('-', ' ');
+  }
+}
 function EventContent({ e }: { e: TaskEvent }) {
   const d = e.data;
   switch (d.kind) {
     case 'created':
-      return <p>Monitoring started for {d.title}.</p>;
+      return <Markdown>{d.objective}</Markdown>;
     case 'settings':
       return <ModelSettings settings={d.settings} />;
     case 'thread':
@@ -503,6 +551,7 @@ function TaskDetail({
   const [loading, setLoading] = useState(false);
   const [liveInputOpen, setLiveInputOpen] = useState(false);
   const canControlRun = !!canStop && hasActiveExecution(task);
+  const folding = useEventFolding();
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
@@ -691,18 +740,25 @@ function TaskDetail({
                 {page.omitted} older event payloads expired under retention limits.
               </p>
             ) : null}
-            <p className="timeline-caption">
-              Newest first ·{' '}
-              {tab === 'timeline' ? '40 events per page' : 'Filtered within this page of events'}
-            </p>
+            <div className="timeline-toolbar">
+              <p className="timeline-caption">
+                Newest first ·{' '}
+                {tab === 'timeline' ? '40 events per page' : 'Filtered within this page of events'}
+              </p>
+              <FoldingControls setAll={folding.setAll} disabled={!visible?.length} />
+            </div>
             {visible?.map((e) => (
-              <article className={`timeline-event ${e.data.kind}`} key={e.id}>
-                <div className="event-meta">
-                  <span>{e.data.kind.replaceAll('-', ' ')}</span>
-                  <time dateTime={e.at}>{new Date(e.at).toLocaleString()}</time>
-                </div>
+              <FoldableEvent
+                className={e.data.kind}
+                key={e.id}
+                label={eventLabel(e)}
+                at={e.at}
+                preview={eventPreview(e)}
+                folded={folding.isFolded(e.id)}
+                onToggle={() => folding.toggle(e.id)}
+              >
                 <EventContent e={e} />
-              </article>
+              </FoldableEvent>
             ))}
             {visible?.length === 0 && (
               <p className="empty-mini">No {tab === 'timeline' ? 'events' : tab} on this page.</p>

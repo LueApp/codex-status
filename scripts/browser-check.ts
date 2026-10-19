@@ -85,7 +85,11 @@ const historyFixture = {
         completedAt: 1700000000,
         items: Array.from({ length: 85 }, (_, i) => ({
           id: `history-${i}`,
-          type: 'agentMessage',
+          type: i === 83 ? 'userMessage' : 'agentMessage',
+          content:
+            i === 83
+              ? [{ type: 'text', text: 'Please check the historical messages.' }]
+              : undefined,
           text:
             `Historical message ${i} <script>window.__historyExecuted=true</script>` +
             (i === 84 || i === 44
@@ -227,10 +231,59 @@ try {
   await expect(page.locator('.timeline-event')).toHaveCount(40);
   await expect(page.locator('.output').first()).toContainText('<script>');
   expect(await page.evaluate(() => (window as any).__logExecuted)).toBeUndefined();
+  await page.getByRole('button', { name: 'Fold all', exact: true }).click();
+  await expect(page.locator('.event-toggle[aria-expanded="false"]')).toHaveCount(40);
+  await expect(page.locator('.output')).toHaveCount(0);
+  const newestCommand = page.locator('.timeline-event').first();
+  await expect(newestCommand.locator('.event-preview')).toContainText('fixture command 94');
+  await newestCommand.getByRole('button', { name: 'Expand command', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await expect(newestCommand.locator('.output')).toBeVisible();
+  await page.keyboard.press('Space');
+  await expect(newestCommand.locator('.output')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Expand all', exact: true }).click();
+  await expect(page.locator('.event-toggle[aria-expanded="true"]')).toHaveCount(40);
   await page.getByRole('button', { name: 'Older events' }).click();
   await expect(page.locator('.command').first()).toContainText('fixture command 54');
   await expect(page.locator('.timeline-event')).toHaveCount(40);
   await page.screenshot({ path: 'artifacts/dashboard-details.png' });
+  await page
+    .locator('.timeline-event')
+    .first()
+    .getByRole('button', { name: 'Fold command', exact: true })
+    .click();
+  await page.getByRole('button', { name: 'Latest events', exact: true }).click();
+  await expect(page.locator('.command').first()).toContainText('fixture command 94');
+  await page.getByRole('button', { name: 'Older events' }).click();
+  await expect(page.locator('.event-preview').first()).toContainText('fixture command 54');
+  await page.getByRole('button', { name: 'Latest events', exact: true }).click();
+  await expect(page.locator('.command').first()).toContainText('fixture command 94');
+  await page.getByRole('button', { name: 'Fold all', exact: true }).click();
+  await page
+    .locator('.timeline-event')
+    .first()
+    .getByRole('button', { name: 'Expand command', exact: true })
+    .click();
+  await page.getByRole('tab', { name: 'timeline', exact: true }).click();
+  store.ingest('demo-studio', [
+    {
+      version: 1,
+      id: randomUUID(),
+      taskId: id,
+      seq: store.task(id)!.lastSeq + 1,
+      at: new Date().toISOString(),
+      data: { kind: 'progress', text: 'A new Codex response while the timeline is folded.' },
+    },
+  ]);
+  await expect(page.locator('.timeline-event.progress .event-preview')).toHaveText(
+    'A new Codex response while the timeline is folded.',
+    { timeout: 15000 },
+  );
+  await expect(
+    page.locator('.timeline-event.command').first().locator('.event-toggle'),
+  ).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('.timeline-event.command .output')).toHaveCount(1);
+  await page.screenshot({ path: 'artifacts/folded-task-timeline.png' });
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.getByRole('button', { name: /^Needs attention/ }).click();
@@ -325,15 +378,65 @@ try {
   await expect(page.locator('.timeline-event a[href^=javascript]')).toHaveCount(0);
   expect(imageRequests).toBe(0);
   await page.screenshot({ path: 'artifacts/markdown-history-desktop.png' });
-  await page.getByRole('button', { name: 'Older messages', exact: true }).click();
-  await expect(page.locator('.timeline-event').first()).toContainText('Historical message 44', {
+  await expect(page.locator('.timeline-event').nth(1).locator('.event-meta')).toContainText('You');
+  await expect(page.locator('.timeline-event').first().locator('.event-meta')).toContainText(
+    'Codex',
+  );
+  await page.getByRole('button', { name: 'Fold all', exact: true }).click();
+  await expect(page.locator('.event-toggle[aria-expanded="false"]')).toHaveCount(40);
+  await expect(page.locator('.timeline-event .markdown-body')).toHaveCount(0);
+  await expect(page.locator('.event-preview').first()).toContainText('Historical message 84');
+  expect((await page.locator('.event-preview').first().innerText()).length).toBeLessThanOrEqual(
+    181,
+  );
+  await page.locator('.timeline-event').first().getByRole('button').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.timeline-event').first().locator('table')).toBeVisible();
+  historyFixture.thread.turns[0]!.items.push({
+    id: 'history-85',
+    type: 'agentMessage',
+    content: undefined,
+    text: 'Latest saved Codex response.',
+  });
+  await page.getByRole('button', { name: 'Refresh history', exact: true }).click();
+  await expect(page.locator('.event-preview').first()).toHaveText('Latest saved Codex response.', {
     timeout: 15000,
   });
+  await expect(page.locator('.timeline-event').nth(1).locator('table')).toBeVisible();
+  await expect(page.locator('.event-toggle[aria-expanded="true"]')).toHaveCount(1);
+  await page.screenshot({ path: 'artifacts/folded-session-desktop.png' });
+  await page.getByRole('button', { name: 'Older messages', exact: true }).click();
+  await expect(page.locator('.timeline-event').first()).toContainText('Historical message 45', {
+    timeout: 15000,
+  });
+  await expect(page.locator('.event-toggle[aria-expanded="false"]')).toHaveCount(40);
+  await page.getByRole('button', { name: 'Newest messages', exact: true }).click();
+  await expect(page.locator('.timeline-event').nth(1).locator('table')).toBeVisible({
+    timeout: 15000,
+  });
+  await page.getByRole('button', { name: 'Expand all', exact: true }).click();
+  await expect(page.locator('.event-toggle[aria-expanded="true"]')).toHaveCount(40);
+  await page.getByRole('button', { name: 'Fold all', exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );
   await page.screenshot({ path: 'artifacts/session-history-mobile.png' });
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.locator('.timeline-event').first().getByRole('button').scrollIntoViewIfNeeded();
+    expect(
+      await page
+        .locator('.detail-body')
+        .evaluate((element) => element.scrollWidth <= element.clientWidth),
+    ).toBe(true);
+    for (const button of await page.locator('.folding-controls button').all()) {
+      const box = (await button.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
+    }
+    await page.screenshot({ path: `artifacts/folded-session-${width}.png` });
+  }
   await page.getByRole('button', { name: 'Close session', exact: true }).click();
   await context.setOffline(true);
   await expect(page.getByRole('status')).toContainText('Reconnecting', { timeout: 20000 });
@@ -343,7 +446,7 @@ try {
   await expect(page.getByLabel('Dashboard password')).toBeVisible();
   expect(errors).toEqual([]);
   console.log(
-    'Browser PASS: card footer/action containment at 320–2048px, task flow, session catalog pagination/search, stored-history pages, text-only logs, desktop/mobile, offline/reconnect and logout. Screenshots in artifacts/.',
+    'Browser PASS: card footer/action containment at 320–2048px, task flow, session catalog pagination/search, stored-history pages, message folding with keyboard controls and persistence across refresh/pagination/live updates, text-only logs, desktop/mobile, offline/reconnect and logout. Screenshots in artifacts/.',
   );
 } finally {
   clearInterval(historyWorker);

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Markdown } from './Markdown.js';
+import { FoldableEvent, FoldingControls, useEventFolding } from './FoldableEvent.js';
 import { api } from './api.js';
 import type { Collector } from '../shared/events.js';
 import type { SessionRow, HistoryCursor, HistoryPage } from '../shared/sessions.js';
@@ -29,6 +30,7 @@ function SessionHistory({
   const [pending, setPending] = useState(true);
   const [refresh, setRefresh] = useState(0);
   const [copied, setCopied] = useState(false);
+  const folding = useEventFolding();
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
@@ -182,6 +184,12 @@ function SessionHistory({
             </button>
           </div>
           <div className="timeline" aria-busy={pending}>
+            <div className="timeline-toolbar">
+              <FoldingControls
+                setAll={folding.setAll}
+                disabled={pending || !page?.entries.length}
+              />
+            </div>
             {pending && (
               <p className="history-pending" role="status">
                 Waiting for this machine’s collector to read the session…
@@ -192,30 +200,33 @@ function SessionHistory({
                 {error}
               </p>
             )}
-            {page?.entries.map((entry, i) => (
-              <article className="timeline-event" key={`${entry.turnId}:${entry.id}:${i}`}>
-                <div className="event-meta">
-                  <span>
-                    {entry.kind}
-                    {entry.status ? ` · ${entry.status}` : ''}
-                  </span>
-                  <time>
-                    {entry.at ? new Date(entry.at).toLocaleString() : 'Time not recorded'}
-                  </time>
-                </div>
-                {entry.kind === 'command' ? (
-                  <pre className="command">{entry.text}</pre>
-                ) : ['user', 'assistant', 'plan'].includes(entry.kind) ? (
-                  <Markdown>{entry.text}</Markdown>
-                ) : (
-                  <p className="preserve-text">{entry.text}</p>
-                )}
-                {entry.output && <pre className="output">{entry.output}</pre>}
-                {entry.truncated && (
-                  <small>Content omitted or truncated by collection limits.</small>
-                )}
-              </article>
-            ))}
+            {page?.entries.map((entry) => {
+              const id = JSON.stringify([entry.turnId, entry.id]);
+              const speaker =
+                entry.kind === 'user' ? 'You' : entry.kind === 'assistant' ? 'Codex' : entry.kind;
+              return (
+                <FoldableEvent
+                  key={id}
+                  label={`${speaker}${entry.status ? ` · ${entry.status}` : ''}`}
+                  at={entry.at}
+                  preview={entry.text}
+                  folded={folding.isFolded(id)}
+                  onToggle={() => folding.toggle(id)}
+                >
+                  {entry.kind === 'command' ? (
+                    <pre className="command">{entry.text}</pre>
+                  ) : ['user', 'assistant', 'plan'].includes(entry.kind) ? (
+                    <Markdown>{entry.text}</Markdown>
+                  ) : (
+                    <p className="preserve-text">{entry.text}</p>
+                  )}
+                  {entry.output && <pre className="output">{entry.output}</pre>}
+                  {entry.truncated && (
+                    <small>Content omitted or truncated by collection limits.</small>
+                  )}
+                </FoldableEvent>
+              );
+            })}
             {page?.entries.length === 0 && (
               <p className="empty-mini">
                 No collected messages in this part of the stored session.
