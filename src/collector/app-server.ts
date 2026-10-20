@@ -5,6 +5,7 @@ import { boundedLines } from './adapter.js';
 // images, before the catalog selects a small dashboard page. Long sessions
 // routinely exceed 16 MiB. Keep a finite transport bound independent of page size.
 export const CATALOG_RESPONSE_LIMIT = 128 * 1024 * 1024;
+const ACTIVE_RESPONSE_LIMIT = 16 * 1024 * 1024;
 
 export function codexEnvironment(env: NodeJS.ProcessEnv = process.env) {
   const result = { ...env };
@@ -47,7 +48,13 @@ export class ActiveSessionRpc {
     });
     void (async () => {
       try {
-        for await (const line of boundedLines(child.stdout, 16 * 1024 * 1024)) {
+        for await (const line of boundedLines(child.stdout, ACTIVE_RESPONSE_LIMIT)) {
+          if (line === null) {
+            this.close(
+              `Codex App Server message exceeds the ${ACTIVE_RESPONSE_LIMIT / 1024 / 1024} MiB response limit`,
+            );
+            break;
+          }
           if (!line) continue;
           let message: any;
           try {
@@ -98,19 +105,19 @@ export class ActiveSessionRpc {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error('Codex App Server request timed out'));
+        reject(new Error(`Codex App Server ${method} request timed out after 30 seconds`));
       }, 30000);
       this.pending.set(id, { resolve, reject, timer });
       this.process!.stdin.write(JSON.stringify({ id, method, params }) + '\n');
     });
   }
 
-  close() {
+  close(message = 'Codex App Server disconnected') {
     const child = this.process;
     this.process = null;
     for (const waiter of this.pending.values()) {
       clearTimeout(waiter.timer);
-      waiter.reject(new Error('Codex App Server disconnected'));
+      waiter.reject(new Error(message));
     }
     this.pending.clear();
     child?.kill('SIGTERM');

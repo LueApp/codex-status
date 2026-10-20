@@ -120,6 +120,13 @@ if (args[0] === 'app-server') {
         });
         break;
       case 'thread/resume':
+        if (
+          process.env.CODEX_STATUS_FIXTURE_REQUIRE_EXCLUDE_TURNS &&
+          params.excludeTurns !== true
+        ) {
+          send({ id: request.id, error: { code: -32602, message: 'Resume must exclude history' } });
+          break;
+        }
         threadId = params.threadId ?? id;
         cwd = params.cwd ?? cwd;
         sandbox = params.sandbox;

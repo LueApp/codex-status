@@ -355,6 +355,8 @@ export async function runActive(options: {
     const thread = sessionId
       ? await rpc.request('thread/resume', {
           threadId: sessionId,
+          // Execution needs live state, not the potentially huge stored history.
+          excludeTurns: true,
           cwd,
           ...(settings.model ? { model: settings.model } : {}),
           ...(modelSettings.requestedServiceTier
