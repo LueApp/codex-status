@@ -1,4 +1,5 @@
 import { useId, type ReactNode } from 'react';
+import { CopyButton } from './CopyButton.js';
 
 export function RequestExchange({
   request,
@@ -47,6 +48,11 @@ export function RequestExchange({
           {at && <time dateTime={at}>{new Date(at).toLocaleString()}</time>}
         </span>
       </button>
+      {folded && summary && (
+        <div className="exchange-actions">
+          <CopyButton text={summary} label="Copy latest reply" />
+        </div>
+      )}
       <div id={id} hidden={folded} className="exchange-body">
         {!folded && children}
       </div>

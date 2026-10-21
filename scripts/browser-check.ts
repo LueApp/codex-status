@@ -139,6 +139,9 @@ const browser = await chromium.launch({ headless: true });
 mkdirSync('artifacts', { recursive: true });
 try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1050 } });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], {
+    origin: `http://127.0.0.1:${port}`,
+  });
   const page = await context.newPage();
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -262,6 +265,15 @@ try {
   await expect(page.locator('.request-exchange')).toHaveCount(1);
   await expect(page.locator('.exchange-prompt')).toContainText('Reduce load time');
   await expect(page.locator('.timeline-event')).toHaveCount(0);
+  const foldedCopy = page.getByRole('button', { name: 'Copy latest reply', exact: true });
+  await foldedCopy.focus();
+  await page.keyboard.press('Enter');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+    store.task(id)!.latestProgress,
+  );
+  await expect(foldedCopy).toHaveText('Copied!');
+  await expect(foldedCopy).toHaveText('Copy latest reply');
+  await expect(page.locator('.timeline-event')).toHaveCount(0);
   await page.locator('.exchange-toggle').focus();
   await page.keyboard.press('Enter');
   await expect(page.locator('pre.command').filter({ hasText: 'fixture command' })).toHaveCount(95);
@@ -285,11 +297,13 @@ try {
   );
   await expect(page.locator('.request-exchange')).toHaveCount(1);
   await expect(page.locator('.timeline-event')).toHaveCount(0);
+  const followUpReply =
+    '## Result\n\nThe follow-up has its own result.\n\n```ts\nconst ready = true;\n```\n\n完成 ✓';
   const followUpData: TaskEvent['data'][] = [
     { kind: 'turn-ended', failed: false },
     { kind: 'started', request: 'Check the follow-up request separately.' },
     { kind: 'files', changes: [{ path: 'src/follow-up.ts', kind: 'update' }], status: 'completed' },
-    { kind: 'progress', text: 'The follow-up has its own result.' },
+    { kind: 'progress', text: followUpReply },
   ];
   const followUpSeq = store.task(id)!.lastSeq;
   store.ingest(
@@ -311,6 +325,14 @@ try {
   await page.getByRole('button', { name: 'Expand all', exact: true }).click();
   await expect(page.locator('.exchange-toggle[aria-expanded="true"]')).toHaveCount(2);
   await expect(page.locator('.request-exchange').first()).toContainText('src/follow-up.ts');
+  const replyCopy = page.locator('.request-exchange').first().getByRole('button', {
+    name: 'Copy reply',
+    exact: true,
+  });
+  await replyCopy.click();
+  await expect(replyCopy).toHaveText('Copied!');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(followUpReply);
+  await expect(page.locator('.timeline-event.request .copy-button')).toHaveCount(0);
   await expect(page.locator('.request-exchange').first().locator('pre.command')).toHaveCount(0);
   await expect(
     page
@@ -411,6 +433,12 @@ try {
   const longExchange = page.locator('.request-exchange').filter({
     has: page.locator('.exchange-prompt', { hasText: 'Check the historical messages' }),
   });
+  const historyItem = historyFixture.thread.turns[1].items.at(-1)!;
+  if (!('text' in historyItem)) throw new Error('Missing history reply fixture');
+  const historyReply = historyItem.text;
+  await longExchange.getByRole('button', { name: 'Copy latest reply', exact: true }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(historyReply);
+  await expect(longExchange.locator('.timeline-event')).toHaveCount(0);
   await longExchange.locator('.exchange-toggle').focus();
   await page.keyboard.press('Enter');
   await expect(longExchange.locator('.timeline-event.user')).toContainText(
@@ -425,6 +453,50 @@ try {
   await expect(page.locator('.timeline-event a[href^=javascript]')).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).__historyExecuted)).toBeUndefined();
   expect(imageRequests).toBe(0);
+  const historyCopy = longExchange.locator('.timeline-event.assistant').last().getByRole('button', {
+    name: 'Copy reply',
+    exact: true,
+  });
+  // Clipboard fallback must work inside a modal and restore keyboard focus.
+  await page.evaluate(`(async () => {
+    await navigator.clipboard.writeText('Before fallback copy');
+    Object.defineProperty(navigator.clipboard, 'writeText', {
+      configurable: true,
+      value: () => new Promise((_, reject) => {
+        setTimeout(() => reject(new DOMException('Permission denied', 'NotAllowedError')), 50);
+      }),
+    });
+  })()`);
+  await historyCopy.click();
+  await expect(historyCopy).toHaveText('Copied!');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(historyReply);
+  await expect(historyCopy).toBeFocused();
+  await expect(page.locator('textarea[readonly]')).toHaveCount(0);
+  // A blocked fallback must report failure, allow retry, and never claim success.
+  await page.evaluate(`(() => {
+    Object.defineProperty(document, 'execCommand', {
+      configurable: true,
+      value: () => false,
+    });
+  })()`);
+  await historyCopy.click();
+  await expect(longExchange.getByRole('alert')).toHaveText(
+    'Couldn’t copy. Select the reply text and copy it manually.',
+  );
+  await expect(historyCopy).toHaveText('Copy');
+  await expect(historyCopy).toBeFocused();
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, 'execCommand');
+    Reflect.deleteProperty(navigator.clipboard, 'writeText');
+  });
+  await historyCopy.click();
+  await expect(historyCopy).toHaveText('Copied!');
+  await expect(longExchange.getByRole('alert')).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await historyCopy.scrollIntoViewIfNeeded();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: 'artifacts/copy-reply-mobile.png' });
+  await page.setViewportSize({ width: 1440, height: 1050 });
   await page.screenshot({ path: 'artifacts/expanded-session-exchange.png' });
   await longExchange
     .getByRole('button', { name: 'Load earlier activity in this exchange', exact: true })
