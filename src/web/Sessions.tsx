@@ -6,7 +6,8 @@ import { appendHistory, historyExchanges } from './exchanges.js';
 import { api } from './api.js';
 import type { Collector } from '../shared/events.js';
 import type { SessionRow, HistoryCursor, HistoryPage } from '../shared/sessions.js';
-import { ModelSettings, settingsSummary } from './ModelSettings.js';
+import { settingsSummary } from './ModelSettings.js';
+import { SessionInformation } from './SessionInformation.js';
 import { LocationPicker } from './LocationPicker.js';
 import {
   loadSessionCatalog,
@@ -132,10 +133,10 @@ function SessionHistory({
         </header>
         <div className="detail-body">
           <section className="detail-summary">
-            <ModelSettings saved={session.modelSettings} />
-            <p className="working-directory">
-              Working directory: <code>{session.cwd ?? 'Not provided'}</code>
-            </p>
+            <SessionInformation
+              session={session}
+              metrics={page?.metrics === undefined ? session.metrics : page.metrics}
+            />
             <p>
               Saved history is a snapshot. It does not establish whether another Codex terminal is
               active.

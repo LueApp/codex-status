@@ -274,7 +274,19 @@ test('session catalog and read-only history jobs enforce viewer/collector authen
       payload: { password: 'p'.repeat(32) },
     });
     const viewer = { cookie: String(login.headers['set-cookie']).split(';')[0] };
-    const session = summary();
+    const metrics = {
+      usage: {
+        totalTokens: 1100,
+        inputTokens: 1000,
+        cachedInputTokens: 800,
+        outputTokens: 100,
+        reasoningOutputTokens: 25,
+      },
+      contextWindowTokens: 200000,
+      fileSizeBytes: 1234,
+      recordedAt: new Date().toISOString(),
+    };
+    const session = { ...summary(), metrics };
     const upload = { scanId: randomUUID(), sessions: [session], final: true };
     assert.equal(
       (
@@ -301,6 +313,7 @@ test('session catalog and read-only history jobs enforce viewer/collector authen
     assert.equal((await app.inject({ url: '/api/sessions', headers: a })).statusCode, 401);
     const listed = await app.inject({ url: '/api/sessions', headers: viewer });
     assert.equal(listed.json().total, 1);
+    assert.deepEqual(listed.json().sessions[0].metrics, metrics);
     const requested = await app.inject({
       method: 'POST',
       url: '/api/sessions/history',
@@ -333,7 +346,7 @@ test('session catalog and read-only history jobs enforce viewer/collector authen
     );
     const payload = {
       id,
-      page: { entries: [], nextCursor: null, readAt: new Date().toISOString() },
+      page: { entries: [], nextCursor: null, readAt: new Date().toISOString(), metrics },
       error: null,
     };
     assert.equal(
@@ -349,6 +362,11 @@ test('session catalog and read-only history jobs enforce viewer/collector authen
     assert.equal(
       (await app.inject({ url: `/api/sessions/history/${id}`, headers: viewer })).json().status,
       'ready',
+    );
+    assert.deepEqual(
+      (await app.inject({ url: `/api/sessions/history/${id}`, headers: viewer })).json().page
+        .metrics,
+      metrics,
     );
     assert.equal(
       store.snapshot(35000).tasks.length,

@@ -10,6 +10,59 @@ import { sessionSummary, historyPage } from '../src/collector/catalog.js';
 import { SessionStore } from '../src/server/sessions.js';
 import { Store } from '../src/server/store.js';
 import { execArguments } from '../src/collector/exec-runner.js';
+import { SessionInformation } from '../src/web/SessionInformation.js';
+import type { SessionMetrics, SessionRow } from '../src/shared/sessions.js';
+
+test('session information distinguishes cumulative totals, cache reuse, storage and unavailable metrics', () => {
+  const session: SessionRow = {
+    ...sessionSummary({ id: 'session', cwd: '/work/project' }, false, 'Machine', (s) => s),
+    collectorId: 'collector',
+    syncedAt: '2026-10-22T01:02:03.000Z',
+    monitoredTaskId: null,
+  };
+  const metrics: SessionMetrics = {
+    usage: {
+      totalTokens: 1100,
+      inputTokens: 1000,
+      cachedInputTokens: 800,
+      outputTokens: 100,
+      reasoningOutputTokens: 25,
+    },
+    contextWindowTokens: 200000,
+    fileSizeBytes: 2621440,
+    recordedAt: '2026-10-22T01:02:03.000Z',
+  };
+  const render = (metrics: SessionMetrics | null | undefined) =>
+    renderToStaticMarkup(createElement(SessionInformation, { session, metrics }));
+  const html = render(metrics);
+  assert.ok(html.includes(`<dt>Total tokens</dt><dd>${(1100).toLocaleString()}</dd>`));
+  assert.ok(html.includes(`<dt>Cached input tokens</dt><dd>${(800).toLocaleString()}</dd>`));
+  assert.match(html, /80% of input/);
+  assert.match(html, /2\.5 MiB/);
+  assert.ok(html.includes(`${(200000).toLocaleString()} tokens`));
+  assert.match(html, /Cached tokens are included in input/);
+  assert.equal(html.match(/Last recorded model/g)?.length, 1);
+  assert.doesNotMatch(html, /Latest request|last_token_usage/);
+  for (const missing of [null, undefined]) {
+    const unavailable = render(missing);
+    assert.match(unavailable, /<dt>Total tokens<\/dt><dd>Unavailable<\/dd>/);
+    assert.doesNotMatch(unavailable, /NaN|Infinity/);
+  }
+  const zero = render({
+    ...metrics,
+    usage: {
+      totalTokens: 0,
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      outputTokens: 0,
+      reasoningOutputTokens: 0,
+    },
+    fileSizeBytes: 0,
+  });
+  assert.match(zero, /<dt>Total tokens<\/dt><dd>0<\/dd>/);
+  assert.match(zero, /0 B/);
+  assert.match(zero, /<dt>Cache reuse<\/dt><dd>Unavailable<\/dd>/);
+});
 
 test('unnamed tasks use their own prompt and previews exclude only the launcher footer', () => {
   assert.equal(

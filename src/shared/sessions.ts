@@ -1,6 +1,23 @@
 import { z } from 'zod';
 import { usedSettingsSchema } from './models.js';
 
+const metricCount = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+export const sessionMetricsSchema = z.object({
+  usage: z
+    .object({
+      totalTokens: metricCount.nullable(),
+      inputTokens: metricCount.nullable(),
+      cachedInputTokens: metricCount.nullable(),
+      outputTokens: metricCount.nullable(),
+      reasoningOutputTokens: metricCount.nullable(),
+    })
+    .nullable(),
+  contextWindowTokens: metricCount.positive().nullable(),
+  fileSizeBytes: metricCount.nullable(),
+  recordedAt: z.string().datetime().nullable(),
+});
+export type SessionMetrics = z.infer<typeof sessionMetricsSchema>;
+
 export const sessionIdSchema = z
   .string()
   .min(1)
@@ -18,6 +35,7 @@ export const sessionSchema = z.object({
   updatedAt: z.string().datetime(),
   archived: z.boolean(),
   modelSettings: usedSettingsSchema.nullable().optional(),
+  metrics: sessionMetricsSchema.nullable().optional(),
 });
 export type SavedSession = z.infer<typeof sessionSchema>;
 export interface SessionRow extends SavedSession {
@@ -55,6 +73,7 @@ export const historyPageSchema = z.object({
     .optional(),
   nextCursor: historyCursorSchema.nullable(),
   readAt: z.string().datetime(),
+  metrics: sessionMetricsSchema.nullable().optional(),
 });
 export type HistoryPage = z.infer<typeof historyPageSchema>;
 export type HistoryCursor = z.infer<typeof historyCursorSchema>;

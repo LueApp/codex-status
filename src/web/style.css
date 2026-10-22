@@ -1961,6 +1961,26 @@ pre.command {
 .model-details {
   overflow-wrap: anywhere;
 }
+.detail-summary .session-metric-cards {
+  grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+  gap: 10px;
+}
+.session-metric-cards > div {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f6faf7;
+}
+.session-metric-cards dt {
+  margin-bottom: 8px;
+}
+.detail-summary .session-metric-cards dd {
+  margin: 0;
+  color: #365b46;
+  font-size: 19px;
+  font-variant-numeric: tabular-nums;
+}
 .model-controls {
   margin: 8px 0;
   padding: 12px;

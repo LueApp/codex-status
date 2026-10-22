@@ -2,6 +2,7 @@ import { basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { CatalogRpc } from './app-server.js';
 import { SessionSettingsReader } from './session-settings.js';
+import { SessionMetricsReader } from './session-metrics.js';
 import { sanitize } from './redact.js';
 import { sessionTitle, userPrompt } from '../shared/titles.js';
 import {
@@ -192,6 +193,7 @@ export function historyPage(
 export class SessionCatalog {
   readonly rpc: CatalogRpc;
   private settings = new SessionSettingsReader();
+  private metrics = new SessionMetricsReader();
   constructor(
     private machine: string,
     private redact: (text: string) => string,
@@ -223,6 +225,7 @@ export class SessionCatalog {
             ...sessionSummary(raw, archived, this.machine, this.redact),
             ...(settings?.workingDirectory ? { cwd: this.redact(settings.workingDirectory) } : {}),
             modelSettings: sanitize(settings, this.redact),
+            metrics: this.metrics.read(raw),
           };
         });
         for (let offset = 0; offset < sessions.length; offset += 50)
@@ -243,7 +246,10 @@ export class SessionCatalog {
   ) {
     await this.rpc.connect();
     const raw = await this.rpc.request('thread/read', { threadId: sessionId, includeTurns: true });
-    return historyPage(raw, cursor, this.redact, captureOutput, maxOutput);
+    return {
+      ...historyPage(raw, cursor, this.redact, captureOutput, maxOutput),
+      metrics: this.metrics.read(raw?.thread),
+    };
   }
   close() {
     this.rpc.close();

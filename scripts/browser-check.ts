@@ -58,6 +58,19 @@ store.db
     'd0000000-0000-4000-8000-000000000004',
   );
 const catalog = new SessionStore(store);
+const sessionMetrics = {
+  usage: {
+    totalTokens: 125000,
+    inputTokens: 120000,
+    cachedInputTokens: 96000,
+    outputTokens: 5000,
+    reasoningOutputTokens: 2000,
+  },
+  contextWindowTokens: 200000,
+  fileSizeBytes: 2621440,
+  recordedAt: '2026-10-22T01:02:03.000Z',
+};
+let historyMetrics = sessionMetrics;
 store.heartbeat('test', 'fixture-laptop', 0, 0);
 catalog.ingest(
   'test',
@@ -73,9 +86,11 @@ catalog.ingest(
     archived: i % 3 === 0,
     createdAt: new Date(1700000000000 + i * 1000).toISOString(),
     updatedAt: new Date(1700000000000 + i * 1000).toISOString(),
+    metrics: i === 5 ? sessionMetrics : undefined,
   })),
   true,
 );
+const metricsSessionId = catalog.list('Session 005', 'test', 'all', null).sessions[0]!.id;
 const requestItem = (id: string, text: string) => ({
   id,
   type: 'userMessage',
@@ -129,7 +144,10 @@ const historyWorker = setInterval(() => {
     catalog.finish(
       'test',
       job.id,
-      historyPage(historyFixture, job.cursor, (s) => s, false),
+      {
+        ...historyPage(historyFixture, job.cursor, (s) => s, false),
+        metrics: job.sessionId === metricsSessionId ? historyMetrics : null,
+      },
       null,
     );
 }, 300);
@@ -445,6 +463,21 @@ try {
   await expect(page.locator('.session-row')).toHaveCount(1);
   await page.getByRole('button', { name: 'View session →', exact: true }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
+  const information = page.getByRole('region', { name: 'Session information', exact: true });
+  await expect(information).toBeVisible();
+  await expect(information.locator('.session-metric-cards')).toContainText('125,000');
+  await expect(information.locator('.session-metric-cards')).toContainText('96,000');
+  await expect(information.locator('.session-metric-cards')).toContainText('2.5 MiB');
+  await expect(information).toContainText('80% of input');
+  await expect(information).toContainText('200,000 tokens');
+  await expect(information.getByText('Latest request', { exact: true })).toHaveCount(0);
+  await page.screenshot({ path: 'artifacts/session-information-desktop.png' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await information.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
+    true,
+  );
+  await page.screenshot({ path: 'artifacts/session-information-mobile.png' });
+  await page.setViewportSize({ width: 1440, height: 1050 });
   await expect(page.locator('.request-exchange')).toHaveCount(2);
   await expect(page.locator('.timeline-event')).toHaveCount(0);
   await expect(page.locator('.exchange-prompt').first()).toHaveText('Summarize the changes.');
@@ -547,11 +580,21 @@ try {
     changes: undefined,
     text: 'An updated summary.',
   });
+  historyMetrics = {
+    ...sessionMetrics,
+    usage: {
+      ...sessionMetrics.usage,
+      totalTokens: 126000,
+      inputTokens: 121000,
+      cachedInputTokens: 96800,
+    },
+  };
   await page.getByRole('button', { name: 'Refresh history', exact: true }).click();
   await expect(page.locator('.exchange-reply').first()).toContainText('An updated summary.', {
     timeout: 15000,
   });
   await expect(longExchange.locator('.exchange-toggle')).toHaveAttribute('aria-expanded', 'true');
+  await expect(information.locator('.session-metric-cards')).toContainText('126,000');
   await expect(longExchange.locator('table')).toBeVisible();
   await page.getByRole('button', { name: 'Fold all', exact: true }).click();
   for (const width of [390, 320]) {
@@ -566,6 +609,17 @@ try {
     await page.screenshot({ path: `artifacts/folded-session-exchanges-${width}.png` });
   }
   await page.getByRole('button', { name: 'Close session', exact: true }).click();
+  await page.setViewportSize({ width: 1440, height: 1050 });
+  await page.getByRole('textbox', { name: 'Search sessions' }).fill('Session 006');
+  await expect(page.locator('.session-row')).toHaveCount(1);
+  await page.getByRole('button', { name: 'View session →', exact: true }).click();
+  await expect(page.locator('.request-exchange')).toHaveCount(2);
+  await expect(information.locator('.session-metric-cards dd')).toHaveText([
+    'Unavailable',
+    'Unavailable',
+    'Unavailable',
+  ]);
+  await page.getByRole('button', { name: 'Close session', exact: true }).click();
   await context.setOffline(true);
   await expect(page.getByRole('status')).toContainText('Reconnecting', { timeout: 20000 });
   await context.setOffline(false);
@@ -574,7 +628,7 @@ try {
   await expect(page.getByLabel('Dashboard password')).toBeVisible();
   expect(errors).toEqual([]);
   console.log(
-    'Browser PASS: card footer/action containment at 320–2048px, task flow, session catalog pagination/search, stored-history pages, request-level exchange folding, commands/files/replies grouped across pages, code-block copying with exact command/script contents and clipboard fallback/retry, Mermaid rendering, keyboard controls and refresh/live-update persistence, text-only logs, desktop/mobile, offline/reconnect and logout. Screenshots in artifacts/.',
+    'Browser PASS: card footer/action containment at 320–2048px, task flow, session catalog pagination/search, session information metrics/refresh/unavailable values, stored-history pages, request-level exchange folding, commands/files/replies grouped across pages, code-block copying with exact command/script contents and clipboard fallback/retry, Mermaid rendering, keyboard controls and refresh/live-update persistence, text-only logs, desktop/mobile, offline/reconnect and logout. Screenshots in artifacts/.',
   );
 } finally {
   clearInterval(historyWorker);
