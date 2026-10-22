@@ -265,15 +265,7 @@ try {
   await expect(page.locator('.request-exchange')).toHaveCount(1);
   await expect(page.locator('.exchange-prompt')).toContainText('Reduce load time');
   await expect(page.locator('.timeline-event')).toHaveCount(0);
-  const foldedCopy = page.getByRole('button', { name: 'Copy latest reply', exact: true });
-  await foldedCopy.focus();
-  await page.keyboard.press('Enter');
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
-    store.task(id)!.latestProgress,
-  );
-  await expect(foldedCopy).toHaveText('Copied!');
-  await expect(foldedCopy).toHaveText('Copy latest reply');
-  await expect(page.locator('.timeline-event')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Copy latest reply', exact: true })).toHaveCount(0);
   await page.locator('.exchange-toggle').focus();
   await page.keyboard.press('Enter');
   await expect(page.locator('pre.command').filter({ hasText: 'fixture command' })).toHaveCount(95);
@@ -297,8 +289,20 @@ try {
   );
   await expect(page.locator('.request-exchange')).toHaveCount(1);
   await expect(page.locator('.timeline-event')).toHaveCount(0);
-  const followUpReply =
-    '## Result\n\nThe follow-up has its own result.\n\n```ts\nconst ready = true;\n```\n\n完成 ✓';
+  const commandSnippet = 'npm run build';
+  const scriptSnippet =
+    'for path in "文件.txt" "another file.txt"; do\n  printf \'%s\\n\' "$path"\ndone';
+  const followUpReply = [
+    '## Result',
+    'Run this command, then the script. The inline `path` is just an example.',
+    '```bash\n' + commandSnippet + '\n```',
+    'This second block is a separate script.',
+    '```\n' + scriptSnippet + '\n```',
+    'An indented code block also works:',
+    '    echo "indented"',
+    '```mermaid\nflowchart LR\n  A[Build] --> B[Test]\n```',
+    '完成 ✓',
+  ].join('\n\n');
   const followUpData: TaskEvent['data'][] = [
     { kind: 'turn-ended', failed: false },
     { kind: 'started', request: 'Check the follow-up request separately.' },
@@ -325,13 +329,30 @@ try {
   await page.getByRole('button', { name: 'Expand all', exact: true }).click();
   await expect(page.locator('.exchange-toggle[aria-expanded="true"]')).toHaveCount(2);
   await expect(page.locator('.request-exchange').first()).toContainText('src/follow-up.ts');
-  const replyCopy = page.locator('.request-exchange').first().getByRole('button', {
-    name: 'Copy reply',
-    exact: true,
-  });
-  await replyCopy.click();
-  await expect(replyCopy).toHaveText('Copied!');
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(followUpReply);
+  const reply = page.locator('.request-exchange').first().locator('.timeline-event.progress');
+  const codeCopies = reply.getByRole('button', { name: 'Copy code', exact: true });
+  await expect(codeCopies).toHaveCount(3);
+  await codeCopies.first().focus();
+  await page.keyboard.press('Enter');
+  await expect(codeCopies.first()).toHaveText('Copied!');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(commandSnippet);
+  await expect(codeCopies.first()).toHaveText('Copy');
+  await codeCopies.nth(1).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(scriptSnippet);
+  await codeCopies.nth(2).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('echo "indented"');
+  await expect(reply.locator('.mermaid-image')).toBeVisible();
+  await expect(reply.locator('pre .mermaid-block')).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await codeCopies.nth(1).scrollIntoViewIfNeeded();
+  await expect(codeCopies.nth(1)).toBeVisible();
+  expect(
+    await page
+      .locator('.detail-body')
+      .evaluate((element) => element.scrollWidth <= element.clientWidth),
+  ).toBe(true);
+  await page.screenshot({ path: 'artifacts/copy-script-mobile.png' });
+  await page.setViewportSize({ width: 1440, height: 1050 });
   await expect(page.locator('.timeline-event.request .copy-button')).toHaveCount(0);
   await expect(page.locator('.request-exchange').first().locator('pre.command')).toHaveCount(0);
   await expect(
@@ -433,11 +454,7 @@ try {
   const longExchange = page.locator('.request-exchange').filter({
     has: page.locator('.exchange-prompt', { hasText: 'Check the historical messages' }),
   });
-  const historyItem = historyFixture.thread.turns[1].items.at(-1)!;
-  if (!('text' in historyItem)) throw new Error('Missing history reply fixture');
-  const historyReply = historyItem.text;
-  await longExchange.getByRole('button', { name: 'Copy latest reply', exact: true }).click();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(historyReply);
+  await expect(longExchange.locator('.copy-button')).toHaveCount(0);
   await expect(longExchange.locator('.timeline-event')).toHaveCount(0);
   await longExchange.locator('.exchange-toggle').focus();
   await page.keyboard.press('Enter');
@@ -454,7 +471,7 @@ try {
   expect(await page.evaluate(() => (window as any).__historyExecuted)).toBeUndefined();
   expect(imageRequests).toBe(0);
   const historyCopy = longExchange.locator('.timeline-event.assistant').last().getByRole('button', {
-    name: 'Copy reply',
+    name: 'Copy code',
     exact: true,
   });
   // Clipboard fallback must work inside a modal and restore keyboard focus.
@@ -469,7 +486,7 @@ try {
   })()`);
   await historyCopy.click();
   await expect(historyCopy).toHaveText('Copied!');
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(historyReply);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('const message = "safe";');
   await expect(historyCopy).toBeFocused();
   await expect(page.locator('textarea[readonly]')).toHaveCount(0);
   // A blocked fallback must report failure, allow retry, and never claim success.
@@ -481,7 +498,7 @@ try {
   })()`);
   await historyCopy.click();
   await expect(longExchange.getByRole('alert')).toHaveText(
-    'Couldn’t copy. Select the reply text and copy it manually.',
+    'Couldn’t copy. Select the code and copy it manually.',
   );
   await expect(historyCopy).toHaveText('Copy');
   await expect(historyCopy).toBeFocused();
@@ -495,7 +512,7 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await historyCopy.scrollIntoViewIfNeeded();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.screenshot({ path: 'artifacts/copy-reply-mobile.png' });
+  await page.screenshot({ path: 'artifacts/copy-code-mobile.png' });
   await page.setViewportSize({ width: 1440, height: 1050 });
   await page.screenshot({ path: 'artifacts/expanded-session-exchange.png' });
   await longExchange
@@ -557,7 +574,7 @@ try {
   await expect(page.getByLabel('Dashboard password')).toBeVisible();
   expect(errors).toEqual([]);
   console.log(
-    'Browser PASS: card footer/action containment at 320–2048px, task flow, session catalog pagination/search, stored-history pages, request-level exchange folding, commands/files/replies grouped across pages, keyboard controls and refresh/live-update persistence, text-only logs, desktop/mobile, offline/reconnect and logout. Screenshots in artifacts/.',
+    'Browser PASS: card footer/action containment at 320–2048px, task flow, session catalog pagination/search, stored-history pages, request-level exchange folding, commands/files/replies grouped across pages, code-block copying with exact command/script contents and clipboard fallback/retry, Mermaid rendering, keyboard controls and refresh/live-update persistence, text-only logs, desktop/mobile, offline/reconnect and logout. Screenshots in artifacts/.',
   );
 } finally {
   clearInterval(historyWorker);

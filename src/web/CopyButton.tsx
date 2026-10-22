@@ -29,7 +29,7 @@ function copyWithSelection(text: string, container: HTMLElement) {
   }
 }
 
-export function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) {
+export function CopyButton({ text }: { text: string }) {
   const [result, setResult] = useState<{
     text: string;
     status: 'copying' | 'copied' | 'error';
@@ -47,8 +47,8 @@ export function CopyButton({ text, label = 'Copy' }: { text: string; label?: str
       <button
         type="button"
         className="copy-button"
-        aria-label={label === 'Copy' ? 'Copy reply' : label}
-        title="Copy original reply text, including Markdown"
+        aria-label="Copy code"
+        title="Copy this code block"
         disabled={!text}
         aria-disabled={!text || status === 'copying'}
         onClick={async (event) => {
@@ -80,12 +80,12 @@ export function CopyButton({ text, label = 'Copy' }: { text: string; label?: str
           <path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" />
         </svg>
         <span aria-live="polite">
-          {status === 'copied' ? 'Copied!' : status === 'copying' ? 'Copying…' : label}
+          {status === 'copied' ? 'Copied!' : status === 'copying' ? 'Copying…' : 'Copy'}
         </span>
       </button>
       {status === 'error' && (
         <span className="copy-error" role="alert">
-          Couldn’t copy. Select the reply text and copy it manually.
+          Couldn’t copy. Select the code and copy it manually.
         </span>
       )}
     </span>

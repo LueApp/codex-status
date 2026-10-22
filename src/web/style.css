@@ -1085,12 +1085,6 @@ p {
   padding: 20px 16px 0;
   border-top: 1px solid #dce6df;
 }
-.exchange-actions {
-  display: flex;
-  justify-content: flex-end;
-  padding: 0 16px 12px;
-  background: #f8fbf9;
-}
 .copy-control {
   display: inline-flex;
   align-items: center;
@@ -1120,13 +1114,6 @@ p {
   color: #a4473e;
   font-size: 11px;
   line-height: 1.5;
-}
-.event-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 6px 10px;
 }
 .exchange-load {
   color: #387750;
@@ -2353,6 +2340,25 @@ pre.command {
 .markdown-body pre code {
   white-space: pre;
   font-size: 12px;
+}
+.markdown-code-block {
+  margin: 1em 0;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: #f3f6f4;
+}
+.code-block-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.markdown-body .markdown-code-block > pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
 }
 .markdown-body .mermaid-block {
   max-width: 100%;

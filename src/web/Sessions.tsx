@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import { Markdown } from './Markdown.js';
-import { CopyButton } from './CopyButton.js';
 import { FoldingControls, useExchangeFolding } from './ExchangeFolding.js';
 import { RequestExchange } from './RequestExchange.js';
 import { appendHistory, historyExchanges } from './exchanges.js';
@@ -255,7 +254,6 @@ function SessionHistory({
                               : entry.kind}
                           {entry.status ? ` · ${entry.status}` : ''}
                         </span>
-                        {entry.kind === 'assistant' && <CopyButton text={entry.text} />}
                       </div>
                       {entry.kind === 'command' ? (
                         <pre className="command">{entry.text}</pre>

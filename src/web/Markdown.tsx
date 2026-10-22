@@ -1,6 +1,7 @@
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { isValidElement, memo, useEffect, useId, useState, type ReactNode } from 'react';
+import { memo, useEffect, useId, useState } from 'react';
+import { CopyButton } from './CopyButton.js';
 
 let mermaidInitialized = false;
 
@@ -116,12 +117,31 @@ export const Markdown = memo(function Markdown({
               </code>
             );
           },
-          pre: ({ children, node: _node, ...props }) =>
-            isValidElement(children) && children.type === MermaidCode ? (
-              children
-            ) : (
-              <pre {...props}>{children as ReactNode}</pre>
-            ),
+          pre: ({ children, node, ...props }) => {
+            const code = node?.children.find(
+              (child) => child.type === 'element' && child.tagName === 'code',
+            );
+            if (!code || code.type !== 'element') return <pre {...props}>{children}</pre>;
+            const classes = code.properties.className;
+            const language = Array.isArray(classes)
+              ? classes.find((name) => typeof name === 'string' && name.startsWith('language-'))
+              : undefined;
+            if (language === 'language-mermaid') return children;
+            // Markdown adds a final newline to code nodes. Omit that terminator so
+            // pasting a single command does not also submit it in a terminal.
+            const source = code.children
+              .map((child) => (child.type === 'text' ? child.value : ''))
+              .join('')
+              .replace(/\n$/, '');
+            return (
+              <div className="markdown-code-block">
+                <div className="code-block-toolbar">
+                  <CopyButton text={source} />
+                </div>
+                <pre {...props}>{children}</pre>
+              </div>
+            );
+          },
           a: ({ href, children }) =>
             href ? (
               <a

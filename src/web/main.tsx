@@ -16,7 +16,6 @@ import { api, subscribe, clearSession, target, setTarget, type AuthState } from 
 import { recoverAuthentication } from './auth-recovery.js';
 import { Landing } from './Landing.js';
 import { Markdown } from './Markdown.js';
-import { CopyButton } from './CopyButton.js';
 import { FoldingControls, useExchangeFolding } from './ExchangeFolding.js';
 import { RequestExchange } from './RequestExchange.js';
 import { taskExchanges } from './exchanges.js';
@@ -803,16 +802,7 @@ function TaskDetail({
                           <article className={`timeline-event ${event.data.kind}`} key={event.id}>
                             <div className="event-meta">
                               <span>{eventLabel(event)}</span>
-                              <div className="event-actions">
-                                <time dateTime={event.at}>
-                                  {new Date(event.at).toLocaleString()}
-                                </time>
-                                {(event.data.kind === 'progress' ||
-                                  event.data.kind === 'input' ||
-                                  event.data.kind === 'report') && (
-                                  <CopyButton text={event.data.text} />
-                                )}
-                              </div>
+                              <time dateTime={event.at}>{new Date(event.at).toLocaleString()}</time>
                             </div>
                             <EventContent e={event} />
                           </article>

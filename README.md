@@ -152,7 +152,7 @@ Use `npm run build && npm run test:models` for the opt-in isolated real new/resu
 
 Opening a session requests a bounded stored-history page through the collector. It shows user/assistant text, plans, commands and optional output, and file-change summaries. Page anchors preserve position as new turns arrive. The collector must be online to fetch uncached history. History requests expire after two minutes; responses are cached for ten minutes. Ephemeral/deleted sessions have no saved history to enumerate, and only configured machines/storage roots can be listed.
 
-In task details and saved sessions, use **Copy** beside a Codex reply or **Copy latest reply** on a folded exchange. Copying preserves the stored text, including Markdown, code blocks and line breaks. Collection limits still apply to truncated replies.
+In task details and saved sessions, use **Copy** above a command or script code block. It copies only that block’s code, preserving indentation and internal line breaks, without the surrounding explanation or Markdown fences. The final newline added by Markdown rendering is omitted. Collection limits still apply to truncated replies.
 
 Wrapped App Server runs provide live structured events and accept live input. Sessions started directly in Codex are browsable as **stored snapshots**; history reads do not subscribe to their live events. `notLoaded` in the reader’s App Server never becomes a guessed idle/complete/stuck task status.
 
