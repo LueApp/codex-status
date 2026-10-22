@@ -774,6 +774,9 @@ function TaskDetail({
                     (event) => event.data.kind === 'progress',
                   );
                   const latest = replies.at(-1)?.data;
+                  const lastActivity = exchange.entries.findLast(
+                    (event) => event.data.kind !== 'created' && event.data.kind !== 'user-message',
+                  );
                   const counts = `${replies.length} replies · ${exchange.entries.filter((event) => event.data.kind === 'command').length} command events · ${exchange.entries.filter((event) => event.data.kind === 'files').length} file updates`;
                   return (
                     <RequestExchange
@@ -781,6 +784,7 @@ function TaskDetail({
                       request={exchange.request}
                       at={exchange.at}
                       summary={latest?.kind === 'progress' ? latest.text : undefined}
+                      hasActivity={!!lastActivity}
                       counts={counts}
                       folded={folding.isFolded(exchange.id)}
                       onToggle={() => folding.toggle(exchange.id)}
@@ -799,7 +803,12 @@ function TaskDetail({
                             event.data.kind !== 'created' && event.id !== exchange.requestEventId,
                         )
                         .map((event) => (
-                          <article className={`timeline-event ${event.data.kind}`} key={event.id}>
+                          <article
+                            className={`timeline-event ${event.data.kind}`}
+                            key={event.id}
+                            data-last-activity={event === lastActivity || undefined}
+                            tabIndex={event === lastActivity ? -1 : undefined}
+                          >
                             <div className="event-meta">
                               <span>{eventLabel(event)}</span>
                               <time dateTime={event.at}>{new Date(event.at).toLocaleString()}</time>

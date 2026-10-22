@@ -964,6 +964,7 @@ p {
 }
 .detail-tabs {
   display: flex;
+  min-height: 44px;
   gap: 12px;
   border-bottom: 1px solid var(--line);
   padding: 0 30px;
@@ -985,6 +986,9 @@ p {
 }
 .timeline {
   padding: 15px 30px;
+}
+.detail-tabs + .timeline {
+  --exchange-nav-offset: 44px;
 }
 .timeline-caption {
   font-size: 10px;
@@ -1027,7 +1031,7 @@ p {
   margin-bottom: 12px;
   border: 1px solid #dce6df;
   border-radius: 10px;
-  overflow: hidden;
+  overflow: clip;
   background: white;
 }
 .exchange-toggle {
@@ -1037,6 +1041,7 @@ p {
   padding: 16px;
   text-align: left;
   background: #f8fbf9;
+  scroll-margin-top: calc(var(--exchange-nav-offset, 0px) + 8px);
 }
 .exchange-toggle:hover {
   background: #f0f6f2;
@@ -1084,6 +1089,37 @@ p {
 .exchange-body {
   padding: 20px 16px 0;
   border-top: 1px solid #dce6df;
+}
+.exchange-navigation {
+  position: sticky;
+  top: var(--exchange-nav-offset, 0px);
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-top: 1px solid #dce6df;
+  background: #f8fbf9;
+}
+.exchange-navigation button {
+  min-height: 36px;
+  padding: 6px 8px;
+  border: 1px solid #dce6df;
+  border-radius: 6px;
+  background: white;
+  color: #387750;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.exchange-navigation button:hover:not(:disabled) {
+  background: #f0f6f2;
+}
+.timeline-event[data-last-activity] {
+  scroll-margin-top: calc(var(--exchange-nav-offset, 0px) + 56px);
+}
+.timeline-event[data-last-activity]:focus-visible {
+  outline: 2px solid #86c5b5;
+  outline-offset: 3px;
 }
 .copy-control {
   display: inline-flex;

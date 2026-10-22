@@ -1,4 +1,4 @@
-import { chromium, expect } from '@playwright/test';
+import { chromium, expect, type Locator } from '@playwright/test';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
@@ -96,7 +96,16 @@ const requestItem = (id: string, text: string) => ({
   type: 'userMessage',
   content: [{ type: 'text', text }],
 });
-const historyFixture = {
+const historyFixture: {
+  thread: {
+    turns: {
+      id: string;
+      status: string;
+      completedAt: number;
+      items: Record<string, unknown>[];
+    }[];
+  };
+} = {
   thread: {
     turns: [
       {
@@ -105,7 +114,12 @@ const historyFixture = {
         completedAt: 1699999990,
         items: [
           requestItem('old-request', 'Check the original layout.'),
-          { id: 'old-reply', type: 'agentMessage', text: 'The original layout is checked.' },
+          {
+            id: 'old-command',
+            type: 'commandExecution',
+            command: 'verify-old-block --summary',
+            status: 'completed',
+          },
         ],
       },
       {
@@ -155,6 +169,39 @@ await app.listen({ host: '127.0.0.1', port: 0 });
 const { port } = app.server.address() as { port: number };
 const browser = await chromium.launch({ headless: true });
 mkdirSync('artifacts', { recursive: true });
+
+async function checkBlockNavigation(exchange: Locator) {
+  await exchange
+    .getByRole('button', { name: 'Jump to bottom of this exchange', exact: true })
+    .click();
+  await expect(exchange.locator('.exchange-toggle')).toHaveAttribute('aria-expanded', 'true');
+  const latest = exchange.locator('[data-last-activity]');
+  await expect(latest).toBeFocused();
+  // The last action in this block must remain readable below the sticky controls.
+  await expect
+    .poll(() =>
+      latest.evaluate((element) => {
+        const reply = element.getBoundingClientRect();
+        const navigation = element
+          .closest('.request-exchange')!
+          .querySelector('.exchange-navigation')!
+          .getBoundingClientRect();
+        const viewport = element.closest('.detail-body')!.getBoundingClientRect();
+        const tabs = element.closest('.detail-body')!.querySelector('.detail-tabs');
+        return (
+          navigation.top >= (tabs?.getBoundingClientRect().bottom ?? viewport.top) - 1 &&
+          reply.top >= navigation.bottom &&
+          reply.top < viewport.bottom - 20
+        );
+      }),
+    )
+    .toBe(true);
+  await expect(exchange.getByRole('group', { name: 'Exchange navigation' })).toBeInViewport();
+  await exchange.getByRole('button', { name: 'Jump to top of exchange', exact: true }).click();
+  await expect(exchange.locator('.exchange-toggle')).toBeFocused();
+  await expect(exchange.locator('.exchange-toggle')).toBeInViewport();
+}
+
 try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1050 } });
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], {
@@ -284,6 +331,12 @@ try {
   await expect(page.locator('.exchange-prompt')).toContainText('Reduce load time');
   await expect(page.locator('.timeline-event')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Copy latest reply', exact: true })).toHaveCount(0);
+  const taskExchange = page.locator('.request-exchange');
+  await checkBlockNavigation(taskExchange);
+  // Bottom must reach the final command, even when it follows the last text reply.
+  await expect(taskExchange.locator('[data-last-activity]')).toContainText('fixture command 94');
+  await taskExchange.getByRole('button', { name: 'Fold exchange', exact: true }).click();
+  await expect(taskExchange.locator('.exchange-toggle')).toBeFocused();
   await page.locator('.exchange-toggle').focus();
   await page.keyboard.press('Enter');
   await expect(page.locator('pre.command').filter({ hasText: 'fixture command' })).toHaveCount(95);
@@ -307,6 +360,11 @@ try {
   );
   await expect(page.locator('.request-exchange')).toHaveCount(1);
   await expect(page.locator('.timeline-event')).toHaveCount(0);
+  await checkBlockNavigation(taskExchange);
+  await expect(taskExchange.locator('[data-last-activity]')).toHaveText(
+    /A new Codex response inside the folded exchange\./,
+  );
+  await taskExchange.getByRole('button', { name: 'Fold exchange', exact: true }).click();
   const commandSnippet = 'npm run build';
   const scriptSnippet =
     'for path in "文件.txt" "another file.txt"; do\n  printf \'%s\\n\' "$path"\ndone';
@@ -489,6 +547,12 @@ try {
   });
   await expect(longExchange.locator('.copy-button')).toHaveCount(0);
   await expect(longExchange.locator('.timeline-event')).toHaveCount(0);
+  await checkBlockNavigation(longExchange);
+  await expect(longExchange.locator('[data-last-activity]')).toContainText('Historical message 84');
+  await expect(
+    page.locator('.request-exchange').first().locator('.exchange-toggle'),
+  ).toHaveAttribute('aria-expanded', 'false');
+  await longExchange.getByRole('button', { name: 'Fold exchange', exact: true }).click();
   await longExchange.locator('.exchange-toggle').focus();
   await page.keyboard.press('Enter');
   await expect(longExchange.locator('.timeline-event.user')).toContainText(
@@ -562,6 +626,22 @@ try {
   await expect(longExchange.locator('.timeline-event').last()).toContainText(
     'Historical message 84',
   );
+  // Loading older pages must leave the destination at this exchange's last activity.
+  await checkBlockNavigation(longExchange);
+  await expect(longExchange.locator('[data-last-activity]')).toContainText('Historical message 84');
+  const oldestExchange = page.locator('.request-exchange').filter({
+    has: page.locator('.exchange-prompt', { hasText: 'Check the original layout.' }),
+  });
+  // This older block has no text reply; Bottom must still open its final command.
+  await expect(oldestExchange.locator('.exchange-reply')).toHaveCount(0);
+  await checkBlockNavigation(oldestExchange);
+  await expect(oldestExchange.locator('[data-last-activity]')).toContainText(
+    'verify-old-block --summary',
+  );
+  await expect(
+    page.locator('.request-exchange').first().locator('.exchange-toggle'),
+  ).toHaveAttribute('aria-expanded', 'false');
+  await expect(longExchange.locator('.exchange-toggle')).toHaveAttribute('aria-expanded', 'true');
   await expect(
     page.getByRole('button', { name: 'Load older activity', exact: true }),
   ).toBeDisabled();
@@ -607,11 +687,27 @@ try {
     ).toBe(true);
     await expect(page.locator('.timeline-event')).toHaveCount(0);
     await page.screenshot({ path: `artifacts/folded-session-exchanges-${width}.png` });
+    await checkBlockNavigation(longExchange);
+    await longExchange
+      .getByRole('button', { name: 'Jump to bottom of this exchange', exact: true })
+      .focus();
+    await page.keyboard.press('Enter');
+    await expect(longExchange.locator('[data-last-activity]')).toBeFocused();
+    expect(
+      await page
+        .locator('.detail-body')
+        .evaluate((element) => element.scrollWidth <= element.clientWidth),
+    ).toBe(true);
+    await page.screenshot({ path: `artifacts/session-block-navigation-${width}.png` });
+    await longExchange.getByRole('button', { name: 'Fold exchange', exact: true }).click();
+    await expect(longExchange.locator('.exchange-toggle')).toBeFocused();
+    await expect(longExchange.locator('.timeline-event')).toHaveCount(0);
   }
   await page.getByRole('button', { name: 'Close session', exact: true }).click();
   await page.setViewportSize({ width: 1440, height: 1050 });
   await page.getByRole('textbox', { name: 'Search sessions' }).fill('Session 006');
   await expect(page.locator('.session-row')).toHaveCount(1);
+  await expect(page.locator('.session-row')).toContainText('Session 006');
   await page.getByRole('button', { name: 'View session →', exact: true }).click();
   await expect(page.locator('.request-exchange')).toHaveCount(2);
   await expect(information.locator('.session-metric-cards dd')).toHaveText([
@@ -628,7 +724,7 @@ try {
   await expect(page.getByLabel('Dashboard password')).toBeVisible();
   expect(errors).toEqual([]);
   console.log(
-    'Browser PASS: card footer/action containment at 320–2048px, task flow, session catalog pagination/search, session information metrics/refresh/unavailable values, stored-history pages, request-level exchange folding, commands/files/replies grouped across pages, code-block copying with exact command/script contents and clipboard fallback/retry, Mermaid rendering, keyboard controls and refresh/live-update persistence, text-only logs, desktop/mobile, offline/reconnect and logout. Screenshots in artifacts/.',
+    'Browser PASS: card footer/action containment at 320–2048px, task flow, session catalog pagination/search, session information metrics/refresh/unavailable values, stored-history pages, request-level exchange folding, per-block sticky top/bottom navigation including older command-only blocks with keyboard focus and pagination/live updates at desktop/320–390px, commands/files/replies grouped across pages, code-block copying with exact command/script contents and clipboard fallback/retry, Mermaid rendering, keyboard controls and refresh/live-update persistence, text-only logs, desktop/mobile, offline/reconnect and logout. Screenshots in artifacts/.',
   );
 } finally {
   clearInterval(historyWorker);

@@ -212,6 +212,7 @@ function SessionHistory({
             )}
             {exchanges.map((exchange) => {
               const replies = exchange.entries.filter((entry) => entry.kind === 'assistant');
+              const lastActivity = exchange.entries.findLast((entry) => entry.kind !== 'user');
               const partial = page?.nextCursor?.turnId === exchange.id;
               const counts = `${replies.length} replies · ${exchange.entries.filter((entry) => entry.kind === 'command').length} commands · ${exchange.entries.filter((entry) => entry.kind === 'files').length} file updates${partial ? ' · more activity available' : ''}`;
               const requestTruncated = page?.requests?.find(
@@ -223,6 +224,7 @@ function SessionHistory({
                   request={exchange.request}
                   at={exchange.at}
                   summary={replies.at(-1)?.text}
+                  hasActivity={!!lastActivity}
                   counts={counts}
                   folded={folding.isFolded(exchange.id)}
                   onToggle={() => folding.toggle(exchange.id)}
@@ -245,7 +247,12 @@ function SessionHistory({
                     </p>
                   )}
                   {exchange.entries.map((entry) => (
-                    <article className={`timeline-event ${entry.kind}`} key={entry.id}>
+                    <article
+                      className={`timeline-event ${entry.kind}`}
+                      key={entry.id}
+                      data-last-activity={entry === lastActivity || undefined}
+                      tabIndex={entry === lastActivity ? -1 : undefined}
+                    >
                       <div className="event-meta">
                         <span>
                           {entry.kind === 'user'
