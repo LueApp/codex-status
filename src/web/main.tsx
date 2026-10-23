@@ -775,7 +775,10 @@ function TaskDetail({
                   );
                   const latest = replies.at(-1)?.data;
                   const lastActivity = exchange.entries.findLast(
-                    (event) => event.data.kind !== 'created' && event.data.kind !== 'user-message',
+                    (event) =>
+                      !['created', 'user-message', 'turn-ended', 'run-ended'].includes(
+                        event.data.kind,
+                      ),
                   );
                   const counts = `${replies.length} replies · ${exchange.entries.filter((event) => event.data.kind === 'command').length} command events · ${exchange.entries.filter((event) => event.data.kind === 'files').length} file updates`;
                   return (

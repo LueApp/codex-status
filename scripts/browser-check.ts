@@ -381,6 +381,7 @@ try {
   ].join('\n\n');
   const followUpData: TaskEvent['data'][] = [
     { kind: 'turn-ended', failed: false },
+    { kind: 'run-ended', exitCode: 0, interrupted: false },
     { kind: 'started', request: 'Check the follow-up request separately.' },
     { kind: 'files', changes: [{ path: 'src/follow-up.ts', kind: 'update' }], status: 'completed' },
     { kind: 'progress', text: followUpReply },
@@ -402,6 +403,19 @@ try {
     'Check the follow-up request separately.',
   );
   await expect(page.locator('.timeline-event')).toHaveCount(0);
+  // A finished older block must jump past both end markers to its last Codex content.
+  const completedExchange = page.locator('.request-exchange').last();
+  await checkBlockNavigation(completedExchange);
+  await expect(completedExchange.locator('.timeline-event.turn-ended')).toHaveCount(1);
+  await expect(completedExchange.locator('.timeline-event.run-ended')).toHaveCount(1);
+  await expect(completedExchange.locator('[data-last-activity]')).toHaveClass(/progress/);
+  await expect(completedExchange.locator('[data-last-activity]')).toContainText(
+    'A new Codex response inside the folded exchange.',
+  );
+  await expect(
+    page.locator('.request-exchange').first().locator('.exchange-toggle'),
+  ).toHaveAttribute('aria-expanded', 'false');
+  await completedExchange.getByRole('button', { name: 'Fold exchange', exact: true }).click();
   await page.getByRole('button', { name: 'Expand all', exact: true }).click();
   await expect(page.locator('.exchange-toggle[aria-expanded="true"]')).toHaveCount(2);
   await expect(page.locator('.request-exchange').first()).toContainText('src/follow-up.ts');
@@ -420,6 +434,8 @@ try {
   await expect(reply.locator('.mermaid-image')).toBeVisible();
   await expect(reply.locator('pre .mermaid-block')).toHaveCount(0);
   await page.setViewportSize({ width: 390, height: 844 });
+  await checkBlockNavigation(completedExchange);
+  await expect(completedExchange.locator('[data-last-activity]')).toHaveClass(/progress/);
   await codeCopies.nth(1).scrollIntoViewIfNeeded();
   await expect(codeCopies.nth(1)).toBeVisible();
   expect(
@@ -724,7 +740,7 @@ try {
   await expect(page.getByLabel('Dashboard password')).toBeVisible();
   expect(errors).toEqual([]);
   console.log(
-    'Browser PASS: card footer/action containment at 320–2048px, task flow, session catalog pagination/search, session information metrics/refresh/unavailable values, stored-history pages, request-level exchange folding, per-block sticky top/bottom navigation including older command-only blocks with keyboard focus and pagination/live updates at desktop/320–390px, commands/files/replies grouped across pages, code-block copying with exact command/script contents and clipboard fallback/retry, Mermaid rendering, keyboard controls and refresh/live-update persistence, text-only logs, desktop/mobile, offline/reconnect and logout. Screenshots in artifacts/.',
+    'Browser PASS: card footer/action containment at 320–2048px, task flow, session catalog pagination/search, session information metrics/refresh/unavailable values, stored-history pages, request-level exchange folding, per-block sticky top/bottom navigation including older command-only blocks and completed runs that skip turn/run-end markers with keyboard focus and pagination/live updates at desktop/320–390px, commands/files/replies grouped across pages, code-block copying with exact command/script contents and clipboard fallback/retry, Mermaid rendering, keyboard controls and refresh/live-update persistence, text-only logs, desktop/mobile, offline/reconnect and logout. Screenshots in artifacts/.',
   );
 } finally {
   clearInterval(historyWorker);
