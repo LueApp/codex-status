@@ -32,6 +32,13 @@ export class ExecutionCapacityError extends Error {
     );
   }
 }
+export class ExecutionSessionConflictError extends Error {
+  constructor() {
+    super(
+      'This session already has a starting or running execution on this machine. Wait for it to finish or use live input on its task.',
+    );
+  }
+}
 export class Executions {
   private readonly maxConcurrentRuns: number;
   private children = new Set<ChildProcess>();
@@ -139,6 +146,17 @@ export class Executions {
       .prepare('UPDATE executions SET json=? WHERE id=?')
       .run(JSON.stringify(record), record.id);
   }
+  private checkSession(input: ExecutionRequest) {
+    if (
+      input.mode === 'resume' &&
+      this.store.db
+        .prepare(
+          "SELECT id FROM executions WHERE json_extract(json,'$.sessionId')=? AND json_extract(json,'$.status') IN ('starting','running') LIMIT 1",
+        )
+        .get(input.sessionId!)
+    )
+      throw new ExecutionSessionConflictError();
+  }
   list() {
     return (
       this.store.db.prepare('SELECT json FROM executions ORDER BY rowid DESC LIMIT 40').all() as {
@@ -167,6 +185,7 @@ export class Executions {
       if (existing.digest !== digest) throw new Error('Request ID conflict');
       return JSON.parse(existing.json as string) as ExecutionRecord;
     }
+    this.checkSession(input);
     if (this.children.size >= this.maxConcurrentRuns)
       throw new ExecutionCapacityError(this.maxConcurrentRuns);
     let requestedDirectory = input.cwd;
@@ -189,6 +208,7 @@ export class Executions {
       if (raced.digest !== digest) throw new Error('Request ID conflict');
       return JSON.parse(raced.json as string) as ExecutionRecord;
     }
+    this.checkSession(input);
     if (this.children.size >= this.maxConcurrentRuns)
       throw new ExecutionCapacityError(this.maxConcurrentRuns);
     const attachments = saveAttachments(this.config.spoolPath, input.attachments);

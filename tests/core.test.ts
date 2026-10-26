@@ -221,6 +221,8 @@ test('lost acknowledgment retries stable events and validates the whole acknowle
 test('launcher lease loss reports interruption without resuming execution', () => {
   const s = new Spool(':memory:'),
     id = s.start(created);
+  // Legacy launchers have no persisted process identity.
+  s.db.prepare('DELETE FROM run_owners WHERE task=?').run(id);
   s.recover(Date.now() + 60000);
   const events = s.batch();
   assert.ok(events.some((e) => e.data.kind === 'notice'));

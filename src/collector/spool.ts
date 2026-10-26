@@ -3,6 +3,7 @@ import { mkdirSync, chmodSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { eventSchema, type EventData, type TaskEvent } from '../shared/events.js';
+import { launcherIdentity } from './launcher-identity.js';
 export class ReviewConflict extends Error {}
 
 export class Spool {
@@ -20,6 +21,7 @@ export class Spool {
       CREATE TABLE IF NOT EXISTS queue (n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, task TEXT NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, bytes INTEGER NOT NULL, json TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS queue_task ON queue(task,seq);
       CREATE TABLE IF NOT EXISTS run_threads (thread TEXT PRIMARY KEY, task TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS run_owners (task TEXT PRIMARY KEY, pid INTEGER NOT NULL, identity TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS thread_directories (thread TEXT PRIMARY KEY, cwd TEXT NOT NULL, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS task_reviews (request TEXT PRIMARY KEY, task TEXT NOT NULL, action TEXT NOT NULL, expected_seq INTEGER NOT NULL, event TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
@@ -34,6 +36,7 @@ export class Spool {
         throw new Error('Collector backlog contains 100 tasks; reconnect before launching more');
       const id = randomUUID();
       this.db.prepare('INSERT INTO runs VALUES (?,0,?,1)').run(id, Date.now());
+      this.rememberOwner(id);
       this.enqueue(id, data, at);
       if (ownsTransaction) this.db.exec('COMMIT');
       return id;
@@ -69,8 +72,7 @@ export class Spool {
             'INSERT INTO run_threads VALUES (?,?) ON CONFLICT(thread) DO UPDATE SET task=excluded.task',
           )
           .run(data.threadId, taskId);
-      if (data.kind === 'run-ended')
-        this.db.prepare('UPDATE runs SET active=0 WHERE id=?').run(taskId);
+      if (data.kind === 'run-ended') this.finish(taskId);
       let stats = this.stats();
       while (stats.queued > this.maxEvents || stats.bytes > this.maxBytes) {
         const candidate = this.db
@@ -145,6 +147,18 @@ export class Spool {
       )
       .run(threadId, cwd, at);
   }
+  private rememberOwner(taskId: string) {
+    const identity = launcherIdentity(process.pid);
+    if (identity)
+      this.db
+        .prepare('INSERT OR REPLACE INTO run_owners VALUES (?,?,?)')
+        .run(taskId, process.pid, identity);
+    else this.db.prepare('DELETE FROM run_owners WHERE task=?').run(taskId);
+  }
+  private hasLiveOwner(taskId: string) {
+    const owner = this.db.prepare('SELECT pid,identity FROM run_owners WHERE task=?').get(taskId);
+    return !!owner && launcherIdentity(Number(owner.pid)) === owner.identity;
+  }
   attach(threadId: string, data: Extract<EventData, { kind: 'created' }>) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -153,12 +167,17 @@ export class Spool {
           'SELECT runs.* FROM run_threads JOIN runs ON runs.id=run_threads.task WHERE thread=?',
         )
         .get(threadId);
-      if (existing && Number(existing.active) === 1 && Number(existing.lease) > Date.now() - 45000)
+      if (
+        existing &&
+        (this.hasLiveOwner(existing.id as string) ||
+          (Number(existing.active) === 1 && Number(existing.lease) > Date.now() - 45000))
+      )
         throw new Error('Session is already monitored by another local launcher');
       let id: string;
       if (existing) {
         id = existing.id as string;
         this.db.prepare('UPDATE runs SET active=1,lease=? WHERE id=?').run(Date.now(), id);
+        this.rememberOwner(id);
       } else {
         id = this.start(data);
         this.enqueue(id, { kind: 'thread', threadId });
@@ -195,18 +214,28 @@ export class Spool {
   }
   finish(id: string) {
     this.db.prepare('UPDATE runs SET active=0 WHERE id=?').run(id);
+    this.db.prepare('DELETE FROM run_owners WHERE task=?').run(id);
   }
   recover(now = Date.now()) {
-    const rows = this.db
-      .prepare('SELECT id FROM runs WHERE active=1 AND lease<?')
-      .all(now - 45000) as { id: string }[];
-    for (const { id } of rows) {
-      this.enqueue(id, {
-        kind: 'notice',
-        text: 'Launcher heartbeat lost. Codex may still be running; execution state is unknown. No task was resumed or restarted.',
-      });
-      this.enqueue(id, { kind: 'run-ended', exitCode: null, interrupted: true });
-      this.finish(id);
+    // Check and expire the same claim atomically; a concurrent heartbeat or
+    // resume must not be overwritten by a previously selected stale row.
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const rows = this.db
+        .prepare('SELECT id FROM runs WHERE active=1 AND lease<?')
+        .all(now - 45000) as { id: string }[];
+      for (const { id } of rows) {
+        if (this.hasLiveOwner(id)) continue;
+        this.enqueue(id, {
+          kind: 'notice',
+          text: 'Launcher heartbeat lost. Codex may still be running; execution state is unknown. No task was resumed or restarted.',
+        });
+        this.enqueue(id, { kind: 'run-ended', exitCode: null, interrupted: true });
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
     }
   }
   close() {

@@ -120,6 +120,8 @@ Replies show the saved folder near the prompt. Open **Session settings** to chan
 
 Task/session details show the full reported working directory when available. The collector redacts these paths before upload. Folder browsing and saved-location resolution require operator access on an execution-enabled service; the selected paths are sent in POST bodies, not URLs. Upgrade the machine service for browsing; older services retain manual absolute-path entry.
 
+On Linux service **0.10.1+**, the collector checks the original launcher's process identity before expiring a heartbeat. A launcher that survives system sleep keeps its task and session claim even if the collector wakes first. Exited launchers still become interrupted after their heartbeat expires; recovery never restarts or replays work. Older runs without process identity retain heartbeat-based recovery. The service also rejects a second resume while the same session has a starting or running execution, without appending failed-launch events to the active task. Use live input to steer that run, or wait for it to finish before replying.
+
 ## Model and reasoning settings
 
 **New task**, **Follow up**, and **Resume from browser** include model and reasoning selectors. The form reads the connected machine's Codex model catalog and the configuration for the chosen project directory. Configured/saved models remain selectable even when absent from the catalog; **Custom model…** accepts another provider-supported ID. Known models show their advertised reasoning levels. Catalog entries can still be restricted by your Codex account: a real check here found an advertised model that the ChatGPT login rejected. Such failures remain visible; the service never silently changes your selection.
