@@ -8,7 +8,7 @@ import { seedDemo } from '../src/server/demo-data.js';
 import type { TaskEvent } from '../src/shared/events.js';
 import { SessionStore } from '../src/server/sessions.js';
 import { historyPage } from '../src/collector/catalog.js';
-import { qpFormula } from '../tests/fixtures/math.js';
+import { preferenceFormula, qpFormula } from '../tests/fixtures/math.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'codex-browser-'));
 const password = randomUUID();
@@ -34,7 +34,9 @@ store.ingest('demo-studio', [
     at: new Date().toISOString(),
     data: {
       kind: 'progress',
-      text: '**Cache ready.** Checking `thumbnails` before the regression suite.\nTime remaining: 15–25 minutes\nNext checkpoint in: 5–10 minutes',
+      text:
+        '**Cache ready.** Checking `thumbnails` before the regression suite.\nTime remaining: 15–25 minutes\nNext checkpoint in: 5–10 minutes\n\n' +
+        preferenceFormula,
     },
   },
 ]);
@@ -138,7 +140,7 @@ const historyFixture: {
               `Historical message ${i} <script>window.__historyExecuted=true</script>` +
               (i === 84
                 ? '\n\n## Verified result\n\n**Readable Markdown** and `inline code`.\n\n- [x] One check\n- Another item\n\n| Check | Result |\n| --- | --- |\n| Rendering | OK |\n\n```js\nconst message = "safe";\n```\n\n[Unsafe](javascript:alert%281%29) ![No remote request](https://tracker.invalid/pixel)\n\n' +
-                  qpFormula
+                  preferenceFormula
                 : ''),
           })),
         ],
@@ -321,6 +323,23 @@ try {
   await expect(page.getByRole('dialog')).toContainText('15–25 minutes');
   await expect(page.getByRole('dialog')).toContainText('Next checkpoint in (Codex report)');
   await expect(page.getByRole('dialog')).toContainText('5–10 minutes');
+  const summaryFormula = page.locator('.detail-summary > .markdown-body .katex-display');
+  await expect(summaryFormula).toHaveCount(1);
+  await expect(page.locator('.detail-summary dd .katex-display')).toHaveCount(1);
+  await expect(summaryFormula.locator('.katex-html')).toBeVisible();
+  await expect(
+    page.locator('.detail-summary .markdown-body h1, .detail-summary .katex-error'),
+  ).toHaveCount(0);
+  await summaryFormula.screenshot({ path: 'artifacts/preference-formula-desktop.png' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await summaryFormula.scrollIntoViewIfNeeded();
+  expect(
+    await page
+      .locator('.detail-body')
+      .evaluate((element) => element.scrollWidth <= element.clientWidth),
+  ).toBe(true);
+  await page.screenshot({ path: 'artifacts/preference-formula-mobile.png' });
+  await page.setViewportSize({ width: 1440, height: 1050 });
   await page.getByRole('tab', { name: 'commands', exact: true }).click();
   await expect(page.locator('.timeline-event')).toHaveCount(40);
   await expect(page.locator('.output').first()).toContainText('<script>');

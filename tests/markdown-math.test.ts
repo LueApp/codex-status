@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Markdown } from '../src/web/Markdown.js';
-import { qpFormula } from './fixtures/math.js';
+import { preferenceFormula, qpFormula } from './fixtures/math.js';
 
 const render = (children: string, inline = false) =>
   renderToStaticMarkup(createElement(Markdown, { children, inline }));
@@ -35,6 +35,60 @@ test('the boxed QP preserves aligned rows, fractions, constraints and underbrace
   assert.match(html, /shared-object\s+coupling\s+only/);
   assert.match(html, /subject\s+to/);
   assert.doesNotMatch(html, /katex-error/);
+});
+
+test('display math takes precedence over Markdown headings and lists inside the formula', () => {
+  const html = render(`The combined preference:\n\n${preferenceFormula}\n\n**Larger is better.**`);
+  assert.equal(html.match(/class="katex-display"/g)?.length, 1);
+  assert.match(html, /<mo>=<\/mo>/);
+  assert.match(html, /<mo>\+<\/mo>/);
+  assert.match(html, /<strong>Larger is better\.<\/strong>/);
+  assert.doesNotMatch(html, /katex-error|<(?:h1|h2|ul|li)\b/);
+});
+
+test('display blocks preserve container boundaries, line endings and surrounding paragraphs', () => {
+  for (const source of [
+    `Before\n${preferenceFormula}\nAfter`,
+    `Before\n\n${preferenceFormula.replaceAll('\n', '\r\n')}  \n\nAfter`,
+    `Before\n\n${preferenceFormula
+      .split('\n')
+      .map((line) => '> ' + line)
+      .join('\n')}\n\nAfter`,
+    `Before\n\n- Formula:\n\n${preferenceFormula
+      .split('\n')
+      .map((line) => '  ' + line)
+      .join('\n')}\n\nAfter`,
+    'Before\n\n' +
+      String.raw`\[x
+-
+y
++ z
+> 0\]` +
+      '\n\nAfter',
+  ]) {
+    const html = render(source);
+    assert.equal(html.match(/class="katex-display"/g)?.length, 1);
+    assert.match(html, /<p>Before<\/p>/);
+    assert.match(html, /<p>After<\/p>/);
+    assert.doesNotMatch(html, /katex-error|<h[12]\b|<hr/);
+  }
+});
+
+test('display block recognition preserves literal code and incomplete streamed replies', () => {
+  for (const source of [
+    '```tex\n' + preferenceFormula + '\n```',
+    preferenceFormula
+      .split('\n')
+      .map((line) => '    ' + line)
+      .join('\n'),
+  ]) {
+    const html = render(source);
+    assert.ok(html.includes(preferenceFormula));
+    assert.doesNotMatch(html, /class="katex/);
+  }
+  const partial = render(preferenceFormula.slice(0, -2) + '\n\n**After**');
+  assert.doesNotMatch(partial, /class="katex/);
+  assert.match(partial, /<strong>After<\/strong>/);
 });
 
 test('math parsing leaves code, escaped delimiters, links and compact previews alone', () => {

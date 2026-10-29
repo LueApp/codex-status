@@ -13,3 +13,13 @@ export const qpFormula = String.raw`\[
 \geq d_{\mathrm{safe}}+\epsilon, \qquad i\in\mathcal A(q).
 \end{aligned}}
 \]`;
+
+// A standalone '=' is also a Markdown setext heading marker. Display math must
+// own the whole block before Markdown can reinterpret this or the '+' line.
+export const preferenceFormula = String.raw`\[
+F_{\mathrm{pref}}(q)
+=
+w_m\log\det\!\left(J_sJ_s^\top+10^{-6}I\right)
++
+w_c\,d_{\min}(q).
+\]`;
