@@ -2347,6 +2347,22 @@ pre.command {
 .markdown-body > :last-child {
   margin-bottom: 0;
 }
+.markdown-body .katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.5em 0;
+}
+.markdown-body .katex-display > .katex {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  text-align: left;
+}
+.markdown-body .katex-error {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .markdown-body p {
   font-size: inherit;
   color: inherit;

@@ -1,6 +1,6 @@
 {
   "name": "codex-status",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -46,17 +46,24 @@
   "devDependencies": {
     "@cloudflare/workers-types": "5.20260914.1",
     "@playwright/test": "1.63.0",
+    "@types/mdast": "4.0.4",
     "@types/node": "24.13.4",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "esbuild": "0.28.2",
+    "katex": "0.16.47",
     "mermaid": "12.0.0",
+    "micromark-util-types": "2.0.3",
     "miniflare": "5.20260911.0-alpha",
     "prettier": "3.9.6",
     "react-markdown": "10.1.0",
+    "rehype-katex": "7.0.1",
     "remark-gfm": "4.0.1",
+    "remark-math": "6.0.0",
+    "remark-parse": "11.0.0",
     "tsx": "4.23.13",
     "typescript": "7.0.2",
+    "unified": "11.0.5",
     "vite": "8.3.0",
     "wrangler": "4.131.1"
   }

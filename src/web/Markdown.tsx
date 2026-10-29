@@ -1,7 +1,10 @@
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
 import { memo, useEffect, useId, useState } from 'react';
 import { CopyButton } from './CopyButton.js';
+import { remarkLatex } from './remark-latex.js';
 
 let mermaidInitialized = false;
 
@@ -102,11 +105,25 @@ export const Markdown = memo(function Markdown({
   return (
     <Wrapper className={inline ? 'markdown-inline' : 'markdown-body'}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={inline ? [remarkGfm] : [remarkGfm, remarkMath, remarkLatex]}
+        rehypePlugins={
+          inline ? [] : [[rehypeKatex, { trust: false, maxExpand: 1000, maxSize: 20 }]]
+        }
         allowedElements={inline ? ['strong', 'em', 'del', 'code', 'a', 'br', 'img'] : undefined}
         unwrapDisallowed={inline}
         urlTransform={(url, key) => (key === 'href' ? safeLink(url) : undefined)}
         components={{
+          span: ({ className, children, node: _node, ...props }) => (
+            <span
+              {...props}
+              className={className}
+              {...(className?.split(/\s+/).includes('katex-display')
+                ? { role: 'region', 'aria-label': 'Math formula', tabIndex: 0 }
+                : {})}
+            >
+              {children}
+            </span>
+          ),
           code: ({ className, children, node: _node, ...props }) => {
             if (!inline && className?.split(/\s+/).includes('language-mermaid')) {
               return <MermaidCode source={String(children).replace(/\n$/, '')} />;

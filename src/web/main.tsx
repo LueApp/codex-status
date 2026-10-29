@@ -10,6 +10,7 @@ import {
   type TaskEvent,
   hasActiveExecution,
 } from '../shared/events.js';
+import 'katex/dist/katex.min.css';
 import './style.css';
 import './landing.css';
 import { api, subscribe, clearSession, target, setTarget, type AuthState } from './transport.js';

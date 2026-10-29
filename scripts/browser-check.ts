@@ -8,6 +8,7 @@ import { seedDemo } from '../src/server/demo-data.js';
 import type { TaskEvent } from '../src/shared/events.js';
 import { SessionStore } from '../src/server/sessions.js';
 import { historyPage } from '../src/collector/catalog.js';
+import { qpFormula } from '../tests/fixtures/math.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'codex-browser-'));
 const password = randomUUID();
@@ -136,7 +137,8 @@ const historyFixture: {
             text:
               `Historical message ${i} <script>window.__historyExecuted=true</script>` +
               (i === 84
-                ? '\n\n## Verified result\n\n**Readable Markdown** and `inline code`.\n\n- [x] One check\n- Another item\n\n| Check | Result |\n| --- | --- |\n| Rendering | OK |\n\n```js\nconst message = "safe";\n```\n\n[Unsafe](javascript:alert%281%29) ![No remote request](https://tracker.invalid/pixel)'
+                ? '\n\n## Verified result\n\n**Readable Markdown** and `inline code`.\n\n- [x] One check\n- Another item\n\n| Check | Result |\n| --- | --- |\n| Rendering | OK |\n\n```js\nconst message = "safe";\n```\n\n[Unsafe](javascript:alert%281%29) ![No remote request](https://tracker.invalid/pixel)\n\n' +
+                  qpFormula
                 : ''),
           })),
         ],
@@ -377,6 +379,8 @@ try {
     'An indented code block also works:',
     '    echo "indented"',
     '```mermaid\nflowchart LR\n  A[Build] --> B[Test]\n```',
+    String.raw`The step is \(\Delta q\). The QP solved at each iteration is:`,
+    qpFormula,
     '完成 ✓',
   ].join('\n\n');
   const followUpData: TaskEvent['data'][] = [
@@ -433,7 +437,26 @@ try {
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('echo "indented"');
   await expect(reply.locator('.mermaid-image')).toBeVisible();
   await expect(reply.locator('pre .mermaid-block')).toHaveCount(0);
+  const formula = reply.getByRole('region', { name: 'Math formula', exact: true });
+  await expect(formula).toHaveCount(1);
+  await expect(formula.locator('.katex-html')).toBeVisible();
+  await expect(formula.locator('math mtable')).toHaveCount(1);
+  await expect(reply.locator('.katex-error')).toHaveCount(0);
+  expect(
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      return document.fonts.check('16px KaTeX_Main');
+    }),
+  ).toBe(true);
+  await formula.screenshot({ path: 'artifacts/math-formula-desktop.png' });
   await page.setViewportSize({ width: 390, height: 844 });
+  await formula.scrollIntoViewIfNeeded();
+  expect(await formula.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+  await formula.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect.poll(() => formula.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: 'artifacts/math-formula-mobile.png' });
   await checkBlockNavigation(completedExchange);
   await expect(completedExchange.locator('[data-last-activity]')).toHaveClass(/progress/);
   await codeCopies.nth(1).scrollIntoViewIfNeeded();
@@ -575,6 +598,8 @@ try {
     'Check the historical messages',
   );
   await expect(longExchange.locator('strong')).toHaveText('Readable Markdown');
+  await expect(longExchange.locator('.katex-display')).toHaveCount(1);
+  await expect(longExchange.locator('.katex-error')).toHaveCount(0);
   await expect(longExchange.locator('table')).toContainText('Rendering');
   await expect(longExchange.locator('pre code')).toContainText('const message');
   await expect(longExchange.locator('pre.command')).toHaveText('fixture history command');
