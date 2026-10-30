@@ -244,8 +244,28 @@ test('stop targets a live execution, enforces operator access, and records actua
         dialog.getByRole('button', { name: 'Send live input', exact: true }),
       ).toHaveCount(0);
       await page.reload();
-      await page.getByRole('button', { name: /^Finished/ }).click();
+      await expect(page.getByRole('button', { name: /^Active/ })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
       await expect(page.locator('.task-card .badge.stopped')).toHaveCount(2);
+      await expect(page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Send live input', exact: true })).toHaveCount(
+        0,
+      );
+      await page.getByRole('button', { name: /^Finished/ }).click();
+      await expect(page.locator('.task-card')).toHaveCount(0);
+      await page.getByRole('button', { name: /^Active/ }).click();
+      await page.getByRole('button', { name: 'Done', exact: true }).first().click();
+      await expect(page.locator('.task-card .badge.stopped')).toHaveCount(1);
+      await page.getByRole('button', { name: /^Finished/ }).click();
+      await expect(page.locator('.task-card .badge.completed')).toHaveCount(1);
+      await page.getByRole('button', { name: 'Reopen', exact: true }).click();
+      await expect(page.locator('.task-card')).toHaveCount(0);
+      await page.getByRole('button', { name: /^Active/ }).click();
+      await expect(page.locator('.task-card')).toHaveCount(2);
+      await expect(page.locator('.task-card .badge.stopped')).toHaveCount(1);
+      await expect(page.locator('.task-card .badge.review')).toHaveCount(1);
       await expect(page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
       await expect(page.getByRole('button', { name: 'Send live input', exact: true })).toHaveCount(
         0,

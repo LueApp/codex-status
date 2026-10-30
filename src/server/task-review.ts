@@ -27,7 +27,10 @@ export function reviewTask(
       const latest = store.task(taskId)!;
       if (latest.lastSeq !== input.expectedSeq)
         throw new ReviewConflict('This task changed. Refresh and try again.');
-      if (!latest.endedAt || !['review', 'needs_input', 'completed'].includes(latest.status))
+      if (
+        !latest.endedAt ||
+        !['review', 'needs_input', 'stopped', 'completed'].includes(latest.status)
+      )
         throw new ReviewConflict('Wait for the monitored run to finish before marking it done.');
       if ((input.action === 'reopen') !== (latest.status === 'completed'))
         throw new ReviewConflict('The review status changed. Refresh and try again.');

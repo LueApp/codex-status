@@ -36,11 +36,15 @@ test('turn-ended work stays open for follow-up until completion is reported', ()
   assert.equal(isOpenTask(t), true);
   assert.equal(isOpenTask({ ...t, status: 'running' }), true);
   assert.equal(isOpenTask({ ...t, status: 'needs_input' }), true);
+  assert.equal(isOpenTask({ ...t, status: 'stopped' }), true);
+  assert.equal(isOpenTask({ ...t, status: 'failed' }), false);
+  assert.equal(isOpenTask({ ...t, status: 'interrupted' }), false);
   assert.equal(isOpenTask({ ...t, status: 'completed' }), false);
 });
 test('run controls are hidden after a task ends even if a stale control remains', () => {
   const t = task();
   assert.equal(hasActiveExecution(t), false);
+  assert.equal(hasActiveExecution({ ...t, status: 'stopped' }), false);
   assert.equal(hasActiveExecution({ ...t, status: 'running', endedAt: null }), true);
   assert.equal(hasActiveExecution({ ...t, status: 'needs_input', endedAt: null }), true);
   assert.equal(hasActiveExecution({ ...t, status: 'review', endedAt: null }), false);

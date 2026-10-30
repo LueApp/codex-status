@@ -160,6 +160,56 @@ test('Done and Reopen preserve evidence, timestamps and history; retries and res
   }
 });
 
+test('stopped jobs stay open until Done and can be reopened without losing their history', async () => {
+  const f = await fixture();
+  try {
+    f.spool.enqueue(f.taskId, {
+      kind: 'run-ended',
+      exitCode: 0,
+      interrupted: false,
+      stopped: true,
+    });
+    f.flush();
+    const stopped = f.pc.store.task(f.taskId)!;
+    assert.equal(stopped.status, 'stopped');
+    assert.equal(isOpenTask(stopped), true);
+    assert.deepEqual(reviewAction(stopped, { canReviewTasks: true, collectorId: 'local' }), {
+      action: 'done',
+      label: 'Done',
+      reason: undefined,
+    });
+    const done = { id: randomUUID(), action: 'done', expectedSeq: stopped.lastSeq };
+    const response = await f.request(done);
+    assert.equal(response.statusCode, 200, response.body);
+    const completed = response.json().task;
+    assert.equal(completed.status, 'completed');
+    assert.equal(isOpenTask(completed), false);
+    assert.equal(completed.endedAt, stopped.endedAt);
+    assert.deepEqual(completed.milestones, stopped.milestones);
+    assert.equal(completed.outcome, stopped.outcome);
+    assert.equal(completed.validation, stopped.validation);
+    assert.equal((await f.request(done)).json().task.lastSeq, completed.lastSeq);
+    f.flush();
+    await f.restart();
+    assert.equal(f.pc.store.task(f.taskId)!.status, 'completed');
+    const reopened = await f.request({
+      id: randomUUID(),
+      action: 'reopen',
+      expectedSeq: completed.lastSeq,
+    });
+    assert.equal(reopened.statusCode, 200, reopened.body);
+    assert.equal(isOpenTask(reopened.json().task), true);
+    assert.ok(
+      f.pc.store
+        .timeline(f.taskId)
+        .events.some((event) => event.data.kind === 'run-ended' && event.data.stopped),
+      'the stopped run remains in task history',
+    );
+  } finally {
+    await f.close();
+  }
+});
+
 test('review rejects running launches, waiting updates, stale tabs, wrong collectors and viewers', async () => {
   const f = await fixture();
   try {

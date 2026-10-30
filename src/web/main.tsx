@@ -993,9 +993,7 @@ function App() {
   const collectorFor = (t: Task) => collectors.find((c) => c.id === t.collectorId);
   const active = tasks.filter(isOpenTask);
   const needs = tasks.filter((t) => attention(t, collectorFor(t), now, timeout));
-  const finished = tasks.filter((t) =>
-    ['completed', 'failed', 'interrupted', 'stopped'].includes(t.status),
-  );
+  const finished = tasks.filter((t) => ['completed', 'failed', 'interrupted'].includes(t.status));
   const viewTasks = (
     view === 'active'
       ? active
