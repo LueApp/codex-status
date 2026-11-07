@@ -2,11 +2,24 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
-import { memo, useEffect, useId, useState } from 'react';
+import { createContext, memo, useContext, useEffect, useId, useState } from 'react';
 import { CopyButton } from './CopyButton.js';
 import { remarkLatex } from './remark-latex.js';
 
 export type ImageScope = { taskId: string } | { collectorId: string; sessionId: string };
+const ImageScopeContext = createContext<ImageScope | undefined>(undefined);
+
+function MarkdownImage({ alt, src }: { alt?: string; src?: string }) {
+  const scope = useContext(ImageScopeContext);
+  return (
+    <ResponseImage
+      key={`${JSON.stringify(scope)}:${src ?? ''}`}
+      alt={alt}
+      source={src}
+      scope={scope}
+    />
+  );
+}
 
 function localImageSource(value: string) {
   return (
@@ -177,85 +190,96 @@ export const Markdown = memo(function Markdown({
     <Wrapper
       className={`${inline ? 'markdown-inline' : 'markdown-body'}${response ? ' response-reading' : ''}`}
     >
-      <ReactMarkdown
-        remarkPlugins={inline ? [remarkGfm] : [remarkGfm, remarkMath, remarkLatex]}
-        rehypePlugins={
-          inline ? [] : [[rehypeKatex, { trust: false, maxExpand: 1000, maxSize: 20 }]]
-        }
-        allowedElements={inline ? ['strong', 'em', 'del', 'code', 'a', 'br', 'img'] : undefined}
-        unwrapDisallowed={inline}
-        urlTransform={(url, key) =>
-          key === 'href' ? safeLink(url) : key === 'src' && localImageSource(url) ? url : undefined
-        }
-        components={{
-          span: ({ className, children, node: _node, ...props }) => (
-            <span
-              {...props}
-              className={className}
-              {...(className?.split(/\s+/).includes('katex-display')
-                ? { role: 'region', 'aria-label': 'Math formula', tabIndex: 0 }
-                : {})}
-            >
-              {children}
-            </span>
-          ),
-          code: ({ className, children, node: _node, ...props }) => {
-            if (!inline && className?.split(/\s+/).includes('language-mermaid')) {
-              return <MermaidCode source={String(children).replace(/\n$/, '')} />;
-            }
-            return (
-              <code className={className} {...props}>
-                {children}
-              </code>
-            );
-          },
-          pre: ({ children, node, ...props }) => {
-            const code = node?.children.find(
-              (child) => child.type === 'element' && child.tagName === 'code',
-            );
-            if (!code || code.type !== 'element') return <pre {...props}>{children}</pre>;
-            const classes = code.properties.className;
-            const language = Array.isArray(classes)
-              ? classes.find((name) => typeof name === 'string' && name.startsWith('language-'))
-              : undefined;
-            if (language === 'language-mermaid') return children;
-            // Markdown adds a final newline to code nodes. Omit that terminator so
-            // pasting a single command does not also submit it in a terminal.
-            const source = code.children
-              .map((child) => (child.type === 'text' ? child.value : ''))
-              .join('')
-              .replace(/\n$/, '');
-            return (
-              <div className="markdown-code-block">
-                <div className="code-block-toolbar">
-                  <CopyButton text={source} />
-                </div>
-                <pre {...props}>{children}</pre>
-              </div>
-            );
-          },
-          a: ({ href, children }) =>
-            href ? (
-              <a
-                href={href}
-                target={href.startsWith('#') ? undefined : '_blank'}
-                rel="noopener noreferrer"
+      <ImageScopeContext.Provider value={imageScope}>
+        <ReactMarkdown
+          remarkPlugins={inline ? [remarkGfm] : [remarkGfm, remarkMath, remarkLatex]}
+          rehypePlugins={
+            inline ? [] : [[rehypeKatex, { trust: false, maxExpand: 1000, maxSize: 20 }]]
+          }
+          allowedElements={inline ? ['strong', 'em', 'del', 'code', 'a', 'br', 'img'] : undefined}
+          unwrapDisallowed={inline}
+          urlTransform={(url, key) =>
+            key === 'href'
+              ? safeLink(url)
+              : key === 'src' && localImageSource(url)
+                ? url
+                : undefined
+          }
+          components={{
+            span: ({ className, children, node: _node, ...props }) => (
+              <span
+                {...props}
+                className={className}
+                {...(className?.split(/\s+/).includes('katex-display')
+                  ? { role: 'region', 'aria-label': 'Math formula', tabIndex: 0 }
+                  : {})}
               >
                 {children}
-              </a>
-            ) : (
-              <span>{children}</span>
+              </span>
             ),
-          img: ({ alt, src }) => <ResponseImage alt={alt} source={src} scope={imageScope} />,
-          table: ({ children }) => (
-            <div className="markdown-table" role="region" aria-label="Markdown table" tabIndex={0}>
-              <table>{children}</table>
-            </div>
-          ),
-        }}
-      >
-        {inline ? children.slice(0, 500) : children}
-      </ReactMarkdown>
+            code: ({ className, children, node: _node, ...props }) => {
+              if (!inline && className?.split(/\s+/).includes('language-mermaid')) {
+                return <MermaidCode source={String(children).replace(/\n$/, '')} />;
+              }
+              return (
+                <code className={className} {...props}>
+                  {children}
+                </code>
+              );
+            },
+            pre: ({ children, node, ...props }) => {
+              const code = node?.children.find(
+                (child) => child.type === 'element' && child.tagName === 'code',
+              );
+              if (!code || code.type !== 'element') return <pre {...props}>{children}</pre>;
+              const classes = code.properties.className;
+              const language = Array.isArray(classes)
+                ? classes.find((name) => typeof name === 'string' && name.startsWith('language-'))
+                : undefined;
+              if (language === 'language-mermaid') return children;
+              // Markdown adds a final newline to code nodes. Omit that terminator so
+              // pasting a single command does not also submit it in a terminal.
+              const source = code.children
+                .map((child) => (child.type === 'text' ? child.value : ''))
+                .join('')
+                .replace(/\n$/, '');
+              return (
+                <div className="markdown-code-block">
+                  <div className="code-block-toolbar">
+                    <CopyButton text={source} />
+                  </div>
+                  <pre {...props}>{children}</pre>
+                </div>
+              );
+            },
+            a: ({ href, children }) =>
+              href ? (
+                <a
+                  href={href}
+                  target={href.startsWith('#') ? undefined : '_blank'}
+                  rel="noopener noreferrer"
+                >
+                  {children}
+                </a>
+              ) : (
+                <span>{children}</span>
+              ),
+            img: MarkdownImage,
+            table: ({ children }) => (
+              <div
+                className="markdown-table"
+                role="region"
+                aria-label="Markdown table"
+                tabIndex={0}
+              >
+                <table>{children}</table>
+              </div>
+            ),
+          }}
+        >
+          {inline ? children.slice(0, 500) : children}
+        </ReactMarkdown>
+      </ImageScopeContext.Provider>
     </Wrapper>
   );
 });

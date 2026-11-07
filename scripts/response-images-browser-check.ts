@@ -116,6 +116,20 @@ try {
   const image = summary.getByRole('img', { name: 'Comparison' });
   await expect(image).toBeVisible();
   expect(await image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(1);
+  // The task view refreshes on the clock and on incoming events. The image must stay open.
+  await page.waitForTimeout(2500);
+  await expect(image).toBeVisible();
+  spool.enqueue(taskId, { kind: 'notice', text: 'An unrelated update arrived.' });
+  store.ingest('local', spool.batch());
+  await page.getByRole('button', { name: /Expand exchange/ }).click();
+  await expect(page.getByText('An unrelated update arrived.')).toBeVisible();
+  await expect(image).toBeVisible();
+  spool.enqueue(taskId, { kind: 'progress', text: 'A different picture: ![New picture](new.png)' });
+  store.ingest('local', spool.batch());
+  await expect(
+    summary.getByRole('button', { name: 'Show image: New picture' }).first(),
+  ).toBeVisible();
+  await expect(summary.getByRole('img', { name: 'New picture' })).toHaveCount(0);
   expect(externalRequests).toBe(0);
   await page.getByRole('button', { name: 'Close details' }).click();
   await page.getByRole('button', { name: 'Sessions', exact: true }).click();
