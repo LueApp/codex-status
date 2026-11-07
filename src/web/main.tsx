@@ -35,9 +35,9 @@ import { notificationsEnabled } from './task-notifications.js';
 const focusReadingKey = 'codex-status:focus-reading';
 function focusReadingEnabled() {
   try {
-    return localStorage.getItem(focusReadingKey) === '1';
+    return localStorage.getItem(focusReadingKey) !== '0';
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -417,7 +417,11 @@ function EventContent({ e }: { e: TaskEvent }) {
       return <p>Codex turn started.</p>;
     case 'progress':
     case 'input':
-      return <Markdown response>{d.text}</Markdown>;
+      return (
+        <Markdown response imageScope={{ taskId: e.taskId }}>
+          {d.text}
+        </Markdown>
+      );
     case 'user-message':
       return (
         <>
@@ -439,7 +443,9 @@ function EventContent({ e }: { e: TaskEvent }) {
     case 'report':
       return (
         <>
-          <Markdown response>{d.text}</Markdown>
+          <Markdown response imageScope={{ taskId: e.taskId }}>
+            {d.text}
+          </Markdown>
           <small>Reported locally{d.status ? ` · ${labels[d.status]}` : ''}</small>
           {d.validation && <p>Validation: {d.validation}</p>}
         </>
@@ -674,7 +680,9 @@ function TaskDetail({
           <section className="detail-summary">
             <span className="eyebrow">WHERE THINGS STAND</span>
             <h3>{task.stage}</h3>
-            <Markdown response>{task.latestProgress ?? 'No progress update provided.'}</Markdown>
+            <Markdown response imageScope={{ taskId: task.id }}>
+              {task.latestProgress ?? 'No progress update provided.'}
+            </Markdown>
             <ModelSettings settings={task.modelSettings} />
             <p className="muted">
               Codex runtime: {task.codexVersion ?? 'Not recorded for this run'}
@@ -707,7 +715,9 @@ function TaskDetail({
               </dd>
               <dt>Outcome / latest Codex message</dt>
               <dd>
-                <Markdown response>{task.outcome ?? 'Not provided'}</Markdown>
+                <Markdown response imageScope={{ taskId: task.id }}>
+                  {task.outcome ?? 'Not provided'}
+                </Markdown>
               </dd>
               <dt>Validation</dt>
               <dd>

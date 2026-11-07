@@ -1,6 +1,6 @@
 {
   "name": "codex-status",
-  "version": "0.11.2",
+  "version": "0.12.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -17,6 +17,7 @@
     "test": "node --import tsx --test tests/*.test.ts",
     "test:stop": "node --import tsx scripts/stop-browser-check.ts",
     "test:browser": "node --import tsx scripts/browser-check.ts",
+    "test:images": "node --import tsx scripts/response-images-browser-check.ts",
     "test:clipboard": "node --import tsx scripts/clipboard-browser-check.ts",
     "test:reconnect": "node --import tsx scripts/reconnect-browser-check.ts",
     "test:notifications": "node --import tsx scripts/notifications-browser-check.ts",

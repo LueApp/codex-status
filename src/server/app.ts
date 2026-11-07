@@ -24,6 +24,7 @@ import { sessionLifetimeSeconds, sessionRenewalHeader } from '../shared/session.
 import { EXECUTION_BODY_LIMIT } from '../shared/attachments.js';
 import { Uploads, UploadError } from './uploads.js';
 import { uploadCreateSchema, uploadChunkSchema, UPLOAD_BODY_LIMIT } from '../shared/uploads.js';
+import { readResponseImage, responseImageRequest } from './response-images.js';
 import { executionSchema } from '../shared/execution.js';
 import {
   Executions,
@@ -409,6 +410,15 @@ export async function buildApp(config: AppConfig) {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const task = store.task(id);
     return task ? displayTask(task) : reply.code(404).send({ error: 'Task not found' });
+  });
+  app.post('/api/response-image', async (req, reply) => {
+    if (!config.execution?.enabled || !(await auth.operator(req)))
+      return reply
+        .code(403)
+        .send({ error: 'Operator access on the original machine is required.' });
+    const input = responseImageRequest.parse(req.body);
+    const image = await readResponseImage(store, config.execution.collectorId, input);
+    return image ?? reply.code(404).send({ error: 'Image is unavailable on this machine.' });
   });
   app.post('/api/executions/:id/stop', async (req, reply) => {
     if (!executions || !config.execution?.enabled || !(await auth.operator(req)))

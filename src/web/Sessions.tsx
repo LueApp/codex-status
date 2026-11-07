@@ -266,7 +266,16 @@ function SessionHistory({
                       {entry.kind === 'command' ? (
                         <pre className="command">{entry.text}</pre>
                       ) : ['user', 'assistant', 'plan'].includes(entry.kind) ? (
-                        <Markdown response={entry.kind === 'assistant'}>{entry.text}</Markdown>
+                        <Markdown
+                          response={entry.kind === 'assistant'}
+                          imageScope={
+                            entry.kind === 'assistant'
+                              ? { collectorId: session.collectorId, sessionId: session.id }
+                              : undefined
+                          }
+                        >
+                          {entry.text}
+                        </Markdown>
                       ) : (
                         <p className="preserve-text">{entry.text}</p>
                       )}

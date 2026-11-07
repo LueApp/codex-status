@@ -6,6 +6,73 @@ import { memo, useEffect, useId, useState } from 'react';
 import { CopyButton } from './CopyButton.js';
 import { remarkLatex } from './remark-latex.js';
 
+export type ImageScope = { taskId: string } | { collectorId: string; sessionId: string };
+
+function localImageSource(value: string) {
+  return (
+    !!value &&
+    value.length <= 4000 &&
+    !/^[a-z][a-z0-9+.-]*:/i.test(value) &&
+    !value.startsWith('//') &&
+    !/[\0\r\n\\]/.test(value)
+  );
+}
+
+function ResponseImage({
+  source,
+  alt,
+  scope,
+}: {
+  source?: string;
+  alt?: string;
+  scope?: ImageScope;
+}) {
+  const [image, setImage] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  if (!source || !scope || !localImageSource(source))
+    return <span className="markdown-image">{alt || 'Image unavailable'}</span>;
+  return (
+    <span className="response-image">
+      {image ? (
+        <img src={image} alt={alt || 'Response image'} />
+      ) : (
+        <button
+          type="button"
+          disabled={loading}
+          onClick={() => {
+            setLoading(true);
+            setError('');
+            void import('./transport.js')
+              .then(({ api }) =>
+                api<{ type: string; data: string }>('/api/response-image', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ source, scope }),
+                }),
+              )
+              .then((result) => {
+                if (
+                  !['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(result.type) ||
+                  !/^[A-Za-z0-9+/]*={0,2}$/.test(result.data)
+                )
+                  throw new Error();
+                setImage(`data:${result.type};base64,${result.data}`);
+              })
+              .catch(() =>
+                setError('Image unavailable. Connect to the original machine and check the file.'),
+              )
+              .finally(() => setLoading(false));
+          }}
+        >
+          {loading ? 'Loading image…' : `Show image${alt ? `: ${alt}` : ''}`}
+        </button>
+      )}
+      {error && <span role="status">{error}</span>}
+    </span>
+  );
+}
+
 let mermaidInitialized = false;
 
 function MermaidDiagram({ source }: { source: string }) {
@@ -98,10 +165,12 @@ export const Markdown = memo(function Markdown({
   children,
   inline = false,
   response = false,
+  imageScope,
 }: {
   children: string;
   inline?: boolean;
   response?: boolean;
+  imageScope?: ImageScope;
 }) {
   const Wrapper = inline ? 'span' : 'div';
   return (
@@ -115,7 +184,9 @@ export const Markdown = memo(function Markdown({
         }
         allowedElements={inline ? ['strong', 'em', 'del', 'code', 'a', 'br', 'img'] : undefined}
         unwrapDisallowed={inline}
-        urlTransform={(url, key) => (key === 'href' ? safeLink(url) : undefined)}
+        urlTransform={(url, key) =>
+          key === 'href' ? safeLink(url) : key === 'src' && localImageSource(url) ? url : undefined
+        }
         components={{
           span: ({ className, children, node: _node, ...props }) => (
             <span
@@ -175,7 +246,7 @@ export const Markdown = memo(function Markdown({
             ) : (
               <span>{children}</span>
             ),
-          img: ({ alt }) => <span className="markdown-image">{alt || 'Image omitted'}</span>,
+          img: ({ alt, src }) => <ResponseImage alt={alt} source={src} scope={imageScope} />,
           table: ({ children }) => (
             <div className="markdown-table" role="region" aria-label="Markdown table" tabIndex={0}>
               <table>{children}</table>

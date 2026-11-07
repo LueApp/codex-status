@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync, mkdirSync, copyFileSync, chmodSync } from 'node:fs';
+import {
+  mkdtempSync,
+  rmSync,
+  readFileSync,
+  mkdirSync,
+  copyFileSync,
+  chmodSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { request as httpRequest } from 'node:http';
@@ -8,6 +16,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { buildApp, type AppConfig } from '../src/server/app.js';
 import { allowedRemoteRequest, REMOTE_BODY_LIMIT } from '../src/shared/remote.js';
 import { UPLOAD_CHUNK } from '../src/shared/uploads.js';
+import { Spool } from '../src/collector/spool.js';
 import { githubFixture, localRelay, login, post, read, until } from './remote-harness.js';
 const alice = { id: 101, login: 'alice' },
   bob = { id: 202, login: 'bob' };
@@ -438,6 +447,40 @@ test(
       assert.equal(created.status, 200);
       await created.body?.cancel();
       const b = await login(r.origin, g, bob);
+      const png = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7xkAAAAASUVORK5CYII=',
+        'base64',
+      );
+      writeFileSync(join(dir, 'result.png'), png);
+      const imageSpool = new Spool(config.execution!.spoolPath);
+      const imageTask = imageSpool.start({
+        kind: 'created',
+        title: 'Image',
+        objective: 'Review',
+        project: 'fixture',
+        machine: 'fixture',
+        demo: false,
+        workingDirectory: dir,
+      });
+      imageSpool.enqueue(imageTask, { kind: 'progress', text: '![Result](result.png)' });
+      pc.store.ingest('local', imageSpool.batch());
+      imageSpool.close();
+      const imageRequest = { source: 'result.png', scope: { taskId: imageTask } };
+      const imageResponse = await post(
+        r.origin,
+        control(id, '/api/response-image'),
+        imageRequest,
+        a,
+      );
+      assert.equal(imageResponse.status, 200);
+      assert.deepEqual(await imageResponse.json(), {
+        type: 'image/png',
+        data: png.toString('base64'),
+      });
+      assert.equal(
+        (await post(r.origin, control(id, '/api/response-image'), imageRequest, b)).status,
+        404,
+      );
       assert.equal(
         (await post(r.origin, control(id, `/api/uploads/${uploadId}/finish`), {}, b)).status,
         404,

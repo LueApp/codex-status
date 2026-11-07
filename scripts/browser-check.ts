@@ -228,11 +228,14 @@ try {
   await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
   await page.getByText('Reading preferences', { exact: true }).click();
   const focusReading = page.getByRole('checkbox', { name: 'Focus reading for responses' });
-  await expect(focusReading).not.toBeChecked();
-  await focusReading.check();
+  await expect(focusReading).toBeChecked();
   await expect(page.locator('.app-shell')).toHaveClass(/focus-reading/);
   await focusReading.uncheck();
   await expect(page.locator('.app-shell')).not.toHaveClass(/focus-reading/);
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
+  await page.getByText('Reading preferences', { exact: true }).click();
+  await expect(focusReading).not.toBeChecked();
   await focusReading.check();
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
