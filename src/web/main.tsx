@@ -32,6 +32,15 @@ import { ServiceUpdate } from './ServiceUpdate.js';
 import { DesktopNotifications } from './DesktopNotifications.js';
 import { notificationsEnabled } from './task-notifications.js';
 
+const focusReadingKey = 'codex-status:focus-reading';
+function focusReadingEnabled() {
+  try {
+    return localStorage.getItem(focusReadingKey) === '1';
+  } catch {
+    return false;
+  }
+}
+
 const labels: Record<Status, string> = {
   running: 'In progress',
   needs_input: 'Input requested',
@@ -408,7 +417,7 @@ function EventContent({ e }: { e: TaskEvent }) {
       return <p>Codex turn started.</p>;
     case 'progress':
     case 'input':
-      return <Markdown>{d.text}</Markdown>;
+      return <Markdown response>{d.text}</Markdown>;
     case 'user-message':
       return (
         <>
@@ -430,7 +439,7 @@ function EventContent({ e }: { e: TaskEvent }) {
     case 'report':
       return (
         <>
-          <Markdown>{d.text}</Markdown>
+          <Markdown response>{d.text}</Markdown>
           <small>Reported locally{d.status ? ` · ${labels[d.status]}` : ''}</small>
           {d.validation && <p>Validation: {d.validation}</p>}
         </>
@@ -665,7 +674,7 @@ function TaskDetail({
           <section className="detail-summary">
             <span className="eyebrow">WHERE THINGS STAND</span>
             <h3>{task.stage}</h3>
-            <Markdown>{task.latestProgress ?? 'No progress update provided.'}</Markdown>
+            <Markdown response>{task.latestProgress ?? 'No progress update provided.'}</Markdown>
             <ModelSettings settings={task.modelSettings} />
             <p className="muted">
               Codex runtime: {task.codexVersion ?? 'Not recorded for this run'}
@@ -698,7 +707,7 @@ function TaskDetail({
               </dd>
               <dt>Outcome / latest Codex message</dt>
               <dd>
-                <Markdown>{task.outcome ?? 'Not provided'}</Markdown>
+                <Markdown response>{task.outcome ?? 'Not provided'}</Markdown>
               </dd>
               <dt>Validation</dt>
               <dd>
@@ -866,6 +875,15 @@ function App() {
   const [auth, setAuth] = useState<AuthState | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [desktopNotifications, setDesktopNotifications] = useState(notificationsEnabled);
+  const [focusReading, setFocusReading] = useState(focusReadingEnabled);
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key === focusReadingKey || event.key === null)
+        setFocusReading(focusReadingEnabled());
+    };
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
+  }, []);
   const [feed, setFeed] = useState('connecting');
   const [clock, setClock] = useState(Date.now());
   const offset = useRef(0);
@@ -1106,7 +1124,7 @@ function App() {
     });
   };
   return (
-    <div className="app-shell">
+    <div className={`app-shell${focusReading ? ' focus-reading' : ''}`}>
       <aside className="sidebar">
         <a className="brand" href="/" aria-label="Codex Status home">
           <span className="brand-mark">
@@ -1185,6 +1203,28 @@ function App() {
           </span>
         </header>
         <main>
+          <details className="reading-settings">
+            <summary>Reading preferences</summary>
+            <label>
+              <input
+                type="checkbox"
+                checked={focusReading}
+                onChange={(event) => {
+                  const enabled = event.currentTarget.checked;
+                  setFocusReading(enabled);
+                  try {
+                    localStorage.setItem(focusReadingKey, enabled ? '1' : '0');
+                  } catch {
+                    /* The preference still applies until this page closes. */
+                  }
+                }}
+              />
+              Focus reading for responses
+            </label>
+            <small>
+              Comfortable spacing and line width for Codex responses. Saved in this browser.
+            </small>
+          </details>
           <DesktopNotifications
             key={connectionVersion}
             snapshot={snapshot}

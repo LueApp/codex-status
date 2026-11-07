@@ -266,7 +266,7 @@ function SessionHistory({
                       {entry.kind === 'command' ? (
                         <pre className="command">{entry.text}</pre>
                       ) : ['user', 'assistant', 'plan'].includes(entry.kind) ? (
-                        <Markdown>{entry.text}</Markdown>
+                        <Markdown response={entry.kind === 'assistant'}>{entry.text}</Markdown>
                       ) : (
                         <p className="preserve-text">{entry.text}</p>
                       )}

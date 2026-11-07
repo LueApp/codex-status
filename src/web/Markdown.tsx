@@ -97,13 +97,17 @@ function safeLink(value: string) {
 export const Markdown = memo(function Markdown({
   children,
   inline = false,
+  response = false,
 }: {
   children: string;
   inline?: boolean;
+  response?: boolean;
 }) {
   const Wrapper = inline ? 'span' : 'div';
   return (
-    <Wrapper className={inline ? 'markdown-inline' : 'markdown-body'}>
+    <Wrapper
+      className={`${inline ? 'markdown-inline' : 'markdown-body'}${response ? ' response-reading' : ''}`}
+    >
       <ReactMarkdown
         remarkPlugins={inline ? [remarkGfm] : [remarkGfm, remarkMath, remarkLatex]}
         rehypePlugins={

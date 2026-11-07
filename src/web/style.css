@@ -2388,6 +2388,32 @@ pre.command {
 .markdown-body li {
   margin: 0.25em 0;
 }
+.focus-reading .response-reading :is(p, ul, ol, blockquote) {
+  max-width: 78ch;
+  font-size: 15px;
+  line-height: 1.85;
+}
+.focus-reading .response-reading li {
+  margin-block: 0.4em;
+}
+.reading-settings {
+  margin-bottom: 16px;
+  font-size: 13px;
+}
+.reading-settings summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.reading-settings label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.reading-settings small {
+  display: block;
+  margin-top: 6px;
+}
 .markdown-body a {
   color: var(--teal);
   text-decoration: underline;

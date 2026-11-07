@@ -226,6 +226,18 @@ try {
   await page.getByLabel('Dashboard password').fill(password);
   await page.getByRole('button', { name: 'Open dashboard' }).click();
   await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
+  await page.getByText('Reading preferences', { exact: true }).click();
+  const focusReading = page.getByRole('checkbox', { name: 'Focus reading for responses' });
+  await expect(focusReading).not.toBeChecked();
+  await focusReading.check();
+  await expect(page.locator('.app-shell')).toHaveClass(/focus-reading/);
+  await focusReading.uncheck();
+  await expect(page.locator('.app-shell')).not.toHaveClass(/focus-reading/);
+  await focusReading.check();
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
+  await page.getByText('Reading preferences', { exact: true }).click();
+  await expect(focusReading).toBeChecked();
   await expect(page.locator('.task-card')).toHaveCount(4);
   await page.getByRole('button', { name: 'Choose location', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Choose a task location' })).toBeVisible();
@@ -323,6 +335,16 @@ try {
   await expect(page.getByRole('dialog')).toContainText('15–25 minutes');
   await expect(page.getByRole('dialog')).toContainText('Next checkpoint in (Codex report)');
   await expect(page.getByRole('dialog')).toContainText('5–10 minutes');
+  await expect(page.locator('.detail-summary > .response-reading p').first()).toHaveCSS(
+    'font-size',
+    '15px',
+  );
+  await expect(page.locator('.detail-summary > .response-reading strong').first()).toHaveText(
+    'Cache ready.',
+  );
+  await expect(page.locator('.detail-summary > .response-reading code').first()).toHaveText(
+    'thumbnails',
+  );
   const summaryFormula = page.locator('.detail-summary > .markdown-body .katex-display');
   await expect(summaryFormula).toHaveCount(1);
   await expect(page.locator('.detail-summary dd .katex-display')).toHaveCount(1);
@@ -616,6 +638,13 @@ try {
   await expect(longExchange.locator('.timeline-event.user')).toContainText(
     'Check the historical messages',
   );
+  await expect(
+    longExchange.locator('.timeline-event.assistant .response-reading').first(),
+  ).toHaveCount(1);
+  await expect(longExchange.locator('.timeline-event.user .response-reading')).toHaveCount(0);
+  await expect(
+    longExchange.locator('.timeline-event.assistant .response-reading p').first(),
+  ).toHaveCSS('font-size', '15px');
   await expect(longExchange.locator('strong')).toHaveText('Readable Markdown');
   await expect(longExchange.locator('.katex-display')).toHaveCount(1);
   await expect(longExchange.locator('.katex-error')).toHaveCount(0);
