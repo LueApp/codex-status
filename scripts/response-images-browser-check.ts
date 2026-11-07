@@ -95,6 +95,14 @@ const { port } = app.server.address() as { port: number };
 const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage();
+  const largeImage = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1600;
+    canvas.height = 800;
+    canvas.getContext('2d')!.fillRect(0, 0, 1600, 800);
+    return canvas.toDataURL('image/png').split(',')[1];
+  });
+  writeFileSync(join(dir, 'picture.png'), Buffer.from(largeImage, 'base64'));
   let externalRequests = 0;
   await page.route('https://tracker.invalid/**', (route) => {
     externalRequests++;
@@ -115,7 +123,7 @@ try {
   await summary.getByRole('button', { name: 'Show image: Comparison' }).first().click();
   const image = summary.getByRole('img', { name: 'Comparison' });
   await expect(image).toBeVisible();
-  expect(await image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(1);
+  expect(await image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(1600);
   // The task view refreshes on the clock and on incoming events. The image must stay open.
   await page.waitForTimeout(2500);
   await expect(image).toBeVisible();
@@ -124,6 +132,31 @@ try {
   await page.getByRole('button', { name: /Expand exchange/ }).click();
   await expect(page.getByText('An unrelated update arrived.')).toBeVisible();
   await expect(image).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const enlarge = summary.getByRole('button', { name: 'Enlarge image' });
+  await enlarge.click();
+  const viewer = page.getByRole('dialog', { name: 'Comparison' });
+  await expect(viewer).toBeVisible();
+  await viewer.getByRole('button', { name: '100%' }).click();
+  await expect(viewer.getByRole('img', { name: 'Comparison' })).toHaveCSS('width', '1600px');
+  expect(
+    await viewer
+      .locator('.image-viewer-canvas')
+      .evaluate((element) => element.scrollWidth > element.clientWidth),
+  ).toBe(true);
+  await viewer.getByRole('button', { name: 'Zoom in' }).click();
+  await expect(viewer.getByText('125%', { exact: true })).toBeVisible();
+  await expect(viewer.getByRole('img', { name: 'Comparison' })).toHaveCSS('width', '2000px');
+  await viewer.getByRole('button', { name: 'Fit', exact: true }).click();
+  await expect(viewer.getByRole('button', { name: 'Fit', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0);
+  await expect(enlarge).toBeFocused();
+  await expect(image).toBeVisible();
+  await page.setViewportSize({ width: 1280, height: 720 });
   spool.enqueue(taskId, { kind: 'progress', text: 'A different picture: ![New picture](new.png)' });
   store.ingest('local', spool.batch());
   await expect(

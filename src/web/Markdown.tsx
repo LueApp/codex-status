@@ -2,7 +2,8 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
-import { createContext, memo, useContext, useEffect, useId, useState } from 'react';
+import { createContext, memo, useContext, useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { CopyButton } from './CopyButton.js';
 import { remarkLatex } from './remark-latex.js';
 
@@ -31,6 +32,74 @@ function localImageSource(value: string) {
   );
 }
 
+function ImageViewer({ image, alt, onClose }: { image: string; alt: string; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const [zoom, setZoom] = useState<number | null>(null);
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  const closeViewer = () => {
+    dialog.current?.close();
+    onClose();
+  };
+  return createPortal(
+    <dialog
+      ref={dialog}
+      className="image-viewer"
+      aria-labelledby={titleId}
+      onCancel={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        closeViewer();
+      }}
+    >
+      <header className="image-viewer-toolbar">
+        <strong id={titleId}>{alt}</strong>
+        <div className="image-viewer-controls" role="group" aria-label="Image zoom">
+          <button type="button" aria-pressed={zoom === null} onClick={() => setZoom(null)}>
+            Fit
+          </button>
+          <button type="button" aria-pressed={zoom === 1} onClick={() => setZoom(1)}>
+            100%
+          </button>
+          <button
+            type="button"
+            aria-label="Zoom out"
+            disabled={zoom !== null && zoom <= 0.25}
+            onClick={() => setZoom((current) => Math.max(0.25, (current ?? 1) - 0.25))}
+          >
+            −
+          </button>
+          <span aria-live="polite">{zoom === null ? 'Fit' : `${Math.round(zoom * 100)}%`}</span>
+          <button
+            type="button"
+            aria-label="Zoom in"
+            disabled={zoom !== null && zoom >= 4}
+            onClick={() => setZoom((current) => Math.min(4, (current ?? 1) + 0.25))}
+          >
+            +
+          </button>
+        </div>
+        <button type="button" onClick={closeViewer} aria-label="Close enlarged image">
+          Close
+        </button>
+      </header>
+      <div className="image-viewer-canvas">
+        <img
+          src={image}
+          alt={alt}
+          className={zoom === null ? 'image-fit' : 'image-zoomed'}
+          style={zoom === null || !width ? undefined : { width: width * zoom }}
+          onLoad={(event) => setWidth(event.currentTarget.naturalWidth)}
+        />
+      </div>
+    </dialog>,
+    document.body,
+  );
+}
+
 function ResponseImage({
   source,
   alt,
@@ -43,12 +112,25 @@ function ResponseImage({
   const [image, setImage] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   if (!source || !scope || !localImageSource(source))
     return <span className="markdown-image">{alt || 'Image unavailable'}</span>;
   return (
     <span className="response-image">
       {image ? (
-        <img src={image} alt={alt || 'Response image'} />
+        <>
+          <img src={image} alt={alt || 'Response image'} />
+          <button type="button" onClick={() => setExpanded(true)}>
+            Enlarge image
+          </button>
+          {expanded && (
+            <ImageViewer
+              image={image}
+              alt={alt || 'Response image'}
+              onClose={() => setExpanded(false)}
+            />
+          )}
+        </>
       ) : (
         <button
           type="button"
@@ -174,112 +256,119 @@ function safeLink(value: string) {
 
 // No raw-HTML plugin, no remote image fetches, and an explicit link protocol list.
 // Command output/errors are deliberately rendered by the existing plain-text views.
-export const Markdown = memo(function Markdown({
-  children,
-  inline = false,
-  response = false,
-  imageScope,
-}: {
-  children: string;
-  inline?: boolean;
-  response?: boolean;
-  imageScope?: ImageScope;
-}) {
-  const Wrapper = inline ? 'span' : 'div';
-  return (
-    <Wrapper
-      className={`${inline ? 'markdown-inline' : 'markdown-body'}${response ? ' response-reading' : ''}`}
-    >
-      <ImageScopeContext.Provider value={imageScope}>
-        <ReactMarkdown
-          remarkPlugins={inline ? [remarkGfm] : [remarkGfm, remarkMath, remarkLatex]}
-          rehypePlugins={
-            inline ? [] : [[rehypeKatex, { trust: false, maxExpand: 1000, maxSize: 20 }]]
-          }
-          allowedElements={inline ? ['strong', 'em', 'del', 'code', 'a', 'br', 'img'] : undefined}
-          unwrapDisallowed={inline}
-          urlTransform={(url, key) =>
-            key === 'href'
-              ? safeLink(url)
-              : key === 'src' && localImageSource(url)
-                ? url
-                : undefined
-          }
-          components={{
-            span: ({ className, children, node: _node, ...props }) => (
-              <span
-                {...props}
-                className={className}
-                {...(className?.split(/\s+/).includes('katex-display')
-                  ? { role: 'region', 'aria-label': 'Math formula', tabIndex: 0 }
-                  : {})}
-              >
-                {children}
-              </span>
-            ),
-            code: ({ className, children, node: _node, ...props }) => {
-              if (!inline && className?.split(/\s+/).includes('language-mermaid')) {
-                return <MermaidCode source={String(children).replace(/\n$/, '')} />;
-              }
-              return (
-                <code className={className} {...props}>
-                  {children}
-                </code>
-              );
-            },
-            pre: ({ children, node, ...props }) => {
-              const code = node?.children.find(
-                (child) => child.type === 'element' && child.tagName === 'code',
-              );
-              if (!code || code.type !== 'element') return <pre {...props}>{children}</pre>;
-              const classes = code.properties.className;
-              const language = Array.isArray(classes)
-                ? classes.find((name) => typeof name === 'string' && name.startsWith('language-'))
-                : undefined;
-              if (language === 'language-mermaid') return children;
-              // Markdown adds a final newline to code nodes. Omit that terminator so
-              // pasting a single command does not also submit it in a terminal.
-              const source = code.children
-                .map((child) => (child.type === 'text' ? child.value : ''))
-                .join('')
-                .replace(/\n$/, '');
-              return (
-                <div className="markdown-code-block">
-                  <div className="code-block-toolbar">
-                    <CopyButton text={source} />
-                  </div>
-                  <pre {...props}>{children}</pre>
-                </div>
-              );
-            },
-            a: ({ href, children }) =>
-              href ? (
-                <a
-                  href={href}
-                  target={href.startsWith('#') ? undefined : '_blank'}
-                  rel="noopener noreferrer"
+export const Markdown = memo(
+  function Markdown({
+    children,
+    inline = false,
+    response = false,
+    imageScope,
+  }: {
+    children: string;
+    inline?: boolean;
+    response?: boolean;
+    imageScope?: ImageScope;
+  }) {
+    const Wrapper = inline ? 'span' : 'div';
+    return (
+      <Wrapper
+        className={`${inline ? 'markdown-inline' : 'markdown-body'}${response ? ' response-reading' : ''}`}
+      >
+        <ImageScopeContext.Provider value={imageScope}>
+          <ReactMarkdown
+            remarkPlugins={inline ? [remarkGfm] : [remarkGfm, remarkMath, remarkLatex]}
+            rehypePlugins={
+              inline ? [] : [[rehypeKatex, { trust: false, maxExpand: 1000, maxSize: 20 }]]
+            }
+            allowedElements={inline ? ['strong', 'em', 'del', 'code', 'a', 'br', 'img'] : undefined}
+            unwrapDisallowed={inline}
+            urlTransform={(url, key) =>
+              key === 'href'
+                ? safeLink(url)
+                : key === 'src' && localImageSource(url)
+                  ? url
+                  : undefined
+            }
+            components={{
+              span: ({ className, children, node: _node, ...props }) => (
+                <span
+                  {...props}
+                  className={className}
+                  {...(className?.split(/\s+/).includes('katex-display')
+                    ? { role: 'region', 'aria-label': 'Math formula', tabIndex: 0 }
+                    : {})}
                 >
                   {children}
-                </a>
-              ) : (
-                <span>{children}</span>
+                </span>
               ),
-            img: MarkdownImage,
-            table: ({ children }) => (
-              <div
-                className="markdown-table"
-                role="region"
-                aria-label="Markdown table"
-                tabIndex={0}
-              >
-                <table>{children}</table>
-              </div>
-            ),
-          }}
-        >
-          {inline ? children.slice(0, 500) : children}
-        </ReactMarkdown>
-      </ImageScopeContext.Provider>
-    </Wrapper>
-  );
-});
+              code: ({ className, children, node: _node, ...props }) => {
+                if (!inline && className?.split(/\s+/).includes('language-mermaid')) {
+                  return <MermaidCode source={String(children).replace(/\n$/, '')} />;
+                }
+                return (
+                  <code className={className} {...props}>
+                    {children}
+                  </code>
+                );
+              },
+              pre: ({ children, node, ...props }) => {
+                const code = node?.children.find(
+                  (child) => child.type === 'element' && child.tagName === 'code',
+                );
+                if (!code || code.type !== 'element') return <pre {...props}>{children}</pre>;
+                const classes = code.properties.className;
+                const language = Array.isArray(classes)
+                  ? classes.find((name) => typeof name === 'string' && name.startsWith('language-'))
+                  : undefined;
+                if (language === 'language-mermaid') return children;
+                // Markdown adds a final newline to code nodes. Omit that terminator so
+                // pasting a single command does not also submit it in a terminal.
+                const source = code.children
+                  .map((child) => (child.type === 'text' ? child.value : ''))
+                  .join('')
+                  .replace(/\n$/, '');
+                return (
+                  <div className="markdown-code-block">
+                    <div className="code-block-toolbar">
+                      <CopyButton text={source} />
+                    </div>
+                    <pre {...props}>{children}</pre>
+                  </div>
+                );
+              },
+              a: ({ href, children }) =>
+                href ? (
+                  <a
+                    href={href}
+                    target={href.startsWith('#') ? undefined : '_blank'}
+                    rel="noopener noreferrer"
+                  >
+                    {children}
+                  </a>
+                ) : (
+                  <span>{children}</span>
+                ),
+              img: MarkdownImage,
+              table: ({ children }) => (
+                <div
+                  className="markdown-table"
+                  role="region"
+                  aria-label="Markdown table"
+                  tabIndex={0}
+                >
+                  <table>{children}</table>
+                </div>
+              ),
+            }}
+          >
+            {inline ? children.slice(0, 500) : children}
+          </ReactMarkdown>
+        </ImageScopeContext.Provider>
+      </Wrapper>
+    );
+  },
+  (previous, next) =>
+    previous.children === next.children &&
+    previous.inline === next.inline &&
+    previous.response === next.response &&
+    JSON.stringify(previous.imageScope) === JSON.stringify(next.imageScope),
+);
