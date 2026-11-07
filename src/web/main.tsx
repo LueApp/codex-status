@@ -1232,7 +1232,8 @@ function App() {
               Focus reading for responses
             </label>
             <small>
-              Comfortable spacing and line width for Codex responses. Saved in this browser.
+              Clearer text, spacing, and existing emphasis in Codex responses. Saved in this
+              browser.
             </small>
           </details>
           <DesktopNotifications

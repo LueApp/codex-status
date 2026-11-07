@@ -2479,6 +2479,25 @@ pre.command {
   max-width: 78ch;
   font-size: 15px;
   line-height: 1.85;
+  color: #293e37;
+}
+.focus-reading .response-reading :is(h1, h2, h3, h4, h5, h6) {
+  color: #1c4235;
+  font-weight: 700;
+}
+.focus-reading .response-reading :is(h1, h2) {
+  font-size: 1.35rem;
+}
+.focus-reading .response-reading :is(h3, h4, h5, h6) {
+  font-size: 1.15rem;
+}
+.focus-reading .response-reading :is(p, li, blockquote) strong {
+  color: #163f33;
+  background: #e0f1e8;
+  border-radius: 3px;
+  padding: 0.04em 0.12em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
 }
 .focus-reading .response-reading li {
   margin-block: 0.4em;

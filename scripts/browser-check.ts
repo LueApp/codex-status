@@ -345,6 +345,14 @@ try {
   await expect(page.locator('.detail-summary > .response-reading strong').first()).toHaveText(
     'Cache ready.',
   );
+  await expect(page.locator('.detail-summary > .response-reading strong').first()).toHaveCSS(
+    'background-color',
+    'rgb(224, 241, 232)',
+  );
+  await expect(page.locator('.detail-summary > .response-reading p').first()).toHaveCSS(
+    'color',
+    'rgb(41, 62, 55)',
+  );
   await expect(page.locator('.detail-summary > .response-reading code').first()).toHaveText(
     'thumbnails',
   );
@@ -649,6 +657,10 @@ try {
     longExchange.locator('.timeline-event.assistant .response-reading p').first(),
   ).toHaveCSS('font-size', '15px');
   await expect(longExchange.locator('strong')).toHaveText('Readable Markdown');
+  await expect(longExchange.locator('.timeline-event.assistant strong').first()).toHaveCSS(
+    'background-color',
+    'rgb(224, 241, 232)',
+  );
   await expect(longExchange.locator('.katex-display')).toHaveCount(1);
   await expect(longExchange.locator('.katex-error')).toHaveCount(0);
   await expect(longExchange.locator('table')).toContainText('Rendering');
