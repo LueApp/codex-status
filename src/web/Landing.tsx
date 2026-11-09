@@ -15,10 +15,12 @@ export function Landing({
   initialAddress,
   onConnected,
   onBack,
+  onOverview,
 }: {
   initialAddress?: string;
   onConnected: (auth: AuthState, remoteSetup?: boolean) => void;
   onBack?: () => void;
+  onOverview?: () => void;
 }) {
   const [address, setAddress] = useState(
     initialAddress ?? savedConnections()[0]?.address ?? 'http://127.0.0.1:4310',
@@ -148,7 +150,11 @@ export function Landing({
             </div>
           </div>
         </section>
-        <RemoteConnect onConnected={onConnected} onConnectLocal={() => setRemoteSetup(true)} />
+        <RemoteConnect
+          onConnected={onConnected}
+          onConnectLocal={() => setRemoteSetup(true)}
+          onOverview={onOverview}
+        />
         <section className="landing-values">
           <article>
             <span>01</span>

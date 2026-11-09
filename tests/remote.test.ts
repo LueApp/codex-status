@@ -69,6 +69,62 @@ test('remote route allowlist excludes control administration, ingestion and arbi
       assert.equal(allowedRemoteRequest(method, path), false, path);
 });
 test(
+  'machine names can be changed offline only by their owner with valid names and CSRF protection',
+  { timeout: 30000 },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'codex-rename-')),
+      g = githubFixture(),
+      r = await localRelay(dir, g),
+      pc = await buildApp(base());
+    try {
+      await pc.app.listen({ host: '127.0.0.1', port: 0 });
+      const a = await login(r.origin, g, alice),
+        b = await login(r.origin, g, bob);
+      const id = await pair(pc, r.origin, a);
+      const path = `/remote/machines/${id}/rename`;
+      assert.equal((await post(r.origin, path, { name: 'Other' }, b)).status, 404);
+      assert.equal((await post(r.origin, path, { name: 'Anonymous' })).status, 401);
+      assert.equal(
+        (
+          await fetch(r.origin + path, {
+            method: 'POST',
+            headers: { Cookie: a, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: 'No CSRF header' }),
+          })
+        ).status,
+        403,
+      );
+      for (const name of ['', '  ', 'a'.repeat(101), 'bad\nname', 'bad\u007fname', 42, null])
+        assert.equal((await post(r.origin, path, { name }, a)).status, 400);
+      pc.remote.stop();
+      await until(
+        async () => (await read(r.origin, control(id), a)).status === 503,
+        'PC did not go offline',
+      );
+      const saved = await post(r.origin, path, { name: '  办公室 PC  ' }, a);
+      assert.equal(saved.status, 200);
+      assert.deepEqual(await saved.json(), { id, name: '办公室 PC' });
+      const anotherBrowser = await login(r.origin, g, alice);
+      assert.equal(
+        (await (await read(r.origin, '/remote/account', anotherBrowser)).json()).machines[0].name,
+        '办公室 PC',
+      );
+      pc.remote.start();
+      await until(() => pc.remote.status().state === 'connected', 'PC did not reconnect');
+      assert.equal(
+        (await (await read(r.origin, control(id, '/api/auth'), a)).json()).machine,
+        '办公室 PC',
+      );
+      await post(r.origin, `/remote/machines/${id}/revoke`, {}, a);
+      assert.equal((await post(r.origin, path, { name: 'Revoked' }, a)).status, 404);
+    } finally {
+      await pc.app.close();
+      await r.mf.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+test(
   'OAuth uses state, PKCE, one-use callbacks, private cookies and expiring account sessions',
   { timeout: 30000 },
   async () => {
@@ -366,6 +422,11 @@ test(
       );
       assert.equal(await rejected, 1008);
       assert.equal((await snap(idA, a)).collectors[0].machine, 'Alice PC');
+      assert.equal(
+        (await post(r.origin, `/remote/machines/${idA}/rename`, { name: 'Alice office' }, a))
+          .status,
+        200,
+      );
       await one.app.close();
       one = await buildApp(ca);
       await one.app.listen({ host: '127.0.0.1', port: 0 });
@@ -382,6 +443,10 @@ test(
         'Second PC did not reconnect',
       );
       assert.equal((await snap(idA, a)).collectors[0].machine, 'Alice PC');
+      assert.equal(
+        (await (await read(r.origin, '/remote/account', a)).json()).machines[0].name,
+        'Alice office',
+      );
       assert.equal((await read(r.origin, control(idA), b)).status, 404);
       await post(r.origin, `/remote/machines/${idA}/revoke`, {}, a);
       assert.equal((await read(r.origin, control(idA), a)).status, 404);

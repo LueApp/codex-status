@@ -2313,6 +2313,39 @@ pre.command {
 .account-machines strong {
   overflow-wrap: anywhere;
 }
+.machine-rename {
+  margin-top: 16px;
+}
+.overview-machines {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+.overview-machines .info-card {
+  display: grid;
+  gap: 12px;
+  flex: 1 1 220px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.overview-machines button {
+  text-align: left;
+  color: var(--teal);
+}
+.remote-task {
+  min-width: 0;
+}
+.remote-task-origin {
+  display: grid;
+  gap: 6px;
+  padding: 12px 16px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.remote-task-origin span {
+  color: #936c26;
+}
 .pair-code-entry {
   margin-top: 24px;
 }

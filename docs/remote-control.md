@@ -22,6 +22,10 @@ systemctl --user start codex-status.service codex-status-collector.service
 
 Keep the PC awake and online. Closing the website does not stop the service or Codex tasks. OS sleep/user-session policies can stop connectivity; the tool does not wake a sleeping PC or change power settings.
 
+Choose **Rename [PC]** in the account's remote machine list to give a paired PC a recognizable name, such as **Office PC** or **Home laptop**. Enter a name of up to 100 characters and choose **Save name**. The name is shared across browsers signed in to that account and can be changed while the PC is offline. It changes the account display name; the operating-system hostname and recorded task history stay intact.
+
+Choose **All PCs overview** on the account page or in a remotely connected dashboard to see monitored sessions from all paired PCs together. Each card shows its account PC name; search and the PC filter help distinguish sessions. **Open on [PC]** opens that session on its owning PC, where its usual controls are available. Saved conversation history remains on each PC's **Sessions** page. The combined view refreshes every ten seconds while visible and pauses while hidden. An unavailable PC keeps its last received cards in the current view, marked as stale with opening disabled; reconnecting refreshes them. Refreshing the browser clears this temporary history. Removed PCs and expired account sessions clear their cards. Quota responses slow updates to once a minute.
+
 ## What remote users can do
 
 After account ownership is checked, the same local dashboard handles task progress, saved sessions/history, new tasks, replies, stopping service-controlled runs, directories, model/reasoning selection, and the optional approval/sandbox bypass checkbox. Codex execution and authentication stay on that PC. Sessions belong to the connected installation; this release has one account owner per PC, with no sharing or remote ownership transfer.

@@ -29,10 +29,11 @@
     "site:build": "npm run build && node scripts/build-site.mjs",
     "site:dev": "npm run site:build && node scripts/preview-site.mjs",
     "test:site": "node --import tsx scripts/site-browser-check.ts",
-    "posttest:site": "npm run test:remote",
+    "posttest:site": "npm run test:remote && npm run test:account-overview",
     "test:distribution": "node --import tsx scripts/distribution-check.ts",
     "demo": "node --env-file=.env --import tsx scripts/demo.ts",
     "test:remote": "node --import tsx scripts/remote-browser-check.ts",
+    "test:account-overview": "node --import tsx scripts/account-overview-browser-check.ts",
     "deploy:cloudflare": "node scripts/deploy-cloudflare.mjs",
     "test:non-git": "node --import tsx scripts/smoke-non-git.ts"
   },

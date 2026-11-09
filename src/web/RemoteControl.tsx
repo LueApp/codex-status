@@ -1,41 +1,15 @@
 import { useEffect, useState } from 'react';
 import { api, selectRemoteMachine, clearRemoteBinding, type AuthState } from './transport.js';
 import { remoteCodePattern, type RemoteStatus, type RemoteOwner } from '../shared/remote.js';
-interface Account {
-  configured: boolean;
-  user: RemoteOwner | null;
-  machines: {
-    id: string;
-    name: string;
-    online: boolean;
-    bytesUsed?: number;
-    bytesLimit?: number;
-  }[];
-  maxMachines?: number;
-}
-async function accountApi<T>(path: string, body?: unknown): Promise<T> {
-  const response = await fetch(path, {
-    method: body === undefined ? 'GET' : 'POST',
-    credentials: 'same-origin',
-    cache: 'no-store',
-    signal: AbortSignal.timeout(12000),
-    headers:
-      body === undefined ? {} : { 'Content-Type': 'application/json', 'X-Codex-Status': '1' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  // Local dashboards and static-only sites have no account endpoints.
-  if (path === '/remote/status' && response.status === 404) return { configured: false } as T;
-  const value = await response.json().catch(() => null);
-  if (!value) throw new Error('Account sign-in is not configured on this website yet.');
-  if (!response.ok) throw new Error(value.error ?? 'Request could not be completed.');
-  return value;
-}
+import { accountApi, type Account } from './remote-account.js';
 export function RemoteConnect({
   onConnected,
   onConnectLocal,
+  onOverview,
 }: {
   onConnected: (auth: AuthState) => void;
   onConnectLocal?: () => void;
+  onOverview?: () => void;
 }) {
   const [account, setAccount] = useState<Account | null>(null),
     [error, setError] = useState(
@@ -44,6 +18,7 @@ export function RemoteConnect({
         : '',
     ),
     [busy, setBusy] = useState(false),
+    [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null),
     [code, setCode] = useState(''),
     [notice, setNotice] = useState('');
   const refresh = async () => {
@@ -116,6 +91,11 @@ export function RemoteConnect({
               Signed in as <strong>@{account.user.login}</strong>
             </p>
             <div className="remote-actions">
+              {onOverview && account.machines.length > 0 && (
+                <button className="primary-button" disabled={busy} onClick={onOverview}>
+                  All PCs overview
+                </button>
+              )}
               <a className="primary-button" href="#setup" onClick={onConnectLocal}>
                 Connect this PC
               </a>
@@ -157,6 +137,63 @@ export function RemoteConnect({
                       machine.bytesUsed >= machine.bytesLimit && (
                         <small>Daily transfer limit reached. Resets at midnight UTC.</small>
                       )}
+                    {renaming?.id === machine.id && (
+                      <form
+                        className="machine-rename"
+                        onSubmit={async (event) => {
+                          event.preventDefault();
+                          if (busy || !renaming.name.trim()) return;
+                          setBusy(true);
+                          setError('');
+                          setNotice('');
+                          try {
+                            const renamed = await accountApi<{ id: string; name: string }>(
+                              `/remote/machines/${machine.id}/rename`,
+                              { name: renaming.name },
+                            );
+                            setAccount(
+                              (current) =>
+                                current && {
+                                  ...current,
+                                  machines: current.machines.map((item) =>
+                                    item.id === renamed.id ? { ...item, name: renamed.name } : item,
+                                  ),
+                                },
+                            );
+                            setRenaming(null);
+                            setNotice(`PC renamed to “${renamed.name}”.`);
+                          } catch (cause) {
+                            setError((cause as Error).message);
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        <label htmlFor={`machine-name-${machine.id}`}>PC name</label>
+                        <input
+                          id={`machine-name-${machine.id}`}
+                          value={renaming.name}
+                          onChange={(event) =>
+                            setRenaming({ id: machine.id, name: event.target.value })
+                          }
+                          maxLength={100}
+                          required
+                          autoFocus
+                          disabled={busy}
+                        />
+                        <div className="remote-actions">
+                          <button
+                            className="primary-button"
+                            disabled={busy || !renaming.name.trim()}
+                          >
+                            Save name
+                          </button>
+                          <button type="button" disabled={busy} onClick={() => setRenaming(null)}>
+                            Cancel
+                          </button>
+                        </div>
+                      </form>
+                    )}
                     <div className="remote-actions">
                       <button
                         className="primary-button"
@@ -178,6 +215,16 @@ export function RemoteConnect({
                         }}
                       >
                         Open {machine.name}
+                      </button>
+                      <button
+                        disabled={busy}
+                        onClick={() => {
+                          setError('');
+                          setNotice('');
+                          setRenaming({ id: machine.id, name: machine.name });
+                        }}
+                      >
+                        Rename {machine.name}
                       </button>
                       <button
                         disabled={busy}

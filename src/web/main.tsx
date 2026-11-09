@@ -21,6 +21,8 @@ import { FoldingControls, useExchangeFolding } from './ExchangeFolding.js';
 import { RequestExchange } from './RequestExchange.js';
 import { taskExchanges } from './exchanges.js';
 import { RemotePanel } from './RemoteControl.js';
+import { RemoteOverview } from './RemoteOverview.js';
+import { accountOverviewSelected, selectAccountOverview } from './remote-account.js';
 import { RunForm, type ResumeTarget } from './RunForm.js';
 import { Sessions } from './Sessions.js';
 import { LocationPicker } from './LocationPicker.js';
@@ -177,6 +179,8 @@ function TaskCard({
   reviewError,
   canStop,
   canPasteFilePaths,
+  openDisabled,
+  openLabel = 'View details',
 }: {
   task: Task;
   collector?: Collector;
@@ -191,6 +195,8 @@ function TaskCard({
   reviewError?: string;
   canStop?: boolean;
   canPasteFilePaths?: boolean;
+  openDisabled?: boolean;
+  openLabel?: string;
 }) {
   const completed = t.milestones?.filter((m) => m.completed) ?? [];
   const remaining = t.milestones?.filter((m) => !m.completed) ?? [];
@@ -211,7 +217,7 @@ function TaskCard({
         {t.demo && <span className="demo-label">DEMO</span>}
         <Badge status={t.status} />
       </div>
-      <button className="card-title" onClick={onOpen}>
+      <button className="card-title" onClick={onOpen} disabled={openDisabled}>
         {t.title}
       </button>
       <p className="objective" title={t.objective}>
@@ -341,8 +347,8 @@ function TaskCard({
               onOpenChange={setLiveInputOpen}
             />
           )}
-          <button onClick={onOpen}>
-            View details <Icon name="chevron" size={14} />
+          <button onClick={onOpen} disabled={openDisabled}>
+            {openLabel} <Icon name="chevron" size={14} />
           </button>
           {onFollowUp && (
             <button
@@ -882,6 +888,7 @@ function TaskDetail({
   );
 }
 function App() {
+  const [allPCs, setAllPCs] = useState(accountOverviewSelected);
   const [auth, setAuth] = useState<AuthState | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [desktopNotifications, setDesktopNotifications] = useState(notificationsEnabled);
@@ -933,7 +940,7 @@ function App() {
   }, [selected, snapshot?.tasks]);
   const checkAuth = () => setAuthCheckVersion((version) => version + 1);
   useEffect(() => {
-    if (setup) return;
+    if (setup || allPCs) return;
     return recoverAuthentication(
       (next) => {
         if (!next.authenticated) clearSession();
@@ -942,13 +949,13 @@ function App() {
       () => setFeed('reconnecting'),
       () => setSetup(true),
     );
-  }, [setup, connectionVersion, authCheckVersion]);
+  }, [setup, allPCs, connectionVersion, authCheckVersion]);
   useEffect(() => {
     const id = setInterval(() => setClock(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
   useEffect(() => {
-    if (!auth?.authenticated || setup) return;
+    if (!auth?.authenticated || setup || allPCs) return;
     return subscribe(
       (event, data) => {
         if (event === 'snapshot') {
@@ -963,32 +970,67 @@ function App() {
       checkAuth,
       desktopNotifications,
     );
-  }, [auth, setup, connectionVersion, desktopNotifications]);
+  }, [auth, setup, allPCs, connectionVersion, desktopNotifications]);
+  const showOverview = () => {
+    selectAccountOverview(true);
+    setAllPCs(true);
+    setSetup(false);
+    setSelected(null);
+    setLaunch(null);
+    window.scrollTo(0, 0);
+  };
+  const connected = (next: AuthState, remoteSetup = false, taskId?: string) => {
+    selectAccountOverview(false);
+    setAllPCs(false);
+    previousTarget.current = target();
+    window.scrollTo(0, 0);
+    setSection(remoteSetup ? 'machines' : 'tasks');
+    setView('active');
+    setQuery('');
+    setMachine('all');
+    setTaskLocation('');
+    setAuth(next);
+    setTaskError('');
+    setLaunch(null);
+    setSnapshot(null);
+    setSelected(taskId ?? null);
+    setOpenedTask(null);
+    setReviewBusy(null);
+    setReviewError(null);
+    setReviewNotice(null);
+    reviewRequests.current.clear();
+    setSetup(false);
+    setConnectionVersion((v) => v + 1);
+  };
+  if (allPCs)
+    return (
+      <RemoteOverview
+        onConnected={(next, taskId) => connected(next, false, taskId)}
+        onManage={() => {
+          selectAccountOverview(false);
+          setAllPCs(false);
+          setSetup(true);
+          location.hash = 'remote';
+        }}
+        renderTask={({ task, collector, now, timeout, onOpen, disabled }) => (
+          <TaskCard
+            task={task}
+            collector={collector}
+            now={now}
+            timeout={timeout}
+            onOpen={onOpen}
+            openDisabled={disabled}
+            openLabel={`Open on ${task.machine}`}
+          />
+        )}
+      />
+    );
   if (setup || (auth && !auth.authenticated))
     return (
       <Landing
         initialAddress={auth ? target() : undefined}
-        onConnected={(next, remoteSetup) => {
-          previousTarget.current = target();
-          window.scrollTo(0, 0);
-          setSection(remoteSetup ? 'machines' : 'tasks');
-          setView('active');
-          setQuery('');
-          setMachine('all');
-          setTaskLocation('');
-          setAuth(next);
-          setTaskError('');
-          setLaunch(null);
-          setSnapshot(null);
-          setSelected(null);
-          setOpenedTask(null);
-          setReviewBusy(null);
-          setReviewError(null);
-          setReviewNotice(null);
-          reviewRequests.current.clear();
-          setSetup(false);
-          setConnectionVersion((v) => v + 1);
-        }}
+        onConnected={connected}
+        onOverview={showOverview}
         onBack={
           auth?.authenticated && !auth.remote
             ? () => {
@@ -1160,6 +1202,12 @@ function App() {
               {key === 'tasks' && <span className="nav-count">{tasks.length}</span>}
             </button>
           ))}
+          {auth.remote && (
+            <button onClick={showOverview}>
+              <Icon name="grid" size={18} />
+              All PCs overview
+            </button>
+          )}
         </nav>
         <div className="sidebar-note">
           <div className="note-icon">

@@ -1,5 +1,13 @@
 # Verification record
 
+## Account device names and combined PC overview (2026-11-09)
+
+- Account owners can rename paired PCs, including offline PCs. Names persist across browsers, PC reconnects, and relay restarts. Rename requests reject other accounts, revoked devices, invalid names, and missing CSRF protection. The remote dashboard header uses the saved account name.
+- **All PCs overview** combines monitored tasks from each paired PC and identifies them by PC name, with search and PC filters. Opening a card selects its owning PC before loading session details and the existing controls. Saved conversation history remains on each PC's Sessions page.
+- Connection failures retain explicitly stale cards for that PC in memory; unavailable cards cannot be opened. Healthy PCs remain available. Revocation, account changes, and sign-out remove inaccessible histories. Polling pauses while hidden and backs off for quotas.
+- All **124 automated tests**, `npm run site:build`, `npm run test:remote`, and `npm run test:account-overview` passed. The new browser check uses two real local PC backends, the account relay, and two isolated desktop browser contexts. It verifies names, error recovery, offline renaming, matching task IDs across PCs, correct-PC history requests, filtering, browser reload, reconnect, revocation, sign-out, and narrow-screen layout. GitHub identity is a fixture; no real Codex task was launched. Screenshots: `artifacts/account-overview-desktop.png` and `artifacts/account-overview-mobile.png`.
+- This is a website/relay change; installed backend and collector behavior is unchanged, so the service version remains **0.12.3**. No installed service was restarted and no production deployment was performed.
+
 ## Integrated clipboard path paste (version 0.8.0, 2026-10-13)
 
 - Ctrl+Shift+V inserts original copied-file paths in new-task, reply, and live-input prompts. Ordinary text paste and Ctrl+V attachments retain their behavior. Async reads preserve a draft that changed during the request and reject insertion beyond the prompt length limit.
