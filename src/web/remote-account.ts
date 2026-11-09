@@ -1,5 +1,6 @@
 import type { Snapshot } from '../shared/events.js';
 import type { RemoteOwner } from '../shared/remote.js';
+import type { AuthState } from './transport.js';
 
 export interface AccountMachine {
   id: string;
@@ -48,6 +49,8 @@ export async function accountApi<T>(
 }
 
 export interface MachineOverview extends AccountMachine {
+  auth?: AuthState;
+  authAt?: number;
   snapshot?: Snapshot;
   receivedAt?: number;
   error?: string;
@@ -68,15 +71,30 @@ export async function loadAccountOverview(
   const machines = await Promise.all(
     account.machines.map(async (machine): Promise<MachineOverview> => {
       const old = previousMachines.find((item) => item.id === machine.id);
-      const retained = { snapshot: old?.snapshot, receivedAt: old?.receivedAt };
+      const retained = {
+        snapshot: old?.snapshot,
+        receivedAt: old?.receivedAt,
+        auth: old?.auth,
+        authAt: old?.authAt,
+      };
       if (!machine.online) return { ...machine, ...retained, error: 'Offline' };
       try {
-        const snapshot = await accountApi<Snapshot>(
-          `/remote/machines/${machine.id}/api/snapshot`,
-          undefined,
-          signal,
-        );
-        return { ...machine, snapshot, receivedAt: Date.now() };
+        const cachedAuth = old?.auth && (old.authAt ?? 0) > Date.now() - 60000;
+        const [snapshot, auth] = await Promise.all([
+          accountApi<Snapshot>(`/remote/machines/${machine.id}/api/snapshot`, undefined, signal),
+          cachedAuth
+            ? Promise.resolve(old.auth!)
+            : accountApi<AuthState>(`/remote/machines/${machine.id}/api/auth`, undefined, signal),
+        ]);
+        if (!auth.authenticated || !auth.remote)
+          throw new AccountError('Machine authentication required.', 403);
+        return {
+          ...machine,
+          snapshot,
+          auth: { ...auth, machine: machine.name },
+          authAt: cachedAuth ? old.authAt : Date.now(),
+          receivedAt: Date.now(),
+        };
       } catch (cause) {
         if (cause instanceof AccountError && cause.status === 401) throw cause;
         // Do not retain histories after access is denied or a machine is revoked.

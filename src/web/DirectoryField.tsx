@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, connectionScope } from './transport.js';
+import { useApiClient } from './ApiContext.js';
 import type { DirectoryListing } from '../shared/directories.js';
 import { recentDirectories } from './recent-directories.js';
 import {
@@ -29,6 +29,7 @@ export function DirectoryField({
   machine: string;
   disabled: boolean;
 }) {
+  const { api, connectionScope } = useApiClient();
   const [open, setOpen] = useState(false),
     [listing, setListing] = useState<DirectoryListing | null>(null);
   const [browsePath, setBrowsePath] = useState(''),

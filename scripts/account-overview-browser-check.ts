@@ -129,29 +129,35 @@ try {
   const events = page.waitForRequest((request) =>
     request.url().includes(`/remote/machines/${ids[1]}/api/tasks/${taskId}/events`),
   );
-  await page.getByRole('button', { name: 'Open on PC B', exact: true }).click();
+  await page
+    .locator(`.remote-task[data-machine-id="${ids[1]}"]`)
+    .getByRole('button', { name: 'View details', exact: true })
+    .click();
   await events;
   await expect(page.getByRole('dialog')).toContainText('Unique output from PC B');
   await expect(page.getByRole('dialog')).not.toContainText('Unique output from PC A');
-  await expect(page.locator('.machine-switch')).toHaveText('PC B');
+  await expect(page.locator('.breadcrumb')).toContainText('All PCs');
   await page.getByRole('button', { name: 'Close details', exact: true }).click();
-  await page.getByRole('button', { name: 'All PCs overview', exact: true }).click();
   await expect(page.locator('.remote-task')).toHaveCount(2);
   pcs[0].remote.stop();
   const offlineTask = page.locator(`.remote-task[data-machine-id="${ids[0]}"]`);
   await expect(offlineTask).toContainText('Offline · Last received', { timeout: 20000 });
   await expect(
-    offlineTask.getByRole('button', { name: 'Open on Office PC', exact: true }),
+    offlineTask.getByRole('button', { name: 'View details', exact: true }),
   ).toBeDisabled();
-  await expect(page.getByRole('button', { name: 'Open on PC B', exact: true })).toBeEnabled();
+  await expect(
+    page
+      .locator(`.remote-task[data-machine-id="${ids[1]}"]`)
+      .getByRole('button', { name: 'View details', exact: true }),
+  ).toBeEnabled();
   await second.getByRole('button', { name: 'Rename Office PC', exact: true }).click();
   await second.getByLabel('PC name', { exact: true }).fill('Offline office');
   await second.getByRole('button', { name: 'Save name', exact: true }).click();
   await expect(offlineTask).toContainText('Offline office', { timeout: 20000 });
   pcs[0].remote.start();
-  await expect(
-    page.getByRole('button', { name: 'Open on Offline office', exact: true }),
-  ).toBeEnabled({ timeout: 20000 });
+  await expect(offlineTask.getByRole('button', { name: 'View details', exact: true })).toBeEnabled({
+    timeout: 20000,
+  });
   expect((await post(relay.origin, `/remote/machines/${ids[0]}/revoke`, {}, cookie)).status).toBe(
     200,
   );

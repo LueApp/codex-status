@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api } from './api.js';
+import { useApiClient } from './ApiContext.js';
 import { usePathPaste } from './use-path-paste.js';
 
 export function SteerButton({
@@ -11,10 +11,11 @@ export function SteerButton({
   open: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {
+  const { isAvailable } = useApiClient();
   return (
     <button
       aria-expanded={open}
-      disabled={!control.available}
+      disabled={!control.available || (!open && !isAvailable())}
       onClick={() => onOpenChange?.(!open)}
     >
       {open ? 'Close live input' : 'Send live input'}
@@ -33,12 +34,13 @@ export function SteerForm({
   onClose: () => void;
   canPasteFilePaths?: boolean;
 }) {
+  const { api, isAvailable } = useApiClient();
   const [prompt, setPrompt] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pathPaste = usePathPaste(canPasteFilePaths, busy || !control.available, setPrompt);
   async function send() {
-    if (!prompt.trim() || busy || pathPaste.reading) return;
+    if (!isAvailable() || !control.available || !prompt.trim() || busy || pathPaste.reading) return;
     setBusy(true);
     setError('');
     try {
@@ -84,7 +86,9 @@ export function SteerForm({
         </span>
       )}
       <button
-        disabled={!prompt.trim() || busy || pathPaste.reading || !control.available}
+        disabled={
+          !isAvailable() || !prompt.trim() || busy || pathPaste.reading || !control.available
+        }
         onClick={() => void send()}
       >
         {busy ? 'Sending…' : 'Send'}

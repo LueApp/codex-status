@@ -3,7 +3,7 @@ import { Markdown } from './Markdown.js';
 import { FoldingControls, useExchangeFolding } from './ExchangeFolding.js';
 import { RequestExchange } from './RequestExchange.js';
 import { appendHistory, historyExchanges } from './exchanges.js';
-import { api } from './api.js';
+import { useApiClient } from './ApiContext.js';
 import type { Collector } from '../shared/events.js';
 import type { SessionRow, HistoryCursor, HistoryPage } from '../shared/sessions.js';
 import { settingsSummary } from './ModelSettings.js';
@@ -26,6 +26,7 @@ function SessionHistory({
   onTask: (id: string) => void;
   onResume?: () => void;
 }) {
+  const { api } = useApiClient();
   const dialog = useRef<HTMLDialogElement>(null);
   const [cursor, setCursor] = useState<HistoryCursor>({ turn: 0, item: 0 });
   const [page, setPage] = useState<HistoryPage | null>(null);
@@ -337,6 +338,7 @@ export function Sessions({
   executionCollectorId?: string;
   activeTaskIds?: string[];
 }) {
+  const { api } = useApiClient();
   const [page, setPage] = useState<CatalogPage | null>(null);
   const [cursor, setCursor] = useState<Cursor | null>(null);
   const [search, setSearch] = useState('');

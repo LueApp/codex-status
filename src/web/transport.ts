@@ -2,7 +2,7 @@ import { serviceOrigin } from '../shared/connection.js';
 import { sessionRenewalHeader } from '../shared/session.js';
 const activeTargetKey = 'codex-status-active-target';
 const sessionKey = (origin: string) => `codex-status-session:${origin}`;
-let base = location.origin,
+let base = typeof location === 'undefined' ? 'http://localhost' : location.origin,
   token = '';
 const tokens = new Map<string, string>();
 const remoteDevices = new Map<string, string>();

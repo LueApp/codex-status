@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ClipboardEvent } from 'react';
-import { api, connectionScope, isLocalConnection } from './transport.js';
+import { useApiClient } from './ApiContext.js';
 
 export function usePathPaste(
   enabled: boolean,
   disabled: boolean,
   onChange: (value: string) => void,
 ) {
+  const { api, connectionScope, isLocalConnection } = useApiClient();
   const [reading, setReading] = useState(false);
   const [error, setError] = useState('');
   const active = useRef<AbortController | null>(null);

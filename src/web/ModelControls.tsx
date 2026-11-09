@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api } from './transport.js';
+import { useApiClient } from './ApiContext.js';
 import { fallbackEfforts, type ModelOptions, type RunSettings } from '../shared/models.js';
 
 export function ModelControls({
@@ -21,6 +21,7 @@ export function ModelControls({
   disabled: boolean;
   onChange: (model: string, effort: string) => void;
 }) {
+  const { api } = useApiClient();
   const [options, setOptions] = useState<ModelOptions | null>(null),
     [error, setError] = useState('');
   const [custom, setCustom] = useState(false);

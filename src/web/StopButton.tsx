@@ -1,16 +1,22 @@
 import { useState } from 'react';
-import { api } from './api.js';
+import { useApiClient } from './ApiContext.js';
 
 export function StopButton({ control }: { control: { id: string; stopping: boolean } }) {
+  const { api, isAvailable } = useApiClient();
   const [busy, setBusy] = useState(false);
   const [requested, setRequested] = useState(false);
   const [error, setError] = useState('');
   const stopping = control.stopping || requested;
   async function stop() {
+    if (!isAvailable()) return;
     setBusy(true);
     setError('');
     try {
-      await api(`/api/executions/${control.id}/stop`, { method: 'POST' });
+      await api(`/api/executions/${control.id}/stop`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
       setRequested(true);
     } catch (cause) {
       setError((cause as Error).message);
@@ -21,7 +27,7 @@ export function StopButton({ control }: { control: { id: string; stopping: boole
   return (
     <span>
       <button
-        disabled={busy || stopping}
+        disabled={!isAvailable() || busy || stopping}
         onClick={() => void stop()}
         title="Stop this Codex run. Changes already made are kept."
       >

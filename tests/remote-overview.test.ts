@@ -17,6 +17,8 @@ test('combined overview isolates PC failures, keeps offline history, and drops r
   t.mock.method(globalThis, 'fetch', async (path: string) => {
     paths.push(path);
     if (path === '/remote/account') return Response.json(account);
+    if (path.endsWith('/api/auth'))
+      return Response.json({ authenticated: true, remote: true, mode: 'local', canExecute: true });
     const status = path.includes('/a/') ? statusA : statusB;
     return Response.json(
       status === 200
@@ -33,7 +35,9 @@ test('combined overview isolates PC failures, keeps offline history, and drops r
     [
       '/remote/account',
       '/remote/machines/a/api/snapshot',
+      '/remote/machines/a/api/auth',
       '/remote/machines/b/api/snapshot',
+      '/remote/machines/b/api/auth',
     ].sort(),
   );
   statusA = 503;

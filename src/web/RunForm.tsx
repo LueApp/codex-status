@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, connectionScope, type AuthState } from './transport.js';
+import { useApiClient } from './ApiContext.js';
+import type { AuthState } from './transport.js';
 import {
   isGitRepositoryError,
   runSettingsSchema,
@@ -36,6 +37,8 @@ export function RunForm({
   onReplySent: () => void;
   taskDirectories?: string[];
 }) {
+  const { api, connectionScope, isAvailable } = useApiClient();
+  const available = isAvailable();
   const form = useRef<HTMLFormElement>(null),
     promptInput = useRef<HTMLTextAreaElement>(null);
   const dialog = useRef<HTMLDialogElement>(null),
@@ -153,7 +156,7 @@ export function RunForm({
       <label>
         Task title
         <input
-          disabled={busy || !!record}
+          disabled={!available || busy || !!record}
           aria-label="Task title"
           value={title}
           onChange={(e) => {
@@ -171,7 +174,7 @@ export function RunForm({
       <label>
         Your prompt
         <textarea
-          disabled={busy || !!record}
+          disabled={!available || busy || !!record}
           ref={promptInput}
           aria-label="Your prompt"
           required
@@ -221,7 +224,7 @@ export function RunForm({
       collectorId={auth.collectorId}
       taskDirectories={taskDirectories}
       machine={auth.machine ?? 'Connected machine'}
-      disabled={busy || !!record}
+      disabled={!available || busy || !!record}
     />
   );
   const settingsFields = (
@@ -238,7 +241,7 @@ export function RunForm({
           }}
           cwd={cwd}
           sessionId={target.sessionId}
-          disabled={busy || !!record}
+          disabled={!available || busy || !!record}
           onChange={(nextModel, nextEffort) => {
             setModel(nextModel);
             setEffort(nextEffort);
@@ -253,7 +256,7 @@ export function RunForm({
       <label className="bypass-choice">
         <input
           type="checkbox"
-          disabled={busy || !!record || !settingsReady}
+          disabled={!available || busy || !!record || !settingsReady}
           checked={bypass}
           onChange={(e) => {
             setBypass(e.target.checked);
@@ -269,7 +272,7 @@ export function RunForm({
             <input
               type="checkbox"
               checked={skipGitRepoCheck}
-              disabled={busy || !!record || !settingsReady}
+              disabled={!available || busy || !!record || !settingsReady}
               onChange={(e) => {
                 setSkipGitRepoCheck(e.target.checked);
                 requestId.current = crypto.randomUUID();
@@ -288,7 +291,7 @@ export function RunForm({
           Sandbox
           <select
             aria-label="Sandbox"
-            disabled={busy || !!record || !settingsReady}
+            disabled={!available || busy || !!record || !settingsReady}
             value={sandbox}
             onChange={(e) => {
               setSandbox(e.target.value);
@@ -329,6 +332,11 @@ export function RunForm({
           {!target.sessionId && <p>Sends one prompt to Codex on the connected machine.</p>}
         </header>
         <div className="detail-body">
+          {!available && (
+            <p className="warning" role="status">
+              This PC is unavailable. Your draft is kept here until it reconnects.
+            </p>
+          )}
           <form
             className="run-form"
             ref={form}
@@ -346,12 +354,19 @@ export function RunForm({
                 !event.nativeEvent.isComposing
               ) {
                 event.preventDefault();
-                if (!busy && !record && settingsReady) form.current?.requestSubmit();
+                if (available && !busy && !record && settingsReady) form.current?.requestSubmit();
               }
             }}
             onSubmit={async (e) => {
               e.preventDefault();
-              if (!settingsReady || readingAttachments || pathPaste.reading || busy || record)
+              if (
+                !available ||
+                !settingsReady ||
+                readingAttachments ||
+                pathPaste.reading ||
+                busy ||
+                record
+              )
                 return;
               setBusy(true);
               setError('');
@@ -410,7 +425,7 @@ export function RunForm({
                   setUploads(value);
                   requestId.current = crypto.randomUUID();
                 }}
-                disabled={busy || !!record}
+                disabled={!available || busy || !!record}
                 onReading={setReadingAttachments}
                 onChange={(items) => {
                   setAttachments(items);
@@ -509,7 +524,9 @@ export function RunForm({
               <div className="run-submit">
                 <button
                   className="primary-button"
-                  disabled={busy || readingAttachments || pathPaste.reading || !settingsReady}
+                  disabled={
+                    !available || busy || readingAttachments || pathPaste.reading || !settingsReady
+                  }
                 >
                   {busy ? 'Submitting…' : target.sessionId ? 'Send reply' : 'Run task'}
                 </button>

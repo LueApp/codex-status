@@ -1,5 +1,13 @@
 # Verification record
 
+## Direct interaction across PCs (2026-11-09)
+
+- All PCs reuses the normal task cards, details, reply/new-task forms, and saved-session browser. Live input, Stop, Done/Reopen, images, uploads, folders, and model settings stay in the combined page and use a client fixed to the owning PC. Each upload retry and cancellation keeps that same destination. The selected-PC connection is never changed by these interactions.
+- Offline PCs disable actions while retaining open reply drafts. Removed machines and signed-out accounts lose their clients and dialogs. Task/collector identities and notification tracking are scoped by PC, so matching IDs cannot collide. Summary counts, location filters, reading preferences, and desktop notifications are available in All PCs.
+- The action browser test found that a bodyless Stop request was rejected by the relay's JSON forwarding. Stop now sends an explicit empty JSON object, which works through the relay and on direct connections.
+- **126 automated tests**, the production/site build, the existing dashboard and remote browser checks, the account-overview browser check, and the new `test:account-actions` check passed. The action check uses two real local backends and a real local account relay with identical execution IDs. It verifies independent live-input drafts, steering/stopping only the intended PC, in-place details, PC-specific images, replies/uploads/settings, offline draft recovery, Done/Reopen, new-task routing, saved-session lists, and mobile layout. Codex and GitHub are fixtures; no user session was operated on.
+- Screenshots: `artifacts/account-actions-desktop.png` and `artifacts/account-actions-mobile.png`. The installed backend/collector behavior is unchanged, so service version **0.12.3** is retained. No installed services were restarted. Production publication and real cross-network hardware behavior are not established by these local checks.
+
 ## Account device names and combined PC overview (2026-11-09)
 
 - Account owners can rename paired PCs, including offline PCs. Names persist across browsers, PC reconnects, and relay restarts. Rename requests reject other accounts, revoked devices, invalid names, and missing CSRF protection. The remote dashboard header uses the saved account name.

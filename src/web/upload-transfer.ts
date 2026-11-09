@@ -1,12 +1,20 @@
 import { request, api } from './transport.js';
 import { UPLOAD_CHUNK, type UploadedTransfer } from '../shared/uploads.js';
 import type { SelectedFile } from './attachment-files.js';
+import type { ApiClient } from './api-client.js';
+type TransferClient = Pick<ApiClient, 'api' | 'request'>;
+const defaultClient = { api, request };
 
-async function post<T>(path: string, body: unknown, signal: AbortSignal): Promise<T> {
+async function post<T>(
+  path: string,
+  body: unknown,
+  signal: AbortSignal,
+  client: TransferClient,
+): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     try {
-      const response = await request(path, {
+      const response = await client.request(path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -36,8 +44,8 @@ async function post<T>(path: string, body: unknown, signal: AbortSignal): Promis
   }
 }
 class TransferError extends Error {}
-export async function cancelTransfer(id: string) {
-  return api(`/api/uploads/${id}/cancel`, {
+export async function cancelTransfer(id: string, client: TransferClient = defaultClient) {
+  return client.api(`/api/uploads/${id}/cancel`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: '{}',
@@ -47,6 +55,7 @@ export async function uploadTransfer(
   files: SelectedFile[],
   signal: AbortSignal,
   progress: (bytes: number, total: number) => void,
+  client: TransferClient = defaultClient,
 ): Promise<UploadedTransfer> {
   const id = crypto.randomUUID();
   const total = files.reduce((sum, item) => sum + item.file.size, 0);
@@ -62,6 +71,7 @@ export async function uploadTransfer(
         })),
       },
       signal,
+      client,
     );
     let done = 0;
     progress(done, total);
@@ -81,6 +91,7 @@ export async function uploadTransfer(
           `/api/uploads/${id}/chunk`,
           { index, offset, data },
           signal,
+          client,
         );
         if (result.offset !== end)
           throw new TransferError('Unexpected upload offset. Select the files again.');
@@ -89,10 +100,10 @@ export async function uploadTransfer(
         progress(done, total);
       }
     }
-    return await post<UploadedTransfer>(`/api/uploads/${id}/finish`, {}, signal);
+    return await post<UploadedTransfer>(`/api/uploads/${id}/finish`, {}, signal, client);
   } catch (error) {
     // Cancellation is best effort; abandoned transfers also expire on the service.
-    void cancelTransfer(id).catch(() => {});
+    void cancelTransfer(id, client).catch(() => {});
     throw error;
   }
 }

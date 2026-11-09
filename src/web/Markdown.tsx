@@ -6,6 +6,7 @@ import { createContext, memo, useContext, useEffect, useId, useRef, useState } f
 import { createPortal } from 'react-dom';
 import { CopyButton } from './CopyButton.js';
 import { remarkLatex } from './remark-latex.js';
+import { useApiClient } from './ApiContext.js';
 
 export type ImageScope = { taskId: string } | { collectorId: string; sessionId: string };
 const ImageScopeContext = createContext<ImageScope | undefined>(undefined);
@@ -109,6 +110,7 @@ function ResponseImage({
   alt?: string;
   scope?: ImageScope;
 }) {
+  const { api, isAvailable } = useApiClient();
   const [image, setImage] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -134,18 +136,15 @@ function ResponseImage({
       ) : (
         <button
           type="button"
-          disabled={loading}
+          disabled={loading || !isAvailable()}
           onClick={() => {
             setLoading(true);
             setError('');
-            void import('./transport.js')
-              .then(({ api }) =>
-                api<{ type: string; data: string }>('/api/response-image', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ source, scope }),
-                }),
-              )
+            void api<{ type: string; data: string }>('/api/response-image', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ source, scope }),
+            })
               .then((result) => {
                 if (
                   !['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(result.type) ||

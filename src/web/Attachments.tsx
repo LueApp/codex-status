@@ -19,6 +19,7 @@ import {
 
 import { UPLOAD_COUNT, UPLOAD_LIMIT, type UploadedTransfer } from '../shared/uploads.js';
 import { uploadTransfer, cancelTransfer } from './upload-transfer.js';
+import { useApiClient } from './ApiContext.js';
 
 export function Attachments({
   canUpload,
@@ -39,6 +40,7 @@ export function Attachments({
   disabled: boolean;
   children: ReactNode;
 }) {
+  const client = useApiClient();
   const picker = useRef<HTMLInputElement>(null);
   const folderPicker = useRef<HTMLInputElement>(null);
   const reading = useRef(false);
@@ -87,13 +89,18 @@ export function Attachments({
           paths.add(path);
         }
         setProgress('Preparing transfer…');
-        const result = await uploadTransfer(files, controller.signal, (bytes, total) => {
-          setProgress(
-            `Uploading: ${Math.floor((bytes / Math.max(total, 1)) * 100)}% · ${(bytes / 1024 / 1024).toFixed(1)} / ${(total / 1024 / 1024).toFixed(1)} MiB`,
-          );
-        });
+        const result = await uploadTransfer(
+          files,
+          controller.signal,
+          (bytes, total) => {
+            setProgress(
+              `Uploading: ${Math.floor((bytes / Math.max(total, 1)) * 100)}% · ${(bytes / 1024 / 1024).toFixed(1)} / ${(total / 1024 / 1024).toFixed(1)} MiB`,
+            );
+          },
+          client,
+        );
         if (controller.signal.aborted) {
-          void cancelTransfer(result.id).catch(() => {});
+          void cancelTransfer(result.id, client).catch(() => {});
           return;
         }
         const urls = files
@@ -281,7 +288,7 @@ export function Attachments({
                   delete next[upload.id];
                   return next;
                 });
-                void cancelTransfer(upload.id).catch(() =>
+                void cancelTransfer(upload.id, client).catch(() =>
                   setError(
                     'Removed from this message. The stored transfer will expire if it has not been used.',
                   ),
