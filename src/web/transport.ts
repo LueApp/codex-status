@@ -1,5 +1,6 @@
 import { serviceOrigin } from '../shared/connection.js';
 import { sessionRenewalHeader } from '../shared/session.js';
+import { remoteApiClient } from './api-client.js';
 const activeTargetKey = 'codex-status-active-target';
 const sessionKey = (origin: string) => `codex-status-session:${origin}`;
 let base = typeof location === 'undefined' ? 'http://localhost' : location.origin,
@@ -36,6 +37,17 @@ export function selectRemoteMachine(id: string) {
   }
 }
 export const target = () => base;
+export const canPreview = () => remoteDevices.has(base);
+export const openPreview = (url: string) => {
+  const device = remoteDevices.get(base);
+  if (!device) throw new Error('Connect to the PC through your account to open a remote preview.');
+  return remoteApiClient(base, device).openPreview!(url);
+};
+export const closePreview = (id: string) => {
+  const device = remoteDevices.get(base);
+  if (!device) throw new Error('Connect to your account to close the preview.');
+  return remoteApiClient(base, device).closePreview!(id);
+};
 export const isLocalConnection = () =>
   !remoteDevices.has(base) && ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(base).hostname);
 export const connectionScope = () =>
@@ -141,6 +153,7 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
   return body;
 }
 export interface AuthState {
+  canPreview?: boolean;
   authenticated: boolean;
   mode: string;
   version?: string;

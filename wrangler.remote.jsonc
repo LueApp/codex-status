@@ -8,7 +8,7 @@
   "assets": {
     "directory": "./site-dist",
     "binding": "ASSETS",
-    "run_worker_first": ["/remote/*", "/api/*", "/auth/*"],
+    "run_worker_first": true,
   },
   "durable_objects": {
     "bindings": [{ "name": "MACHINE_RELAY", "class_name": "MachineRelay" }],

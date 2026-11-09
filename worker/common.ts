@@ -5,6 +5,7 @@ export interface Env {
   MACHINE_RELAY: DurableObjectNamespace;
   ASSETS: Fetcher;
   APP_ORIGIN: string;
+  PREVIEW_DOMAIN?: string;
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
   MAX_ACCOUNTS?: string;
@@ -177,6 +178,7 @@ export async function rate(env: Env, key: string, maximum: number, windowMs = 60
 export async function prune(env: Env) {
   const now = Date.now();
   await env.ACCOUNT_DB.batch([
+    env.ACCOUNT_DB.prepare('DELETE FROM previews WHERE expires_at<=?').bind(now),
     env.ACCOUNT_DB.prepare('DELETE FROM sessions WHERE expires_at<=?').bind(now),
     env.ACCOUNT_DB.prepare('DELETE FROM oauth_states WHERE expires_at<=?').bind(now),
     env.ACCOUNT_DB.prepare(

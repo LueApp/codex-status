@@ -2316,6 +2316,25 @@ pre.command {
 .machine-rename {
   margin-top: 16px;
 }
+.preview-link > button {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 8px;
+  color: var(--teal);
+  text-align: left;
+  overflow-wrap: anywhere;
+  vertical-align: baseline;
+}
+.preview-link-label,
+.preview-close {
+  font-size: 11px;
+}
+.preview-link .warning {
+  display: block;
+}
 .overview-machines {
   display: flex;
   flex-wrap: wrap;

@@ -7,6 +7,8 @@ import { createPortal } from 'react-dom';
 import { CopyButton } from './CopyButton.js';
 import { remarkLatex } from './remark-latex.js';
 import { useApiClient } from './ApiContext.js';
+import { PreviewLink } from './PreviewLink.js';
+import { remarkLocalLinks } from './remark-local-links.js';
 
 export type ImageScope = { taskId: string } | { collectorId: string; sessionId: string };
 const ImageScopeContext = createContext<ImageScope | undefined>(undefined);
@@ -274,7 +276,11 @@ export const Markdown = memo(
       >
         <ImageScopeContext.Provider value={imageScope}>
           <ReactMarkdown
-            remarkPlugins={inline ? [remarkGfm] : [remarkGfm, remarkMath, remarkLatex]}
+            remarkPlugins={
+              inline
+                ? [remarkGfm, remarkLocalLinks]
+                : [remarkGfm, remarkMath, remarkLatex, remarkLocalLinks]
+            }
             rehypePlugins={
               inline ? [] : [[rehypeKatex, { trust: false, maxExpand: 1000, maxSize: 20 }]]
             }
@@ -335,17 +341,7 @@ export const Markdown = memo(
                 );
               },
               a: ({ href, children }) =>
-                href ? (
-                  <a
-                    href={href}
-                    target={href.startsWith('#') ? undefined : '_blank'}
-                    rel="noopener noreferrer"
-                  >
-                    {children}
-                  </a>
-                ) : (
-                  <span>{children}</span>
-                ),
+                href ? <PreviewLink href={href}>{children}</PreviewLink> : <span>{children}</span>,
               img: MarkdownImage,
               table: ({ children }) => (
                 <div

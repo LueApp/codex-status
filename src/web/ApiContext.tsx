@@ -1,5 +1,13 @@
 import { createContext, useContext } from 'react';
-import { api, request, connectionScope, isLocalConnection } from './transport.js';
+import {
+  api,
+  request,
+  connectionScope,
+  isLocalConnection,
+  canPreview,
+  openPreview,
+  closePreview,
+} from './transport.js';
 import type { ApiClient } from './api-client.js';
 
 const ApiContext = createContext<ApiClient>({
@@ -8,6 +16,9 @@ const ApiContext = createContext<ApiClient>({
   connectionScope,
   isLocalConnection,
   isAvailable: () => true,
+  canPreview,
+  openPreview,
+  closePreview,
 });
 export const ApiProvider = ApiContext.Provider;
 export const useApiClient = () => useContext(ApiContext);

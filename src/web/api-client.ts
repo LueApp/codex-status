@@ -1,9 +1,13 @@
+import type { PreviewOpened } from '../shared/preview.js';
 export interface ApiClient {
   request: (path: string, options?: RequestInit) => Promise<Response>;
   api: <T>(path: string, options?: RequestInit) => Promise<T>;
   connectionScope: () => string;
   isLocalConnection: () => boolean;
   isAvailable: () => boolean;
+  canPreview?: () => boolean;
+  openPreview?: (url: string) => Promise<PreviewOpened>;
+  closePreview?: (id: string) => Promise<void>;
 }
 
 // A client never consults the tab's selected PC, including after awaits or retries.
@@ -45,5 +49,35 @@ export function remoteApiClient(
     connectionScope: () => `${base}/remote/${deviceId}`,
     isLocalConnection: () => false,
     isAvailable: () => available() && !lifetime?.aborted,
+    canPreview: () => true,
+    openPreview: async (url) => {
+      if (!available())
+        throw new Error('This PC is unavailable. Reconnect before opening a preview.');
+      lifetime?.throwIfAborted();
+      const response = await fetch(`${base}/remote/machines/${deviceId}/previews`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', 'X-Codex-Status': '1' },
+        body: JSON.stringify({ url }),
+        signal: AbortSignal.any([AbortSignal.timeout(20000), ...(lifetime ? [lifetime] : [])]),
+      });
+      const value = await response.json();
+      if (!response.ok) throw new Error(value.error ?? 'Preview could not be opened.');
+      return value;
+    },
+    closePreview: async (id) => {
+      if (!/^[a-f0-9]{32}$/.test(id)) throw new Error('Invalid preview');
+      const response = await fetch(`${base}/remote/previews/${id}/close`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', 'X-Codex-Status': '1' },
+        body: '{}',
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!response.ok && ![404, 410].includes(response.status))
+        throw new Error((await response.json()).error ?? 'Preview could not be closed.');
+    },
   };
 }

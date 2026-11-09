@@ -1,5 +1,14 @@
 # Verification record
 
+## Private interactive previews (version 0.13.0, 2026-11-10)
+
+- Localhost links in remotely viewed responses open an isolated, expiring preview for the owning PC and one selected port. Nested paths, queries, fragments, assets, forms, cookies, redirects, fetch, binary responses, server-sent events, and WebSocket messages pass through the authenticated relay. Reopening a preview uses its existing private browser session; Stop preview closes active access and live connections.
+- Loopback-only target validation, blocked service/bridge ports, credential stripping, per-origin cookies, one-use bootstrap secrets, parent-session checks, request/response bounds, quota accounting, and connection limits are enforced. Account changes, sign-out, expiry, and machine revocation prevent access. WebSockets and streaming reads recheck the grant after bounded waits.
+- **129 automated tests** pass. The dashboard, public-site, remote-account, combined-overview, combined-action, and preview browser checks pass; the preview fixture also verifies reopening and closing a live socket. Production/site build, isolated installer/runtime verification, and Cloudflare Worker packaging dry-run pass. Browser fixtures use real local relay/PC/app transports and fixture GitHub identities; no real user Codex session is operated on.
+- Updated compatible production dependency patches for Fastify, static serving, Zod, and URI parsing. `npm audit --omit=dev` reports **zero vulnerabilities**. Development-only dependency findings are outside this release's runtime audit.
+- The installer manifest and matching runtime archive are generated for **0.13.0**. Preview screenshots are `artifacts/remote-preview-launch.png` and `artifacts/remote-preview-interaction.png`.
+- Live activation requires the owner to configure wildcard DNS, HTTPS coverage, a Worker route, and `PREVIEW_DOMAIN`; see [setup](remote-previews.md). No Cloudflare management credentials were available locally, so that hosting configuration was not performed. The installed collector reported **one active run**, so its service update was deferred. Private configuration and databases were preserved, and no installed service was restarted.
+
 ## Direct interaction across PCs (2026-11-09)
 
 - All PCs reuses the normal task cards, details, reply/new-task forms, and saved-session browser. Live input, Stop, Done/Reopen, images, uploads, folders, and model settings stay in the combined page and use a client fixed to the owning PC. Each upload retry and cancellation keeps that same destination. The selected-PC connection is never changed by these interactions.

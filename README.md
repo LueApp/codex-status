@@ -13,6 +13,8 @@ Target website: **https://codex-status.lue-app.com**. Cloudflare deployment is c
 
 The public host serves the interface and checksummed downloads. An optional Cloudflare Worker relays authenticated remote dashboard traffic through an outbound connection from the PC. Task databases and Codex execution stay on the PC; the relay can read traffic in transit. web2local handles local installation/start/pairing. [Remote setup, privacy and limits](docs/remote-control.md)
 
+Service **0.13.0+** adds **Open preview** for localhost links in remote responses. View and interact with the source PC's web app in an isolated tab, including forms and live connections. The website owner must first configure a wildcard preview hostname; see [private preview setup and limits](docs/remote-previews.md). Update the PC service only after active runs finish.
+
 ## Local development
 
 Requires **Node.js 24.15+ (24.x)** and npm. Codex CLI must already be installed and signed in for actual runs. Dependencies are pinned in `package-lock.json`.

@@ -23,6 +23,8 @@ import {
 } from './common.js';
 import { enrollment } from './enrollment.js';
 import { oauth } from './oauth.js';
+import { createPreview, closePreview, servePreview } from './preview.js';
+import { isPreviewHost, previewDomain } from './preview-common.js';
 export { MachineRelay } from './machine.js';
 
 // Keep the old class export/migration so an upgrade retires existing connections.
@@ -43,6 +45,7 @@ export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url),
       path = url.pathname;
+    if (isPreviewHost(url, env)) return servePreview(req, env);
     if (!path.startsWith('/remote/') && !path.startsWith('/auth/') && !path.startsWith('/api/'))
       return env.ASSETS.fetch(req);
     try {
@@ -55,7 +58,7 @@ export default {
           } catch {
             ready = false;
           }
-        return json({ configured: ready, accountPairing: true });
+        return json({ configured: ready, accountPairing: true, previews: !!previewDomain(env) });
       }
       assertConfigured(env);
       if (req.method === 'GET' && ['/auth/github/start', '/auth/github/callback'].includes(path))
@@ -129,6 +132,12 @@ export default {
         );
       }
       const user = await requireUser(req, env);
+      const openPreview = /^\/remote\/machines\/([a-f0-9]{32})\/previews$/.exec(path);
+      if (openPreview && req.method === 'POST')
+        return await createPreview(req, env, openPreview[1]);
+      const removePreview = /^\/remote\/previews\/([a-f0-9]{32})\/close$/.exec(path);
+      if (removePreview && req.method === 'POST')
+        return await closePreview(req, env, removePreview[1]);
       if (path === '/auth/logout' && req.method === 'POST') {
         await env.ACCOUNT_DB.prepare('DELETE FROM sessions WHERE hash=?')
           .bind(user.sessionHash)

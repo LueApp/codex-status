@@ -35,6 +35,18 @@ test('PC-scoped clients keep requests, retries and credentials on their original
   }
   assert.notEqual(a.connectionScope(), b.connectionScope());
   assert.equal(a.isLocalConnection(), false);
+  requests.length = 0;
+  await Promise.all([
+    a.openPreview!('http://localhost:1234/page'),
+    b.openPreview!('http://localhost:1234/page'),
+  ]);
+  assert.deepEqual(
+    requests.map((request) => request.url),
+    [
+      `https://example.test/remote/machines/${'a'.repeat(32)}/previews`,
+      `https://example.test/remote/machines/${'b'.repeat(32)}/previews`,
+    ],
+  );
   await assert.rejects(a.api('/api/../auth/logout'), /Invalid machine API path/);
 });
 
@@ -49,6 +61,7 @@ test('unavailable and disposed PC clients cannot fall back to another device', a
     lifetime.signal,
   );
   available = false;
+  await assert.rejects(client.openPreview!('http://localhost:1234/'), /unavailable/);
   await assert.rejects(client.api('/api/executions', { method: 'POST' }), /unavailable/);
   assert.equal(request.mock.callCount(), 0);
   available = true;

@@ -4,6 +4,8 @@ import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { RemoteManager, RemoteError } from './remote.js';
+import { Previews } from './previews.js';
+import { previewRoutes } from './preview-routes.js';
 import { reviewRequest, reviewTask } from './task-review.js';
 import {
   NativeClipboard,
@@ -207,6 +209,10 @@ export async function buildApp(config: AppConfig) {
     return { ok: true };
   });
   app.get('/api/health', async () => ({ service: 'codex-status', version: serviceVersion }));
+  const previews = new Previews(
+    () => (app.server.address() as { port?: number } | null)?.port ?? 4310,
+  );
+  previewRoutes(app, auth, previews);
   app.get('/api/auth', async (req) => ({
     version: serviceVersion,
     authenticated: await auth.viewer(req),
@@ -227,6 +233,7 @@ export async function buildApp(config: AppConfig) {
     canReviewTasks: !!config.execution && (await auth.operator(req)),
     canManageRemote: !auth.isRemote(req) && (await auth.operator(req)),
     canPairAccounts: !auth.isRemote(req) && (await auth.operator(req)),
+    canPreview: await auth.operator(req),
     remote: auth.isRemote(req),
     collectorId: (await auth.viewer(req)) ? config.execution?.collectorId : undefined,
     machine: (await auth.viewer(req)) ? config.execution?.machine : undefined,
@@ -651,6 +658,7 @@ export async function buildApp(config: AppConfig) {
     await app.register(staticPlugin, { root: config.webRoot });
   }
   app.addHook('preClose', async () => {
+    previews.closeAll();
     remote.stop();
     for (const c of clients) c.end();
   });

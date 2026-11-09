@@ -388,7 +388,7 @@ export class RemoteManager {
             (m.body !== undefined &&
               (typeof m.body !== 'string' || Buffer.byteLength(m.body) > REMOTE_BODY_LIMIT)) ||
             this.jobs.has(m.id) ||
-            this.jobs.size >= 16
+            this.jobs.size >= 48
           )
             throw new Error();
           const job: Job = { abort: new AbortController(), credit: false };

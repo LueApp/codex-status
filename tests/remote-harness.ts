@@ -7,7 +7,7 @@ import {
 } from 'miniflare';
 import { build } from 'esbuild';
 import { resolve } from 'node:path';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
@@ -126,7 +126,7 @@ export async function localRelay(
           assets: {
             directory: resolve('site-dist'),
             binding: 'ASSETS',
-            run_worker_first: ['/remote/*', '/api/*', '/auth/*'],
+            run_worker_first: true,
             routerConfig: { has_user_worker: true },
           },
         }
@@ -142,7 +142,11 @@ export async function localRelay(
   const db = await mf.getD1Database('ACCOUNT_DB');
   try {
     await db.batch(
-      readFileSync('worker/migrations/0001_accounts.sql', 'utf8')
+      readdirSync('worker/migrations')
+        .filter((name) => name.endsWith('.sql'))
+        .sort()
+        .map((name) => readFileSync(`worker/migrations/${name}`, 'utf8'))
+        .join('\n')
         .split(';')
         .map((s) => s.trim())
         .filter(Boolean)

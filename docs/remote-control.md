@@ -30,6 +30,8 @@ The combined view refreshes every ten seconds while visible. Hidden tabs pause u
 
 ## What remote users can do
 
+Service **0.13.0+** also supports private interactive previews of localhost web apps from response links. The website owner first configures a separate wildcard preview hostname. See [private localhost previews](remote-previews.md) for setup, supported interactions, and limits.
+
 After account ownership is checked, the same local dashboard handles task progress, saved sessions/history, new tasks, replies, stopping service-controlled runs, directories, model/reasoning selection, and the optional approval/sandbox bypass checkbox. Codex execution and authentication stay on that PC. Sessions belong to the connected installation; this release has one account owner per PC, with no sharing or remote ownership transfer.
 
 Remote overview updates refresh every **five seconds while the page is visible**. Hidden tabs pause overview polling. On a quota response, overview polling backs off to one minute and labels the limit. Direct/local dashboards continue to use SSE. Remote polling allows the relay to finish each request promptly rather than hold a permanent HTTP response open. Other views may make their own bounded requests when opened.

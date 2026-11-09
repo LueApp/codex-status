@@ -4,8 +4,10 @@ import {
   REMOTE_FRAME_LIMIT,
   REMOTE_RESPONSE_LIMIT,
 } from '../src/shared/remote.js';
-import { blocked, hash, HttpError, json, limit, type Device, type Env } from './common.js';
+import { blocked, hash, HttpError, json, limit, rate, type Device, type Env } from './common.js';
+import { PreviewWebSockets } from './preview-ws.js';
 interface Pending {
+  preview: boolean;
   grant: string;
   expiry: ReturnType<typeof setTimeout>;
   socket: WebSocket;
@@ -25,11 +27,30 @@ export class MachineRelay implements DurableObject {
   private revoked = false;
   private usage = { day: 0, bytes: 0 };
   private pending = new Map<string, Pending>();
+  private reserved = { preview: 0, dashboard: 0 };
   private authTimers = new Map<WebSocket, ReturnType<typeof setTimeout>>();
+  private previews: PreviewWebSockets;
   constructor(
     private ctx: DurableObjectState,
     private env: Env,
   ) {
+    this.previews = new PreviewWebSockets(
+      ctx,
+      env,
+      () => this.device?.id,
+      async (path, body = {}) => {
+        const response = await this.fetch(
+          new Request('https://relay/internal/request', {
+            method: 'POST',
+            body: JSON.stringify({ method: 'POST', path, body: JSON.stringify(body) }),
+          }),
+        );
+        const value: any = await response.json();
+        if (!response.ok)
+          throw new HttpError(response.status, value.error ?? 'Preview PC unavailable.');
+        return value;
+      },
+    );
     ctx.blockConcurrencyWhile(async () => {
       this.device = (await ctx.storage.get<Device>('device')) ?? null;
       this.revoked = (await ctx.storage.get<boolean>('revoked')) ?? false;
@@ -84,6 +105,7 @@ export class MachineRelay implements DurableObject {
       return json({ ok: true });
     }
     if (path === '/internal/revoke') {
+      this.previews.closeAll();
       this.revoked = true;
       await this.ctx.storage.put('revoked', true);
       await this.ctx.storage.setAlarm(Date.now() + 30 * 86400000);
@@ -95,6 +117,16 @@ export class MachineRelay implements DurableObject {
     }
     if (!this.device || this.revoked || blocked(this.env, this.device.owner_id))
       return json({ error: 'Machine unavailable' }, 404);
+    if (path === '/internal/preview-ws') {
+      try {
+        return await this.previews.open(req);
+      } catch (error) {
+        return json(
+          { error: error instanceof Error ? error.message : 'Preview connection failed.' },
+          error instanceof HttpError ? error.status : 502,
+        );
+      }
+    }
     if (path === '/internal/status')
       return json({
         online: !!this.socket(),
@@ -125,20 +157,38 @@ export class MachineRelay implements DurableObject {
       const socket = this.socket();
       if (!socket)
         return json({ error: 'Your PC is offline. Keep it awake with Codex Status running.' }, 503);
-      if (this.pending.size >= 8)
+      const preview = input.path.startsWith('/api/previews');
+      const kind = preview ? 'preview' : 'dashboard';
+      if (
+        [...this.pending.values()].filter((pending) => pending.preview === preview).length +
+          this.reserved[kind] >=
+        (preview ? 24 : 8)
+      )
         return json({ error: 'Too many active requests for this PC' }, 429);
+      this.reserved[kind]++;
       try {
+        if (preview) {
+          await rate(this.env, `daily-requests:${this.device.owner_id}`, 10000, 86400000);
+          await rate(
+            this.env,
+            'daily-requests-global',
+            limit(this.env.DAILY_RELAY_REQUESTS, 50000),
+            86400000,
+          );
+        }
         await this.consume(new TextEncoder().encode(input.body ?? '').length);
+        return this.forward(
+          new Request(req.url, { method: input.method, signal: req.signal }),
+          socket,
+          input.path,
+          { id: crypto.randomUUID(), expires: Date.now() + 30000 },
+          input.body,
+        );
       } catch (e) {
         return json({ error: (e as Error).message }, 429);
+      } finally {
+        this.reserved[kind]--;
       }
-      return this.forward(
-        new Request(req.url, { method: input.method, signal: req.signal }),
-        socket,
-        input.path,
-        { id: crypto.randomUUID(), expires: Date.now() + 30000 },
-        input.body,
-      );
     }
     return json({ error: 'Not found' }, 404);
   }
@@ -175,6 +225,7 @@ export class MachineRelay implements DurableObject {
         Math.max(1, grant.expires - Date.now()),
       );
       this.pending.set(id, {
+        preview: path.startsWith('/api/previews'),
         grant: grant.id,
         expiry,
         socket,
@@ -313,6 +364,7 @@ export class MachineRelay implements DurableObject {
     }
   }
   private failSocket(socket: WebSocket) {
+    if (socket.deserializeAttachment()?.device) this.previews.closeAll();
     clearTimeout(this.authTimers.get(socket) ?? null);
     this.authTimers.delete(socket);
     for (const [id, p] of this.pending)

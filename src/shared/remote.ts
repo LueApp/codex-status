@@ -1,6 +1,6 @@
 import { EXECUTION_BODY_LIMIT } from './attachments.js';
 
-// The relay is an application transport, never a general-purpose TCP/HTTP proxy.
+// Only dashboard APIs and capability-scoped localhost previews use the relay.
 export const REMOTE_BODY_LIMIT = EXECUTION_BODY_LIMIT;
 export const REMOTE_CHUNK = 24 * 1024;
 export const REMOTE_FRAME_LIMIT = 8 * 1024 * 1024;
@@ -27,7 +27,10 @@ export function allowedRemoteRequest(method: string, path: string) {
   }
   return (
     method === 'POST' &&
-    (/^\/api\/uploads\/[a-f0-9-]{36}\/(?:chunk|finish|cancel)$/.test(pathname) ||
+    (/^\/api\/previews(?:$|\/[a-f0-9]{32}\/(?:close|http|ws|(?:http|ws)\/[a-f0-9]{32}\/(?:read|send|close)))$/.test(
+      pathname,
+    ) ||
+      /^\/api\/uploads\/[a-f0-9-]{36}\/(?:chunk|finish|cancel)$/.test(pathname) ||
       /^\/api\/executions\/[a-f0-9-]{36}\/stop$/.test(pathname) ||
       /^\/api\/executions\/[a-f0-9-]{36}\/steer$/.test(pathname) ||
       /^\/api\/tasks\/[a-f0-9-]{36}\/review$/.test(pathname) ||
