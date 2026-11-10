@@ -6,6 +6,8 @@ import {
 } from '../src/shared/remote.js';
 import { blocked, hash, HttpError, json, limit, rate, type Device, type Env } from './common.js';
 import { PreviewWebSockets } from './preview-ws.js';
+import { PreviewSlots, PreviewSlotError } from './preview-slots.js';
+import { PREVIEW_LIFETIME } from '../src/shared/preview.js';
 interface Pending {
   preview: boolean;
   grant: string;
@@ -30,6 +32,7 @@ export class MachineRelay implements DurableObject {
   private reserved = { preview: 0, dashboard: 0 };
   private authTimers = new Map<WebSocket, ReturnType<typeof setTimeout>>();
   private previews: PreviewWebSockets;
+  private previewSlots = new PreviewSlots();
   constructor(
     private ctx: DurableObjectState,
     private env: Env,
@@ -105,6 +108,7 @@ export class MachineRelay implements DurableObject {
       return json({ ok: true });
     }
     if (path === '/internal/revoke') {
+      this.previewSlots.closeAll();
       this.previews.closeAll();
       this.revoked = true;
       await this.ctx.storage.put('revoked', true);
@@ -117,6 +121,28 @@ export class MachineRelay implements DurableObject {
     }
     if (!this.device || this.revoked || blocked(this.env, this.device.owner_id))
       return json({ error: 'Machine unavailable' }, 404);
+    if (path === '/internal/preview-slot' && req.method === 'POST') {
+      try {
+        if (!this.socket()) throw new HttpError(503, 'Your PC is offline.');
+        const input = (await req.json()) as { expiresAt?: number };
+        if (
+          !Number.isSafeInteger(input.expiresAt) ||
+          input.expiresAt! > Date.now() + PREVIEW_LIFETIME
+        )
+          throw new HttpError(400, 'Invalid preview lifetime.');
+        const token = await this.previewSlots.acquire(input.expiresAt!, req.signal);
+        return json({ token });
+      } catch (error) {
+        return json(
+          { error: (error as Error).message },
+          error instanceof HttpError || error instanceof PreviewSlotError ? error.status : 502,
+        );
+      }
+    }
+    if (path.startsWith('/internal/preview-slot/') && req.method === 'DELETE') {
+      this.previewSlots.release(path.slice('/internal/preview-slot/'.length));
+      return json({ ok: true });
+    }
     if (path === '/internal/preview-ws') {
       try {
         return await this.previews.open(req);
@@ -364,7 +390,10 @@ export class MachineRelay implements DurableObject {
     }
   }
   private failSocket(socket: WebSocket) {
-    if (socket.deserializeAttachment()?.device) this.previews.closeAll();
+    if (socket.deserializeAttachment()?.device) {
+      this.previews.closeAll();
+      this.previewSlots.closeAll();
+    }
     clearTimeout(this.authTimers.get(socket) ?? null);
     this.authTimers.delete(socket);
     for (const [id, p] of this.pending)

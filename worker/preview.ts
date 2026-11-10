@@ -147,7 +147,7 @@ async function requestBody(req: Request) {
     await reader.cancel().catch(() => {});
   }
 }
-function responseHeaders(head: PreviewHead, localOrigin: string, publicOrigin: string, env: Env) {
+function responseHeaders(head: PreviewHead, localURL: URL, publicOrigin: string, env: Env) {
   const headers = new Headers();
   for (const [key, value] of previewHeaders.parse(head.headers)) {
     if (
@@ -170,11 +170,11 @@ function responseHeaders(head: PreviewHead, localOrigin: string, publicOrigin: s
         cookie += '; Secure';
       headers.append(key, cookie);
     } else if (key.toLowerCase() === 'location') {
-      const target = new URL(value, localOrigin);
+      const target = new URL(value, localURL);
       if (!['http:', 'https:'].includes(target.protocol))
         throw new HttpError(409, 'This app redirected to an unsupported URL.');
       if (localhostURL(target.href)) {
-        const original = new URL(localOrigin);
+        const original = localURL;
         if (target.port !== original.port || target.protocol !== original.protocol)
           throw new HttpError(
             409,
@@ -190,7 +190,7 @@ function responseHeaders(head: PreviewHead, localOrigin: string, publicOrigin: s
   headers.set('Cross-Origin-Opener-Policy', 'same-origin');
   headers.delete('Access-Control-Allow-Origin');
   headers.delete('Access-Control-Allow-Credentials');
-  headers.append('Content-Security-Policy', `frame-ancestors ${env.APP_ORIGIN}`);
+  headers.append('Content-Security-Policy', `frame-ancestors 'self' ${env.APP_ORIGIN}`);
   return headers;
 }
 export async function servePreview(req: Request, env: Env) {
@@ -257,24 +257,60 @@ export async function servePreview(req: Request, env: Env) {
       );
     }
     const payload = await requestBody(req);
-    await authenticatedPreview(req, env, id); // A sign-out during upload must win.
-    const head: PreviewHead = await previewAPI(
-      env,
-      grant.device_id,
-      `/api/previews/${id}/http`,
-      {
-        method: req.method,
-        path: url.pathname + url.search,
-        headers: [...req.headers],
-        body: payload,
-      },
-      req.signal,
-    );
-    const close = () =>
-      previewAPI(env, grant.device_id, `/api/previews/${id}/http/${head.id}/close`).catch(() => {});
+    const relay = env.MACHINE_RELAY.get(env.MACHINE_RELAY.idFromName(grant.device_id));
+    const slotResponse = await relay.fetch('https://relay/internal/preview-slot', {
+      method: 'POST',
+      signal: req.signal,
+      body: JSON.stringify({ expiresAt: grant.expires_at }),
+    });
+    const slot = (await slotResponse.json()) as { token: string; error?: string };
+    if (!slotResponse.ok)
+      throw new HttpError(slotResponse.status, slot.error ?? 'Preview PC unavailable.');
+    let released = false;
+    const release = async () => {
+      if (released) return;
+      released = true;
+      await relay
+        .fetch(`https://relay/internal/preview-slot/${slot.token}`, { method: 'DELETE' })
+        .then((response) => response.arrayBuffer())
+        .catch(() => {});
+    };
+    let head: PreviewHead;
+    try {
+      // A sign-out or revocation during upload/queueing must win. No app request
+      // has been sent yet, including for forms and other non-idempotent methods.
+      await authenticatedPreview(req, env, id);
+      if (req.signal.aborted) throw new HttpError(499, 'Preview request cancelled.');
+      head = await previewAPI(
+        env,
+        grant.device_id,
+        `/api/previews/${id}/http`,
+        {
+          method: req.method,
+          path: url.pathname + url.search,
+          headers: [...req.headers],
+          body: payload,
+        },
+        req.signal,
+      );
+    } catch (error) {
+      await release();
+      throw error;
+    }
+    const close = async () => {
+      await previewAPI(env, grant.device_id, `/api/previews/${id}/http/${head.id}/close`).catch(
+        () => {},
+      );
+      await release();
+    };
     let headers: Headers;
     try {
-      headers = responseHeaders(head, grant.origin, url.origin, env);
+      headers = responseHeaders(
+        head,
+        new URL(url.pathname + url.search, grant.origin),
+        url.origin,
+        env,
+      );
     } catch (error) {
       await close();
       throw error;
@@ -294,10 +330,13 @@ export async function servePreview(req: Request, env: Env) {
           );
           await getPreview(env, id);
           if (chunk.data) controller.enqueue(base64ToBytes(chunk.data));
-          if (chunk.done) controller.close();
+          if (chunk.done) {
+            await release();
+            controller.close();
+          }
         } catch (error) {
-          controller.error(error);
           await close();
+          controller.error(error);
         }
       },
       async cancel() {

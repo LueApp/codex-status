@@ -51,6 +51,16 @@ const local = createServer(async (req, res) => {
       Location: `http://localhost:${(local.address() as { port: number }).port}/page1/page2?redirected=yes`,
     });
     res.end();
+  } else if (path === '/page1/redirect-relative') {
+    res.writeHead(302, { Location: 'page2?relative=yes' });
+    res.end();
+  } else if (path === '/components/panel') {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(`<!doctype html><html><head><style>
+      body { margin: 0; } #panel { display: grid; grid-template-columns: 80px 120px; gap: 16px; }
+      #panel.expanded { gap: 32px; }
+      </style></head><body><div id="panel"><button id="expand">Expand</button><span id="label">Embedded component</span></div>
+      <script>document.getElementById('expand').onclick=()=>document.getElementById('panel').classList.add('expanded')</script></body></html>`);
   } else if (path === '/events') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     res.write('data: streaming works\n\n');
@@ -64,7 +74,7 @@ const local = createServer(async (req, res) => {
       'Set-Cookie': 'app_session=hello; Domain=localhost; Path=/; HttpOnly',
     });
     res.end(
-      `<!doctype html><html><head><title>PC local preview</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head><body><h1>Interactive app on PC A</h1><a href="/redirect">Navigate</a><form action="/submit" method="post"><label>Message<input name="message"></label><button>Submit form</button></form><button id="increment">Call API</button><p id="count"></p><button id="socket">Connect socket</button><p id="socket-result"></p><p id="event-result"></p></body></html>`,
+      `<!doctype html><html><head><title>PC local preview</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head><body><h1>Interactive app on PC A</h1><a href="/redirect">Navigate</a><a href="/page1/redirect-relative">Relative navigation</a><iframe title="Component" src="/components/panel"></iframe><form action="/submit" method="post"><label>Message<input name="message"></label><button>Submit form</button></form><button id="increment">Call API</button><p id="count"></p><button id="socket">Connect socket</button><p id="socket-result"></p><p id="event-result"></p></body></html>`,
     );
   }
 });
@@ -158,6 +168,11 @@ try {
   expect(new URL(preview.url()).hash).toBe('#section');
   expect(await preview.evaluate(() => window.opener)).toBeNull();
   await expect(preview.locator('h1')).toHaveCSS('color', 'rgb(10, 80, 150)');
+  const component = preview.frameLocator('iframe[title="Component"]');
+  await expect(component.locator('#label')).toHaveText('Embedded component');
+  await expect(component.locator('#panel')).toHaveCSS('column-gap', '16px');
+  await component.getByRole('button', { name: 'Expand', exact: true }).click();
+  await expect(component.locator('#panel')).toHaveCSS('column-gap', '32px');
   await expect(preview.locator('#event-result')).toHaveText('streaming works');
   await preview.getByRole('button', { name: 'Call API', exact: true }).click();
   await expect(preview.locator('#count')).toHaveText('count=7; cookie=app_session=hello');
@@ -186,6 +201,10 @@ try {
   expect(new URL(reopened.url()).origin).toBe(new URL(preview.url()).origin);
   expect(await relay.db.prepare('SELECT count(*) AS n FROM previews').first('n')).toBe(1);
   await reopened.close();
+  await preview.getByRole('link', { name: 'Relative navigation', exact: true }).click();
+  await expect(preview.getByRole('heading', { name: 'Interactive app on PC A' })).toBeVisible();
+  expect(new URL(preview.url()).pathname).toBe('/page1/page2');
+  expect(new URL(preview.url()).search).toBe('?relative=yes');
   await preview.getByRole('link', { name: 'Navigate', exact: true }).click();
   await expect(preview.getByRole('heading', { name: 'Interactive app on PC A' })).toBeVisible();
   expect(new URL(preview.url()).search).toBe('?redirected=yes');
@@ -230,7 +249,7 @@ try {
   expect(closed?.status()).toBe(410);
   expect(errors).toEqual([]);
   console.log(
-    'Remote previews PASS: isolated popup, nested path/query/hash, CSS/JS, forms, fetch, cookies, redirects, SSE, WebSocket echo, binary bytes, account isolation, no relay credential forwarding, and explicit close. Real local relay and PC service; browser has no direct app route.',
+    'Remote previews PASS: isolated popup, nested path/query/hash, CSS/JS, interactive iframe layout, forms, fetch, cookies, absolute/relative redirects, SSE, WebSocket echo, binary bytes, account isolation, no relay credential forwarding, and explicit close. Real local relay and PC service; browser has no direct app route.',
   );
 } finally {
   await context?.close();
