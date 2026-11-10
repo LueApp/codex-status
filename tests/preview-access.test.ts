@@ -4,9 +4,102 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { buildApp } from '../src/server/app.js';
 import { githubFixture, localRelay, login, post, until } from './remote-harness.js';
+
+test('the dashboard wildcard can host previews without capturing dashboard routes or accepting account cookies', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-preview-child-host-'));
+  const origin = 'https://codex-status.lue-app.com';
+  const github = githubFixture();
+  const relay = await localRelay(dir, github, 0, false, {
+    APP_ORIGIN: origin,
+    PREVIEW_DOMAIN: 'codex-status.lue-app.com',
+  });
+  const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+  try {
+    const status = await relay.mf.dispatchFetch(origin + '/remote/status');
+    assert.equal(status.status, 200);
+    assert.deepEqual(await status.json(), {
+      configured: true,
+      accountPairing: true,
+      previews: true,
+    });
+    const start = await relay.mf.dispatchFetch(origin + '/auth/github/start', {
+      redirect: 'manual',
+    });
+    assert.equal(start.status, 302);
+    const callback = github.authorize(start.headers.get('location')!, { id: 101, login: 'alice' });
+    const signedIn = await relay.mf.dispatchFetch(callback, {
+      redirect: 'manual',
+      headers: { Cookie: start.headers.get('set-cookie')!.split(';')[0] },
+    });
+    const accountCookie = signedIn.headers
+      .getSetCookie()
+      .find((value) => value.startsWith('__Host-codex_account='))!;
+    assert.ok(accountCookie);
+    assert.ok(!/;\s*Domain=/i.test(accountCookie));
+    const cookie = accountCookie.split(';')[0];
+    const account = await relay.mf.dispatchFetch(origin + '/remote/account', {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(((await account.json()) as { user: { login: string } }).user.login, 'alice');
+    const id = 'a'.repeat(32),
+      device = 'b'.repeat(32),
+      token = 'c'.repeat(64),
+      now = Date.now();
+    await relay.db
+      .prepare('INSERT INTO devices VALUES (?,?,?,?,?,?,NULL)')
+      .bind(device, 'github:101', 'PC', digest('agent'), 'pairing', now)
+      .run();
+    await relay.db
+      .prepare('INSERT INTO previews VALUES (?,?,?,?,?,?,NULL,?,?,?)')
+      .bind(
+        id,
+        device,
+        digest(cookie.split('=')[1]),
+        'github:101',
+        'http://127.0.0.1:1234',
+        '/page1/page2',
+        now + 90000,
+        digest(token),
+        now + 60000,
+      )
+      .run();
+    const preview = `https://${id}.codex-status.lue-app.com`;
+    const denied = await relay.mf.dispatchFetch(preview + '/page1/page2', {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(denied.status, 401);
+    const ownSession = await relay.mf.dispatchFetch(preview + '/_codex_preview/session', {
+      headers: { Cookie: `__Host-codex_preview=${token}` },
+    });
+    assert.equal(ownSession.status, 200);
+    assert.deepEqual(await ownSession.json(), { path: '/page1/page2' });
+    const crossOrigin = await relay.mf.dispatchFetch(preview + '/_codex_preview/session', {
+      headers: { Cookie: `__Host-codex_preview=${token}`, Origin: origin },
+    });
+    assert.equal(crossOrigin.status, 403);
+  } finally {
+    await relay.mf.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a broader preview suffix cannot capture the dashboard hostname', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-preview-parent-host-'));
+  const relay = await localRelay(dir, githubFixture(), 0, false, {
+    APP_ORIGIN: 'https://codex-status.lue-app.com',
+    PREVIEW_DOMAIN: 'lue-app.com',
+  });
+  try {
+    const result = await relay.mf.dispatchFetch('https://codex-status.lue-app.com/remote/status');
+    assert.equal(result.status, 503);
+  } finally {
+    await relay.mf.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test(
   'preview access binds the owner, PC, one-use bootstrap and isolated cookie; sign-out and revocation win',

@@ -19,7 +19,8 @@ export function previewDomain(env: Env) {
   const app = new URL(env.APP_ORIGIN);
   if (
     !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*$/.test(domain) ||
-    app.hostname === domain ||
+    // The dashboard itself is not a child of this suffix. Its generated preview
+    // subdomains remain separate origins; broader parents could capture it.
     app.hostname.endsWith('.' + domain)
   )
     throw new HttpError(503, 'Configure a separate wildcard domain for previews.');
