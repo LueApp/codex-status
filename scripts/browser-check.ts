@@ -282,10 +282,24 @@ try {
         if (await button.isEnabled()) await button.click({ trial: true });
       }
     }
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
-      `page must fit a ${width}px viewport`,
-    ).toBe(true);
+    const fits = await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+    if (!fits) {
+      console.log(
+        'Overflow elements',
+        await page.evaluate(() =>
+          [...document.querySelectorAll('body *')]
+            .filter((element) => element.getBoundingClientRect().right > innerWidth + 1)
+            .map((element) => ({
+              tag: element.tagName,
+              class: element.className,
+              right: element.getBoundingClientRect().right,
+            }))
+            .slice(0, 16),
+        ),
+      );
+      await page.screenshot({ path: 'artifacts/switching-layout-overflow.png', fullPage: true });
+    }
+    expect(fits, `page must fit a ${width}px viewport`).toBe(true);
     if (width === 2048 || width === 390)
       await page.locator('.task-grid').screenshot({ path: `artifacts/card-layout-${width}.png` });
   }
@@ -575,7 +589,7 @@ try {
   await page.locator('.location-options .location-option').click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.locator('.session-row')).toHaveCount(40);
-  await expect(page.locator('.list-caption')).toContainText('50 sessions');
+  await expect(page.locator('.list-caption:visible')).toContainText('50 sessions');
   await page.getByRole('button', { name: 'Choose location', exact: true }).click();
   await expect(page.locator('.location-options [aria-pressed="true"]')).toContainText(
     '/work/fixture-project',

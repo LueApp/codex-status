@@ -30,6 +30,12 @@ The combined view refreshes every ten seconds while visible. Hidden tabs pause u
 
 ## What remote users can do
 
+Use **Workspace** at the top of either dashboard to switch directly between a saved local/direct connection, **All PCs**, and a paired PC. A paired PC uses the same account workspace as All PCs, narrowed to that PC. **Manage connections** opens setup and naming tools; **Back to dashboard** returns to the previous workspace. Browser Back/Forward also follows workspace changes.
+
+Switching local/account views preserves their search, filters, open details, and drafts in the current tab. Overview/Sessions navigation and account PC filtering preserve unsent live-input text too. Hidden views pause their subscriptions. Refreshing the browser restores the selected workspace but clears temporary drafts. Failed connection or installer attempts leave the previous target selected, and pending requests remain bound to the PC where they began.
+
+On a dashboard served directly by the local service, account sign-in is hosted separately: choosing All PCs opens the public website in another tab and keeps the local tab intact. Public-site users can switch local/account views in one tab. Update the service to **0.13.1+** to get the new switcher on a locally served dashboard; the public website receives it automatically.
+
 Service **0.13.0+** also supports private interactive previews of localhost web apps from response links. The website owner first configures a separate wildcard preview hostname. See [private localhost previews](remote-previews.md) for setup, supported interactions, and limits.
 
 After account ownership is checked, the same local dashboard handles task progress, saved sessions/history, new tasks, replies, stopping service-controlled runs, directories, model/reasoning selection, and the optional approval/sandbox bypass checkbox. Codex execution and authentication stay on that PC. Sessions belong to the connected installation; this release has one account owner per PC, with no sharing or remote ownership transfer.

@@ -197,7 +197,7 @@ try {
   ).toHaveCount(0);
   await page.screenshot({ path: 'artifacts/account-phone-machines.png' });
   await page.getByRole('button', { name: 'Open Browser fixture PC', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Browser fixture PC · Overview' })).toBeVisible();
   await expect(page.locator('.feed-status')).toHaveText('Updates every 5 seconds');
   // Simulate an older account session approaching its 12-hour deadline.
   const accountHash = createHash('sha256').update(accountCookie.value).digest('hex');
@@ -212,7 +212,7 @@ try {
     ),
   ).toHaveCount(0);
   await page.reload();
-  await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Browser fixture PC · Overview' })).toBeVisible();
   await expect
     .poll(
       async () =>
@@ -294,7 +294,7 @@ try {
     'Latest events were not delivered',
   );
   await page.reload();
-  const taskCard = page.locator(`[data-task-id="${taskId}"]`);
+  const taskCard = page.locator(`[data-task-id="${taskId}"]:visible`);
   await expect(taskCard.getByRole('button', { name: 'Done', exact: true })).toBeEnabled({
     timeout: 10000,
   });
@@ -352,7 +352,7 @@ try {
   expect(doneResponse.status(), JSON.stringify(await doneResponse.json())).toBe(200);
   await expect(taskCard).toHaveCount(0);
   await expect(
-    page.getByText('Marked done. Your task history is saved.', { exact: true }),
+    page.getByText('Browser fixture PC: Marked done. Your task history is saved.', { exact: true }),
   ).toBeVisible();
   await page.getByRole('button', { name: 'View Finished', exact: true }).click();
   await expect(taskCard.getByRole('button', { name: 'Reopen', exact: true })).toBeVisible();
@@ -381,7 +381,9 @@ try {
   await setup.getByRole('button', { name: 'Machines', exact: true }).click();
   await expect(taskCard).toBeVisible({ timeout: 10000 });
   pc.remote.stop();
-  await expect(page.locator('.feed-status')).toHaveText(/Reconnecting/, { timeout: 10000 });
+  await expect(page.getByLabel('PC connections').getByText('Offline', { exact: true })).toBeVisible(
+    { timeout: 15000 },
+  );
   await expect(page.getByRole('button', { name: 'Phone relay fixture', exact: true })).toBeVisible({
     timeout: 10000,
   });
@@ -396,7 +398,9 @@ try {
   expect(await page.evaluate(() => document.cookie)).not.toContain('codex_account');
   expect([...apiOrigins]).toEqual([relay.origin]);
   await setup.getByRole('button', { name: 'Disable remote access', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Remote control', exact: true })).toBeVisible({
+  await expect(
+    page.getByText('This PC is no longer available to your account.', { exact: false }),
+  ).toBeVisible({
     timeout: 15000,
   });
   await expect(

@@ -1,4 +1,5 @@
 import type { PreviewOpened } from '../shared/preview.js';
+import { sessionRenewalHeader } from '../shared/session.js';
 export interface ApiClient {
   request: (path: string, options?: RequestInit) => Promise<Response>;
   api: <T>(path: string, options?: RequestInit) => Promise<T>;
@@ -8,6 +9,50 @@ export interface ApiClient {
   canPreview?: () => boolean;
   openPreview?: (url: string) => Promise<PreviewOpened>;
   closePreview?: (id: string) => Promise<void>;
+}
+
+export function directApiClient(
+  origin: string,
+  getToken: () => string,
+  saveToken: (token: string) => void,
+): ApiClient {
+  const base = new URL(origin).origin;
+  const request: ApiClient['request'] = async (path, options = {}) => {
+    if (!path.startsWith('/api/') || new URL(path, base).pathname !== path.split('?')[0])
+      throw new Error('Invalid machine API path');
+    const token = getToken();
+    const headers = new Headers(options.headers);
+    headers.delete('Authorization');
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+    if (options.method && options.method !== 'GET') headers.set('X-Codex-Status', '1');
+    const response = await fetch(new URL(path, base), {
+      ...options,
+      headers,
+      credentials: base === location.origin ? 'same-origin' : 'omit',
+      cache: 'no-store',
+      signal: options.signal ?? AbortSignal.timeout(10000),
+    });
+    const renewed = response.headers.get(sessionRenewalHeader);
+    if (response.ok && renewed && getToken() === token) saveToken(renewed);
+    return response;
+  };
+  return {
+    request,
+    api: async <T>(path: string, options?: RequestInit): Promise<T> => {
+      const credential = getToken();
+      const response = await request(path, options);
+      const value = await response.json().catch(() => null);
+      if (!value) throw new Error('This address is not a Codex Status service.');
+      if (!response.ok) {
+        if (response.status === 401 && getToken() === credential) saveToken('');
+        throw new Error(value.error ?? 'The request could not be completed.');
+      }
+      return value;
+    },
+    connectionScope: () => base,
+    isLocalConnection: () => ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(base).hostname),
+    isAvailable: () => true,
+  };
 }
 
 // A client never consults the tab's selected PC, including after awaits or retries.

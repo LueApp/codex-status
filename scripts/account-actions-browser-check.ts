@@ -26,6 +26,7 @@ const pcs: {
   id: string;
   cwd: string;
   taskId: string;
+  password: string;
 }[] = [];
 let ticks = 0;
 const collector = setInterval(() => {
@@ -52,6 +53,7 @@ try {
       viewerPassword: randomUUID(),
       sessionSecret: randomUUID(),
       collectors: { local: token },
+      allowedOrigins: [relay.origin],
       execution: {
         enabled: true,
         collectorId: 'local',
@@ -65,7 +67,7 @@ try {
     await pc.app.listen({ host: '127.0.0.1', port: 0 });
     config.execution!.backendUrl = `http://127.0.0.1:${(pc.app.server.address() as { port: number }).port}`;
     const spool = new Spool(config.execution!.spoolPath);
-    const entry = { pc, spool, id: '', cwd, taskId: '' };
+    const entry = { pc, spool, id: '', cwd, taskId: '', password: config.viewerPassword };
     pcs.push(entry);
     const pairing = (await pc.remote.startPair(relay.origin)).pairing!;
     expect(
@@ -125,6 +127,8 @@ try {
     });
   }
   const [a, b] = pcs;
+  const localOrigin = `http://127.0.0.1:${(a.pc.app.server.address() as { port: number }).port}`;
+  const unavailableOrigin = 'http://127.0.0.1:43211';
   const context = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
   await context.addCookies([
     {
@@ -143,15 +147,136 @@ try {
     if (request.method() === 'POST' && request.url().includes('/api/'))
       calls.push({ url: request.url(), body: request.postDataJSON() });
   });
-  await page.route('**/*', (route) =>
-    new URL(route.request().url()).origin === relay.origin ? route.continue() : route.abort(),
-  );
+  await page.route('**/*', (route) => {
+    const origin = new URL(route.request().url()).origin;
+    if (origin === unavailableOrigin)
+      return route.fulfill({
+        status: 503,
+        headers: { 'Access-Control-Allow-Origin': relay.origin },
+        json: { error: 'Fixture PC unavailable' },
+      });
+    return [relay.origin, localOrigin].includes(origin) ? route.continue() : route.abort();
+  });
   await page.goto(`${relay.origin}/#remote`);
-  await page.getByRole('button', { name: 'All PCs overview', exact: true }).click();
-  const cardA = page.locator(`.remote-task[data-machine-id="${a.id}"]`).first();
-  const cardB = page.locator(`.remote-task[data-machine-id="${b.id}"]`).first();
+  await page.getByLabel('Service address', { exact: true }).fill(localOrigin);
+  await page.getByLabel('Dashboard password', { exact: true }).fill(a.password);
+  await page.getByRole('button', { name: 'Open dashboard', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
+  await page.evaluate((address) => {
+    const saved = JSON.parse(localStorage.getItem('codex-status-connections') ?? '[]');
+    localStorage.setItem(
+      'codex-status-connections',
+      JSON.stringify([...saved, { address, label: 'Unavailable fixture' }]),
+    );
+  }, unavailableOrigin);
+  await page.getByRole('textbox', { name: 'Search tasks', exact: true }).fill('PC A live');
+  await page.getByRole('button', { name: 'Send live input', exact: true }).click();
+  await page
+    .getByRole('textbox', { name: 'Live input for current Codex turn', exact: true })
+    .fill('Local draft stays local');
+  await page.getByRole('combobox', { name: 'Workspace', exact: true }).selectOption('all');
+  const cardA = page.locator(`.remote-task[data-machine-id="${a.id}"]:visible`).first();
+  const cardB = page.locator(`.remote-task[data-machine-id="${b.id}"]:visible`).first();
   await expect(cardA.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled();
   await expect(cardB.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled();
+  await cardA.getByRole('button', { name: 'Send live input', exact: true }).click();
+  await cardA.getByLabel('Live input for current Codex turn').fill('Account draft stays on A');
+  await page.getByRole('button', { name: 'Sessions', exact: true }).click();
+  await expect(page.locator('.account-sessions:visible')).toHaveCount(2);
+  await page
+    .locator('.account-sessions:visible')
+    .first()
+    .getByLabel('Search sessions', { exact: true })
+    .fill('saved');
+  await page.getByRole('button', { name: /^Overview/ }).click();
+  await expect(cardA.getByLabel('Live input for current Codex turn')).toHaveValue(
+    'Account draft stays on A',
+  );
+  await page.getByRole('button', { name: 'Sessions', exact: true }).click();
+  await expect(
+    page
+      .locator('.account-sessions:visible')
+      .first()
+      .getByLabel('Search sessions', { exact: true }),
+  ).toHaveValue('saved');
+  await page.getByRole('button', { name: /^Overview/ }).click();
+  await page
+    .getByRole('combobox', { name: 'Workspace', exact: true })
+    .selectOption('remote:' + b.id);
+  await expect(cardA).toHaveCount(0);
+  await expect(cardB).toBeVisible();
+  await page
+    .getByRole('combobox', { name: 'Workspace', exact: true })
+    .selectOption('direct:' + localOrigin);
+  await expect(page.getByRole('textbox', { name: 'Search tasks', exact: true })).toHaveValue(
+    'PC A live',
+  );
+  await expect(
+    page.getByRole('textbox', { name: 'Live input for current Codex turn', exact: true }),
+  ).toHaveValue('Local draft stays local');
+  await page.goBack();
+  await expect(page.getByRole('combobox', { name: 'Workspace', exact: true })).toHaveValue(
+    'remote:' + b.id,
+  );
+  await page.goForward();
+  await expect(
+    page.getByRole('textbox', { name: 'Live input for current Codex turn', exact: true }),
+  ).toHaveValue('Local draft stays local');
+  await page.getByRole('combobox', { name: 'Workspace', exact: true }).selectOption('all');
+  await expect(cardA.getByLabel('Live input for current Codex turn')).toHaveValue(
+    'Account draft stays on A',
+  );
+  await page.getByRole('button', { name: 'Manage connections', exact: true }).click();
+  await page.getByLabel('Service address', { exact: true }).fill(unavailableOrigin);
+  await page.getByRole('button', { name: 'Open dashboard', exact: true }).click();
+  await expect(page.getByRole('alert')).toHaveText('Fixture PC unavailable');
+  await page.getByRole('button', { name: 'Back to dashboard', exact: true }).click();
+  await expect(page.getByRole('combobox', { name: 'Workspace', exact: true })).toHaveValue('all');
+  await expect(cardA.getByLabel('Live input for current Codex turn')).toHaveValue(
+    'Account draft stays on A',
+  );
+  await page
+    .getByRole('combobox', { name: 'Workspace', exact: true })
+    .selectOption('direct:' + unavailableOrigin);
+  await expect(page.getByRole('alert')).toHaveText('Fixture PC unavailable');
+  await expect(page.getByRole('combobox', { name: 'Workspace', exact: true })).toHaveValue('all');
+  await cardA.getByRole('button', { name: 'Close live input', exact: true }).click();
+  let releaseSwitch!: () => void, requestStarted!: () => void;
+  const switchGate = new Promise<void>((resolve) => {
+    releaseSwitch = resolve;
+  });
+  const switchStarted = new Promise<void>((resolve) => {
+    requestStarted = resolve;
+  });
+  await page.route(
+    unavailableOrigin + '/api/auth',
+    async (route) => {
+      requestStarted();
+      await switchGate;
+      await route
+        .fulfill({
+          headers: { 'Access-Control-Allow-Origin': relay.origin },
+          json: { authenticated: true, mode: 'local', machine: 'Late PC' },
+        })
+        .catch(() => {});
+    },
+    { times: 1 },
+  );
+  const cancelledSwitch = page.waitForEvent('requestfailed', {
+    predicate: (request) => request.url() === unavailableOrigin + '/api/auth',
+  });
+  await page
+    .getByRole('combobox', { name: 'Workspace', exact: true })
+    .selectOption('direct:' + unavailableOrigin);
+  await switchStarted;
+  await page.goBack();
+  await cancelledSwitch;
+  releaseSwitch();
+  await expect(page.getByRole('combobox', { name: 'Workspace', exact: true })).toHaveValue(
+    'direct:' + localOrigin,
+  );
+  await page.goForward();
+  await expect(page.getByRole('combobox', { name: 'Workspace', exact: true })).toHaveValue('all');
   // Two independently editable live-input forms retain their original destinations.
   await cardA.getByRole('button', { name: 'Send live input', exact: true }).click();
   await cardA.getByLabel('Live input for current Codex turn').fill('Keep A draft');
@@ -175,7 +300,7 @@ try {
     `/remote/machines/${b.id}/`,
   );
   await page.getByRole('button', { name: 'Close details', exact: true }).click();
-  await expect(page.locator('.breadcrumb')).toContainText('All PCs');
+  await expect(page.locator('.breadcrumb:visible')).toContainText('All PCs');
   await cardB.getByRole('button', { name: 'Stop', exact: true }).click();
   await until(() => b.pc.store.task(b.taskId)?.status === 'stopped', 'B did not stop').catch(
     async (error) => {
@@ -247,6 +372,17 @@ try {
   await page.getByLabel('Your prompt', { exact: true }).fill('Run new work on B');
   await page.getByLabel('Model', { exact: true }).selectOption('fixture-model');
   await page.getByLabel('Reasoning level', { exact: true }).selectOption('high');
+  await page.goBack();
+  await expect(page.getByRole('combobox', { name: 'Workspace', exact: true })).toHaveValue(
+    'direct:' + localOrigin,
+  );
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.goForward();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(page.getByLabel('Your prompt', { exact: true })).toHaveValue('Run new work on B');
+  await expect(page.getByLabel('Working directory', { exact: true })).toHaveValue(b.cwd);
+  await expect(page.getByLabel('Model', { exact: true })).toHaveValue('fixture-model');
+  await expect(page.getByLabel('Reasoning level', { exact: true })).toHaveValue('high');
   await page.getByRole('button', { name: 'Run task', exact: true }).click();
   await expect(page.getByText('Run accepted')).toBeVisible({ timeout: 10000 });
   await page.getByRole('button', { name: 'Close run form', exact: true }).click();
@@ -263,7 +399,7 @@ try {
     expect(call.url).toContain(`/remote/machines/${b.id}/`);
   await page.getByRole('button', { name: 'Sessions', exact: true }).click();
   await expect(page.locator('.account-sessions .session-row')).toHaveCount(2);
-  await expect(page.locator('.breadcrumb')).toContainText('All PCs');
+  await expect(page.locator('.breadcrumb:visible')).toContainText('All PCs');
   await page.getByRole('button', { name: /^Overview/ }).click();
   await cardA.getByRole('button', { name: 'Stop', exact: true }).click();
   await until(() => a.pc.store.task(a.taskId)?.status === 'stopped', 'A did not stop');
@@ -278,7 +414,7 @@ try {
   await page.screenshot({ path: 'artifacts/account-actions-mobile.png', fullPage: true });
   expect(errors).toEqual([]);
   console.log(
-    'All PCs actions PASS: in-place details, PC-specific images, simultaneous live drafts, steering/stopping identical execution IDs, reply/upload/settings routing, offline draft recovery, Done/Reopen, new tasks, saved sessions, and responsive layout. Real local relay/backends; Codex is a fixture.',
+    'Workspace/actions PASS: local/all/individual PC switching, Back/Forward, failed switch rollback, management return, task/session filters and draft retention, PC-specific images, simultaneous live drafts, steering/stopping identical execution IDs, reply/upload/settings routing, offline draft recovery, Done/Reopen, new tasks, saved sessions, and responsive layout. Real local relay/backends; Codex is a fixture.',
   );
 } finally {
   clearInterval(collector);

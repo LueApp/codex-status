@@ -86,7 +86,7 @@ try {
   await expect(
     page.getByRole('button', { name: 'Desktop notifications: On', exact: true }),
   ).toBeVisible();
-  await expect(page.getByRole('button', { name: /^Finished/ })).toContainText('1');
+  await expect(card.locator('.badge')).toHaveText('Stopped');
   expect(await count()).toBe(0);
   await page.getByRole('button', { name: 'Send test notification', exact: true }).click();
   expect(await count()).toBe(1);
@@ -127,6 +127,18 @@ try {
         : {};
     await route.fulfill({ json: body });
   });
+  await remotePage.route('**/remote/status', (route) =>
+    route.fulfill({ json: { configured: true, accountPairing: true } }),
+  );
+  await remotePage.route('**/remote/account', (route) =>
+    route.fulfill({
+      json: {
+        configured: true,
+        user: { id: 'github:101', login: 'fixture' },
+        machines: [{ id: device, name: 'Test PC', online: true }],
+      },
+    }),
+  );
   await remotePage.goto(`http://127.0.0.1:${port}`);
   await expect(remotePage.locator(`[data-task-id="${id}"] .badge`)).toHaveText('In progress');
   ingest({ kind: 'run-ended', exitCode: null, interrupted: true });

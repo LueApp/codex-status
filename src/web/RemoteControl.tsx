@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react';
-import { api, selectRemoteMachine, clearRemoteBinding, type AuthState } from './transport.js';
+import { useEffect, useRef, useState } from 'react';
+import { selectRemoteMachine, clearRemoteBinding, type AuthState } from './transport.js';
 import { remoteCodePattern, type RemoteStatus, type RemoteOwner } from '../shared/remote.js';
 import { accountApi, type Account } from './remote-account.js';
+import { remoteApiClient } from './api-client.js';
+import { useApiClient } from './ApiContext.js';
 export function RemoteConnect({
   onConnected,
   onConnectLocal,
@@ -11,6 +13,7 @@ export function RemoteConnect({
   onConnectLocal?: () => void;
   onOverview?: () => void;
 }) {
+  const connectionAbort = useRef<AbortController | null>(null);
   const [account, setAccount] = useState<Account | null>(null),
     [error, setError] = useState(
       new URLSearchParams(location.search).get('signin') === 'failed'
@@ -44,6 +47,7 @@ export function RemoteConnect({
     document.addEventListener('visibilitychange', update);
     return () => {
       mounted = false;
+      connectionAbort.current?.abort();
       clearInterval(timer);
       window.removeEventListener('online', update);
       window.removeEventListener('focus', update);
@@ -201,11 +205,19 @@ export function RemoteConnect({
                         onClick={async () => {
                           setBusy(true);
                           setError('');
+                          const abort = new AbortController();
+                          connectionAbort.current = abort;
                           try {
-                            selectRemoteMachine(machine.id);
-                            const auth = await api<AuthState>('/api/auth');
+                            const auth = await remoteApiClient(
+                              location.origin,
+                              machine.id,
+                              undefined,
+                              abort.signal,
+                            ).api<AuthState>('/api/auth');
+                            abort.signal.throwIfAborted();
                             if (!auth.authenticated || !auth.remote)
                               throw new Error('The machine connection could not be verified.');
+                            selectRemoteMachine(machine.id);
                             onConnected(auth);
                           } catch (e) {
                             setError((e as Error).message);
@@ -308,6 +320,7 @@ export function RemoteConnect({
 }
 
 export function RemotePanel({ supported = true }: { supported?: boolean }) {
+  const { api } = useApiClient();
   const [status, setStatus] = useState<RemoteStatus | null>(null),
     [url, setUrl] = useState('https://codex-status.lue-app.com'),
     [busy, setBusy] = useState(false),

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Activity, useEffect, useMemo, useRef, useState } from 'react';
 import { attention, type Snapshot, type Task } from '../shared/events.js';
 import { followUpAction, isOpenTask, reviewAction } from './task-actions.js';
 import {
@@ -15,31 +15,43 @@ import { Sessions } from './Sessions.js';
 import { LocationPicker } from './LocationPicker.js';
 import { DesktopNotifications } from './DesktopNotifications.js';
 import { notificationsEnabled } from './task-notifications.js';
+import { WorkspaceSwitcher, type WorkspaceNavigation } from './WorkspaceSwitcher.js';
 
 export function RemoteOverview({
   onManage,
   focusReading,
   onFocusReadingChange,
+  navigation,
+  machineFilter,
+  onMachineFilterChange: setMachineFilter,
 }: {
   onManage: () => void;
   focusReading: boolean;
   onFocusReadingChange: (enabled: boolean) => void;
+  navigation: WorkspaceNavigation;
+  machineFilter: string;
+  onMachineFilterChange: (id: string) => void;
 }) {
   const [desktopNotifications, setDesktopNotifications] = useState(notificationsEnabled);
   const [overview, setOverview] = useState<AccountOverview>();
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
   const [feed, setFeed] = useState('Loading PCs…');
-  const [machineFilter, setMachineFilter] = useState('all');
   const [view, setView] = useState('active');
   const [query, setQuery] = useState('');
   const [section, setSection] = useState('tasks');
   const [taskLocation, setTaskLocation] = useState('');
+  const previousFilter = useRef(machineFilter);
+  useEffect(() => {
+    if (previousFilter.current !== machineFilter) setTaskLocation('');
+    previousFilter.current = machineFilter;
+  }, [machineFilter]);
   const [selected, setSelected] = useState<{ machineId: string; task: Task } | null>(null);
   const [launch, setLaunch] = useState<{ machineId: string; target: ResumeTarget } | null>(null);
   const [reviewBusy, setReviewBusy] = useState<string | null>(null);
   const [reviewError, setReviewError] = useState<{ key: string; text: string } | null>(null);
   const [notice, setNotice] = useState('');
+  const [noticeView, setNoticeView] = useState<string | null>(null);
   const reviewRequests = useRef(
     new Map<string, { id: string; action: 'done' | 'reopen'; expectedSeq: number }>(),
   );
@@ -125,10 +137,14 @@ export function RemoteOverview({
     let timer: ReturnType<typeof setTimeout> | undefined;
     let active: AbortController | undefined;
     const poll = async () => {
-      if (stopped || inFlight || (document.hidden && !desktopNotifications)) return;
+      if (stopped || inFlight) return;
+      if (document.hidden && !desktopNotifications) {
+        setFeed('Updates paused while hidden');
+        return;
+      }
       inFlight = true;
       active = new AbortController();
-      let delay = 10000;
+      let delay = machineFilter === 'all' ? 10000 : 5000;
       try {
         const next = await loadAccountOverview(current.current, active.signal);
         if (stopped || active.signal.aborted) return;
@@ -146,7 +162,7 @@ export function RemoteOverview({
         setFeed(
           delay === 60000
             ? 'Update limit reached · retrying in 1 minute'
-            : 'Updates every 10 seconds',
+            : `Updates every ${delay / 1000} seconds`,
         );
       } catch (cause) {
         if (stopped || active.signal.aborted) return;
@@ -182,7 +198,7 @@ export function RemoteOverview({
       document.removeEventListener('visibilitychange', wake);
       window.removeEventListener('online', wake);
     };
-  }, [refresh, desktopNotifications]);
+  }, [refresh, desktopNotifications, machineFilter]);
 
   const applySnapshot = (machineId: string, snapshot: Snapshot) => {
     const previous = current.current;
@@ -271,6 +287,7 @@ export function RemoteOverview({
       setNotice(
         `${machine.name}: ${result.task.status === 'completed' ? 'Marked done. Your task history is saved.' : 'Task is back in Active. No Codex run was started.'}`,
       );
+      setNoticeView(isOpenTask(result.task) ? 'active' : 'finished');
     } catch (cause) {
       if (client.isAvailable()) {
         setReviewError({ key, text: (cause as Error).message });
@@ -286,7 +303,7 @@ export function RemoteOverview({
     }
   };
   const machines = overview?.machines ?? [];
-  const entries = machines.flatMap((machine) =>
+  const allEntries = machines.flatMap((machine) =>
     (machine.snapshot?.tasks ?? []).map((task) => {
       const snapshot = machine.snapshot!;
       const now = Date.parse(snapshot.now) + Date.now() - (machine.receivedAt ?? Date.now());
@@ -294,6 +311,13 @@ export function RemoteOverview({
       return { machine, task, collector, now, timeout: snapshot.heartbeatTimeoutMs };
     }),
   );
+  const entries = allEntries.filter(
+    ({ machine }) => machineFilter === 'all' || machine.id === machineFilter,
+  );
+  const workspaceName =
+    machineFilter === 'all'
+      ? 'All PCs'
+      : (machines.find((machine) => machine.id === machineFilter)?.name ?? 'Unavailable PC');
   const active = entries.filter(({ task }) => isOpenTask(task));
   const needs = entries.filter(
     ({ task, collector, now, timeout, machine }) =>
@@ -333,6 +357,7 @@ export function RemoteOverview({
   const visible = viewEntries.filter(
     ({ task }) => !taskLocation || (task.workingDirectory || task.project) === taskLocation,
   );
+  const visibleKeys = new Set(visible.map(({ machine, task }) => `${machine.id}:${task.id}`));
   const selectedMachine = machines.find(
     (machine) => machine.id === selected?.machineId && machine.snapshot,
   );
@@ -369,7 +394,14 @@ export function RemoteOverview({
   return (
     <div className={`app-shell account-overview${focusReading ? ' focus-reading' : ''}`}>
       <aside className="sidebar">
-        <a className="brand" href="/">
+        <a
+          className="brand"
+          href="/"
+          onClick={(event) => {
+            event.preventDefault();
+            setSection('tasks');
+          }}
+        >
           <span className="brand-mark">
             <svg
               width="20"
@@ -443,7 +475,11 @@ export function RemoteOverview({
       <div className="main-shell">
         <header className="topbar">
           <div className="breadcrumb">
-            <strong>All PCs</strong>
+            <WorkspaceSwitcher
+              value={machineFilter === 'all' ? 'all' : 'remote:' + machineFilter}
+              navigation={navigation}
+              machines={machines}
+            />
             <span>/</span>
             {section === 'tasks' ? 'Overview' : 'Sessions'}
           </div>
@@ -477,17 +513,45 @@ export function RemoteOverview({
             onOpen={(key) => {
               const [machineId, taskId] = key.split(':');
               const machine = machines.find((item) => item.id === machineId);
-              if (machine) void openTask(machine, taskId);
+              if (machine)
+                void navigation
+                  .onAccount(machineId)
+                  .then(() => {
+                    setSection('tasks');
+                    return openTask(machine, taskId);
+                  })
+                  .catch((cause) => setActionError((cause as Error).message));
             }}
           />
           <div className="page-heading">
             <div>
               <div className="eyebrow">CODEX ACROSS YOUR PCS</div>
               <h1>
-                {section === 'tasks' ? 'Your work, across PCs.' : 'Your sessions, across PCs.'}
+                {machineFilter === 'all'
+                  ? section === 'tasks'
+                    ? 'Your work, across PCs.'
+                    : 'Your sessions, across PCs.'
+                  : `${workspaceName} · ${section === 'tasks' ? 'Overview' : 'Sessions'}`}
               </h1>
               <p>Work with sessions from every PC here. Each action stays on its session’s PC.</p>
             </div>
+            {machineFilter !== 'all' &&
+              machines.find((machine) => machine.id === machineFilter)?.auth?.canExecute && (
+                <button
+                  className="new-task-button"
+                  disabled={
+                    !clientFor(
+                      machines.find((machine) => machine.id === machineFilter)!,
+                    ).isAvailable()
+                  }
+                  onClick={() => {
+                    setSelected(null);
+                    setLaunch({ machineId: machineFilter, target: {} });
+                  }}
+                >
+                  + New task
+                </button>
+              )}
             <button className="machine-switch" onClick={onManage}>
               Manage and rename PCs
             </button>
@@ -546,12 +610,35 @@ export function RemoteOverview({
             </div>
           )}
           {notice && (
-            <p className="banner" role="status">
-              {notice}
-            </p>
+            <div className="banner review-notice" role="status">
+              <span>{notice}</span>
+              {noticeView && (
+                <button
+                  onClick={() => {
+                    setSection('tasks');
+                    setView(noticeView);
+                    setQuery('');
+                    setTaskLocation('');
+                    setNotice('');
+                  }}
+                >
+                  {noticeView === 'finished' ? 'View Finished' : 'View Active'}
+                </button>
+              )}
+              <button aria-label="Dismiss review notice" onClick={() => setNotice('')}>
+                ×
+              </button>
+            </div>
           )}
           {error && (
-            <button onClick={() => setRefresh((value) => value + 1)}>Retry connection</button>
+            <div className="remote-actions">
+              {feed === 'Sign-in required' && (
+                <a className="primary-button" href="/auth/github/start">
+                  Sign in with GitHub
+                </a>
+              )}
+              <button onClick={() => setRefresh((value) => value + 1)}>Retry connection</button>
+            </div>
           )}
           {machines.some((machine) => machine.error) && (
             <p className="warning">
@@ -559,33 +646,43 @@ export function RemoteOverview({
               activity cannot be confirmed.
             </p>
           )}
+          {overview &&
+            machineFilter !== 'all' &&
+            !machines.some((machine) => machine.id === machineFilter) && (
+              <p className="warning" role="alert">
+                This PC is no longer available to your account.{' '}
+                <button onClick={() => setMachineFilter('all')}>View All PCs</button>
+              </p>
+            )}
           <div className="overview-machines" aria-label="PC connections">
-            {machines.map((machine) => (
-              <article className="info-card" key={machine.id}>
-                <strong>{machine.name}</strong>
-                <span>{error ? 'Connection not verified' : (machine.error ?? 'Online')}</span>
-                {machine.auth?.canExecute && (
+            {machines
+              .filter((machine) => machineFilter === 'all' || machine.id === machineFilter)
+              .map((machine) => (
+                <article className="info-card" key={machine.id}>
+                  <strong>{machine.name}</strong>
+                  <span>{error ? 'Connection not verified' : (machine.error ?? 'Online')}</span>
+                  {machine.auth?.canExecute && (
+                    <button
+                      disabled={!clientFor(machine).isAvailable()}
+                      onClick={() => {
+                        setSelected(null);
+                        setLaunch({ machineId: machine.id, target: {} });
+                      }}
+                    >
+                      New task on {machine.name}
+                    </button>
+                  )}
                   <button
                     disabled={!clientFor(machine).isAvailable()}
                     onClick={() => {
-                      setSelected(null);
-                      setLaunch({ machineId: machine.id, target: {} });
+                      setMachineFilter(machine.id);
+                      setSection('sessions');
                     }}
                   >
-                    New task on {machine.name}
+                    Sessions on {machine.name}
                   </button>
-                )}
-                <button
-                  disabled={!clientFor(machine).isAvailable()}
-                  onClick={() => {
-                    setMachineFilter(machine.id);
-                    setSection('sessions');
-                  }}
-                >
-                  Sessions on {machine.name}
-                </button>
-              </article>
-            ))}
+                </article>
+              ))}
           </div>
           {section === 'tasks' && (
             <LocationPicker
@@ -598,7 +695,7 @@ export function RemoteOverview({
               onChange={setTaskLocation}
             />
           )}
-          <div className="tasks-toolbar">
+          <div className="tasks-toolbar" hidden={section !== 'tasks'}>
             {section === 'tasks' && (
               <div className="view-tabs" aria-label="Task views">
                 {[
@@ -630,28 +727,13 @@ export function RemoteOverview({
                   />
                 </label>
               )}
-              <select
-                aria-label="Filter by PC"
-                value={machineFilter}
-                onChange={(event) => {
-                  setMachineFilter(event.target.value);
-                  setTaskLocation('');
-                }}
-              >
-                <option value="all">All PCs</option>
-                {machines.map((machine) => (
-                  <option value={machine.id} key={machine.id}>
-                    {machine.name}
-                  </option>
-                ))}
-              </select>
             </div>
           </div>
-          {section === 'tasks' ? (
+          <Activity mode={section === 'tasks' ? 'visible' : 'hidden'}>
             <>
               <div className="list-caption">
                 <span>
-                  {visible.length} monitored sessions across {machines.length} PCs
+                  {visible.length} monitored sessions · {workspaceName}
                 </span>
               </div>
               {machines.some((machine) => machine.snapshot?.tasksTruncated) && (
@@ -661,35 +743,40 @@ export function RemoteOverview({
                 </p>
               )}
               <div className="task-grid">
-                {visible.map(({ machine, task, collector, now, timeout }) => (
-                  <div
-                    className="remote-task"
+                {allEntries.map(({ machine, task, collector, now, timeout }) => (
+                  <Activity
                     key={`${machine.id}:${task.id}`}
-                    data-machine-id={machine.id}
+                    mode={visibleKeys.has(`${machine.id}:${task.id}`) ? 'visible' : 'hidden'}
                   >
-                    <div className="remote-task-origin">
-                      <strong>{machine.name}</strong>
-                      {(error || machine.error) && (
-                        <span>
-                          {machine.error ?? 'Connection interrupted'} · Last received{' '}
-                          {machine.receivedAt
-                            ? new Date(machine.receivedAt).toLocaleTimeString()
-                            : 'unknown'}
-                        </span>
-                      )}
+                    <div
+                      className="remote-task"
+                      key={`${machine.id}:${task.id}`}
+                      data-machine-id={machine.id}
+                    >
+                      <div className="remote-task-origin">
+                        <strong>{machine.name}</strong>
+                        {(error || machine.error) && (
+                          <span>
+                            {machine.error ?? 'Connection interrupted'} · Last received{' '}
+                            {machine.receivedAt
+                              ? new Date(machine.receivedAt).toLocaleTimeString()
+                              : 'unknown'}
+                          </span>
+                        )}
+                      </div>
+                      <ApiProvider value={clientFor(machine)}>
+                        <TaskCard
+                          task={{ ...task, machine: machine.name }}
+                          collector={machine.error || error ? undefined : collector}
+                          now={now}
+                          timeout={timeout}
+                          openDisabled={!clientFor(machine).isAvailable()}
+                          onOpen={() => void openTask(machine, task.id)}
+                          {...controls(machine, task)}
+                        />
+                      </ApiProvider>
                     </div>
-                    <ApiProvider value={clientFor(machine)}>
-                      <TaskCard
-                        task={{ ...task, machine: machine.name }}
-                        collector={machine.error || error ? undefined : collector}
-                        now={now}
-                        timeout={timeout}
-                        openDisabled={!clientFor(machine).isAvailable()}
-                        onOpen={() => void openTask(machine, task.id)}
-                        {...controls(machine, task)}
-                      />
-                    </ApiProvider>
-                  </div>
+                  </Activity>
                 ))}
               </div>
               {overview && visible.length === 0 && (
@@ -702,10 +789,15 @@ export function RemoteOverview({
                 </div>
               )}
             </>
-          ) : (
-            machines
-              .filter((machine) => machineFilter === 'all' || machine.id === machineFilter)
-              .map((machine) => (
+          </Activity>
+          <Activity mode={section === 'sessions' ? 'visible' : 'hidden'}>
+            {machines.map((machine) => (
+              <Activity
+                key={machine.id}
+                mode={
+                  machineFilter === 'all' || machine.id === machineFilter ? 'visible' : 'hidden'
+                }
+              >
                 <section className="account-sessions" key={machine.id}>
                   <h2>{machine.name}</h2>
                   {machine.snapshot && clientFor(machine).isAvailable() ? (
@@ -746,8 +838,9 @@ export function RemoteOverview({
                     <p className="warning">{machine.error ?? 'This PC is unavailable.'}</p>
                   )}
                 </section>
-              ))
-          )}
+              </Activity>
+            ))}
+          </Activity>
         </main>
       </div>
       {selectedMachine && selectedTask && (

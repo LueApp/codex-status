@@ -67,11 +67,12 @@ export function RunForm({
     requestId.current = crypto.randomUUID();
   });
   const rememberSettings = !!target.sessionId && !!auth.canRememberRunSettings;
+  const settingsLoaded = useRef(false);
   const [settingsReady, setSettingsReady] = useState(!rememberSettings),
     [settingsError, setSettingsError] = useState(''),
     [settingsRetry, setSettingsRetry] = useState(0);
   useEffect(() => {
-    if (!rememberSettings) return;
+    if (!rememberSettings || settingsLoaded.current) return;
     const abort = new AbortController();
     setSettingsReady(false);
     setSettingsError('');
@@ -89,6 +90,7 @@ export function RunForm({
         setSkipGitRepoCheck(saved?.skipGitRepoCheck ?? false);
         setSandbox(saved?.sandbox ?? 'workspace-write');
         setServiceTier(saved?.serviceTier ?? '');
+        settingsLoaded.current = true;
         setSettingsReady(true);
       })
       .catch(() => {
@@ -99,9 +101,11 @@ export function RunForm({
   }, [rememberSettings, target.sessionId, settingsRetry]);
   const cwd = cwdOverride ?? savedCwd;
   useEffect(() => {
-    dialog.current?.showModal();
+    const element = dialog.current;
+    element?.showModal();
     if (target.sessionId) promptInput.current?.focus();
     else form.current?.querySelector<HTMLInputElement>('[aria-label="Working directory"]')?.focus();
+    return () => element?.close();
   }, []);
   useEffect(() => {
     if (!record) return;

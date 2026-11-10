@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import packageJson from '../../package.json' with { type: 'json' };
-import { api, target, type AuthState } from './transport.js';
+import { type AuthState } from './transport.js';
+import { useApiClient } from './ApiContext.js';
 import { beginSetup, bridgeRequest, shellQuote } from './web2local.js';
 import { newerVersion } from './service-version.js';
 
@@ -13,6 +14,7 @@ export function ServiceUpdate({
   activeRuns: number;
   onUpdated: (auth: AuthState) => void;
 }) {
+  const { api, connectionScope, isLocalConnection } = useApiClient();
   const [siteVersion, setSiteVersion] = useState(packageJson.version);
   const [installed, setInstalled] = useState(auth.version ?? '');
   const [installerAvailable, setInstallerAvailable] = useState(false);
@@ -25,9 +27,9 @@ export function ServiceUpdate({
   const [error, setError] = useState('');
   const [log, setLog] = useState('');
   const abort = useRef<AbortController | null>(null);
-  const service = target();
+  const service = new URL(connectionScope()).origin;
   const url = new URL(service);
-  const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+  const local = isLocalConnection();
   const servicePort = Number(url.port);
   const updateAvailable = !!installed && newerVersion(siteVersion, installed);
   const updateRecommended = !installed;

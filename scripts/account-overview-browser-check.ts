@@ -108,18 +108,20 @@ try {
   await expect(second.getByRole('button', { name: 'Open Office PC', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'All PCs overview', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Your work, across PCs.' })).toBeVisible();
-  await expect(page.locator('.remote-task')).toHaveCount(2);
+  await expect(page.locator('.remote-task:visible')).toHaveCount(2);
   await expect(page.getByRole('button', { name: 'PC A session', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'PC B session', exact: true })).toBeVisible();
-  await page.getByLabel('Filter by PC', { exact: true }).selectOption(ids[1]);
-  await expect(page.locator('.remote-task')).toHaveCount(1);
+  await page
+    .getByRole('combobox', { name: 'Workspace', exact: true })
+    .selectOption('remote:' + ids[1]);
+  await expect(page.locator('.remote-task:visible')).toHaveCount(1);
   await expect(page.getByRole('button', { name: 'PC B session', exact: true })).toBeVisible();
-  await page.getByLabel('Filter by PC', { exact: true }).selectOption('all');
+  await page.getByRole('combobox', { name: 'Workspace', exact: true }).selectOption('all');
   await page.getByLabel('Search tasks', { exact: true }).fill('Office PC');
-  await expect(page.locator('.remote-task')).toHaveCount(1);
+  await expect(page.locator('.remote-task:visible')).toHaveCount(1);
   await page.getByLabel('Search tasks', { exact: true }).fill('');
   await page.reload();
-  await expect(page.locator('.remote-task')).toHaveCount(2);
+  await expect(page.locator('.remote-task:visible')).toHaveCount(2);
   mkdirSync('artifacts', { recursive: true });
   await page.screenshot({ path: 'artifacts/account-overview-desktop.png', fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
@@ -138,7 +140,7 @@ try {
   await expect(page.getByRole('dialog')).not.toContainText('Unique output from PC A');
   await expect(page.locator('.breadcrumb')).toContainText('All PCs');
   await page.getByRole('button', { name: 'Close details', exact: true }).click();
-  await expect(page.locator('.remote-task')).toHaveCount(2);
+  await expect(page.locator('.remote-task:visible')).toHaveCount(2);
   pcs[0].remote.stop();
   const offlineTask = page.locator(`.remote-task[data-machine-id="${ids[0]}"]`);
   await expect(offlineTask).toContainText('Offline · Last received', { timeout: 20000 });
@@ -163,7 +165,7 @@ try {
   );
   await expect(offlineTask).toHaveCount(0, { timeout: 20000 });
   expect((await post(relay.origin, '/auth/logout', {}, cookie)).status).toBe(200);
-  await expect(page.locator('.remote-task')).toHaveCount(0, { timeout: 20000 });
+  await expect(page.locator('.remote-task:visible')).toHaveCount(0, { timeout: 20000 });
   await expect(page.getByRole('alert')).toHaveText(/Sign in/);
   expect(errors).toEqual([]);
   console.log(

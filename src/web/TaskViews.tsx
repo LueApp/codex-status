@@ -525,7 +525,9 @@ export function TaskDetail({
     events: [],
   });
   useEffect(() => {
-    dialog.current?.showModal();
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
   }, []);
   useEffect(() => {
     const abort = new AbortController();

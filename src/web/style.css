@@ -2776,3 +2776,57 @@ pre.command {
 .desktop-notifications small {
   max-width: 100%;
 }
+/* One consistent workspace control in local and account dashboards. */
+[hidden] {
+  display: none !important;
+}
+.workspace-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.workspace-switcher label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.workspace-switcher-label {
+  font-size: 11px;
+  color: var(--muted, #64748b);
+}
+.workspace-switcher select {
+  max-width: min(320px, 65vw);
+  padding: 7px 28px 7px 10px;
+  border: 1px solid var(--border, #dbe1e8);
+  border-radius: 8px;
+  background: var(--surface, #fff);
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+}
+.workspace-switcher .warning {
+  flex-basis: 100%;
+  font-size: 12px;
+}
+.topbar .breadcrumb {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+@media (max-width: 640px) {
+  .topbar {
+    flex-wrap: wrap;
+    height: auto;
+    gap: 10px;
+    padding-top: 12px;
+    padding-bottom: 12px;
+  }
+  .workspace-switcher-label {
+    display: none;
+  }
+  .workspace-switcher select {
+    max-width: 60vw;
+  }
+}

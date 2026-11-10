@@ -4,6 +4,7 @@ export function recoverAuthentication(
   onAuth: (auth: AuthState) => void,
   onUnavailable: () => void,
   onMissing: () => void,
+  clientRequest: typeof request = request,
 ) {
   let stopped = false,
     active: AbortController | null = null,
@@ -16,7 +17,7 @@ export function recoverAuthentication(
     active = controller;
     startedAt = Date.now();
     try {
-      const response = await request('/api/auth', {
+      const response = await clientRequest('/api/auth', {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
       });
       if (stopped || controller.signal.aborted) return;

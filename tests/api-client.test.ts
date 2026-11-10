@@ -1,6 +1,82 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { remoteApiClient } from '../src/web/api-client.js';
+import { directApiClient, remoteApiClient } from '../src/web/api-client.js';
+import { sessionRenewalHeader } from '../src/shared/session.js';
+
+test('direct clients isolate destinations and credentials through delayed renewal and rejection', async (t) => {
+  const originalLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { origin: 'https://dashboard.test' },
+  });
+  t.after(() => {
+    if (originalLocation) Object.defineProperty(globalThis, 'location', originalLocation);
+    else Reflect.deleteProperty(globalThis, 'location');
+  });
+  let aToken = 'a-original',
+    bToken = 'b-original';
+  const a = directApiClient(
+    'http://127.0.0.1:4310',
+    () => aToken,
+    (value) => {
+      aToken = value;
+    },
+  );
+  const b = directApiClient(
+    'https://other-pc.test',
+    () => bToken,
+    (value) => {
+      bToken = value;
+    },
+  );
+  const calls: { url: string; headers: Headers; credentials?: RequestCredentials }[] = [];
+  let finish: (response: Response) => void = () => {};
+  t.mock.method(globalThis, 'fetch', (url: URL, options: RequestInit) => {
+    calls.push({
+      url: String(url),
+      headers: new Headers(options.headers),
+      credentials: options.credentials,
+    });
+    if (url.hostname === '127.0.0.1')
+      return new Promise<Response>((resolve) => {
+        finish = resolve;
+      });
+    return Promise.resolve(
+      Response.json({ ok: true }, { headers: { [sessionRenewalHeader]: 'b-renewed' } }),
+    );
+  });
+  const delayed = a.api('/api/uploads', { method: 'POST' });
+  await b.api('/api/executions', { method: 'POST', headers: { Authorization: 'a-original' } });
+  finish(Response.json({ ok: true }, { headers: { [sessionRenewalHeader]: 'a-renewed' } }));
+  await delayed;
+  assert.equal(aToken, 'a-renewed');
+  assert.equal(bToken, 'b-renewed');
+  const recheck = a.request('/api/events');
+  finish(Response.json({ error: 'Recheck authentication' }, { status: 401 }));
+  assert.equal((await recheck).status, 401);
+  assert.equal(
+    aToken,
+    'a-renewed',
+    'A stream must allow auth rechecking before discarding the login',
+  );
+  assert.deepEqual(
+    calls
+      .slice(0, 2)
+      .map((call) => [call.url, call.headers.get('Authorization'), call.credentials]),
+    [
+      ['http://127.0.0.1:4310/api/uploads', 'Bearer a-original', 'omit'],
+      ['https://other-pc.test/api/executions', 'Bearer b-original', 'omit'],
+    ],
+  );
+  const rejected = a.api('/api/auth');
+  aToken = 'a-new-login';
+  finish(Response.json({ error: 'Expired' }, { status: 401 }));
+  await assert.rejects(rejected, /Expired/);
+  assert.equal(aToken, 'a-new-login');
+  assert.equal(bToken, 'b-renewed');
+  assert.equal(a.isLocalConnection(), true);
+  await assert.rejects(a.api('/api/../auth/logout'), /Invalid machine API path/);
+});
 
 test('PC-scoped clients keep requests, retries and credentials on their original device', async (t) => {
   const requests: { url: string; options: RequestInit }[] = [];

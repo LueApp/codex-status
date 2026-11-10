@@ -1,4 +1,4 @@
-import { api, setSession, setTarget, type AuthState } from './transport.js';
+import { directClient, setSessionFor, selectDirectMachine, type AuthState } from './transport.js';
 export const sha256 = async (value: string) =>
   Array.from(
     new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))),
@@ -47,7 +47,8 @@ export async function beginSetup(options: {
       b.toString(16).padStart(2, '0'),
     ).join(''),
     hash = await sha256(secret);
-  setTarget(`http://127.0.0.1:${servicePort}`);
+  const address = `http://127.0.0.1:${servicePort}`;
+  const { api } = directClient(address);
   const source =
     mode === 'start'
       ? `#!/usr/bin/env bash\nset -euo pipefail\nnode "$HOME/.local/lib/codex-status/scripts/configure-machine.mjs" ${shellQuote(location.origin)} '' ${shellQuote(hash)}\nsystemctl --user start codex-status.service codex-status-collector.service\n`
@@ -93,9 +94,10 @@ export async function beginSetup(options: {
         body: JSON.stringify({ secret }),
         signal: AbortSignal.any([signal, AbortSignal.timeout(2500)]),
       });
-      setSession(paired.session);
+      setSessionFor(address, paired.session);
       const auth = await api<AuthState>('/api/auth');
       if (auth.authenticated && !signal.aborted) {
+        selectDirectMachine(address);
         onConnected(auth);
         return;
       }

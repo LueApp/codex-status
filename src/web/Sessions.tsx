@@ -36,7 +36,9 @@ function SessionHistory({
   const [copied, setCopied] = useState(false);
   const folding = useExchangeFolding();
   useEffect(() => {
-    dialog.current?.showModal();
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
   }, []);
   useEffect(() => {
     const abort = new AbortController();

@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  api,
-  setTarget,
-  setSession,
+  connectDirect,
   savedConnections,
   rememberConnection,
   target,
@@ -328,21 +326,9 @@ export function Landing({
               setErrorArea('connect');
               setError('');
               setBusy(true);
+              abort.current = new AbortController();
               try {
-                setTarget(address.trim());
-                if (password) {
-                  const session = await api<{ session: string }>('/api/login', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ password }),
-                  });
-                  setSession(session.session);
-                }
-                const auth = await api<AuthState>('/api/auth');
-                if (!auth.authenticated)
-                  throw new Error(
-                    'Enter this service’s dashboard password or pair it with web2local.',
-                  );
+                const auth = await connectDirect(address.trim(), password, abort.current.signal);
                 setPassword('');
                 connected(auth);
               } catch (cause) {

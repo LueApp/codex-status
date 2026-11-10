@@ -1,6 +1,6 @@
 import { serviceOrigin } from '../shared/connection.js';
 import { sessionRenewalHeader } from '../shared/session.js';
-import { remoteApiClient } from './api-client.js';
+import { directApiClient, remoteApiClient, type ApiClient } from './api-client.js';
 const activeTargetKey = 'codex-status-active-target';
 const sessionKey = (origin: string) => `codex-status-session:${origin}`;
 let base = typeof location === 'undefined' ? 'http://localhost' : location.origin,
@@ -37,6 +37,61 @@ export function selectRemoteMachine(id: string) {
   }
 }
 export const target = () => base;
+export const selectedRemoteMachine = () => remoteDevices.get(base);
+export function directClient(address: string) {
+  const origin = serviceOrigin(address);
+  return directApiClient(
+    origin,
+    () => {
+      try {
+        return tokens.get(origin) ?? sessionStorage.getItem(sessionKey(origin)) ?? '';
+      } catch {
+        return tokens.get(origin) ?? '';
+      }
+    },
+    (value) => setSessionFor(origin, value),
+  );
+}
+export function setSessionFor(address: string, value: string) {
+  const origin = serviceOrigin(address);
+  if (value) tokens.set(origin, value);
+  else tokens.delete(origin);
+  if (base === origin && !remoteDevices.has(base)) token = value;
+  try {
+    if (value) sessionStorage.setItem(sessionKey(origin), value);
+    else sessionStorage.removeItem(sessionKey(origin));
+  } catch {
+    /* Optional. */
+  }
+}
+export const captureClient = () => {
+  const device = remoteDevices.get(base);
+  return device ? remoteApiClient(base, device) : directClient(base);
+};
+export function selectDirectMachine(address: string) {
+  setTarget(address);
+  clearRemoteBinding();
+}
+export async function connectDirect(address: string, password = '', signal?: AbortSignal) {
+  const client = directClient(address);
+  const requestSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : undefined;
+  if (password) {
+    const result = await client.api<{ session: string }>('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+      signal: requestSignal,
+    });
+    // Save credentials for this address without changing the active workspace.
+    setSessionFor(address, result.session);
+  }
+  const auth = await client.api<AuthState>('/api/auth', { signal: requestSignal });
+  if (!auth.authenticated) throw new Error('Sign in to this service from Manage connections.');
+  signal?.throwIfAborted();
+  selectDirectMachine(address);
+  rememberConnection(address, auth.machine ?? '');
+  return auth;
+}
 export const canPreview = () => remoteDevices.has(base);
 export const openPreview = (url: string) => {
   const device = remoteDevices.get(base);
@@ -100,8 +155,19 @@ export function rememberConnection(address: string, label = '') {
 }
 export function savedConnections(): { address: string; label: string }[] {
   try {
-    return JSON.parse(localStorage.getItem('codex-status-connections') ?? '[]').filter(
-      (v: any) => typeof v.address === 'string',
+    return JSON.parse(localStorage.getItem('codex-status-connections') ?? '[]').flatMap(
+      (v: any) => {
+        try {
+          return [
+            {
+              address: serviceOrigin(v.address),
+              label: typeof v.label === 'string' ? v.label : '',
+            },
+          ];
+        } catch {
+          return [];
+        }
+      },
     );
   } catch {
     return [];
@@ -177,9 +243,12 @@ export function subscribe(
   onState: (state: string) => void,
   onAuthLost: () => void,
   backgroundUpdates = false,
+  client?: ApiClient,
+  remote = remoteDevices.has(base),
 ) {
-  if (remoteDevices.has(base))
-    return subscribeRemote(onEvent, onState, onAuthLost, backgroundUpdates);
+  const clientRequest = client?.request ?? captureClient().request;
+  if (remote)
+    return subscribeRemote(onEvent, onState, onAuthLost, backgroundUpdates, clientRequest);
   let stopped = false,
     active: AbortController | null = null,
     lastMessage = Date.now(),
@@ -199,7 +268,7 @@ export function subscribe(
     lastMessage = Date.now();
     try {
       if (!navigator.onLine) throw new Error('Offline');
-      const response = await request('/api/events', {
+      const response = await clientRequest('/api/events', {
         headers: { Accept: 'text/event-stream' },
         signal: controller.signal,
       });
@@ -285,6 +354,7 @@ function subscribeRemote(
   onState: (state: string) => void,
   onAuthLost: () => void,
   backgroundUpdates: boolean,
+  clientRequest: ApiClient['request'],
 ) {
   let stopped = false,
     active: AbortController | null = null,
@@ -302,7 +372,7 @@ function subscribeRemote(
     active = controller;
     let nextDelay = 5000;
     try {
-      const response = await request('/api/snapshot', {
+      const response = await clientRequest('/api/snapshot', {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
       });
       if ([401, 403, 404].includes(response.status)) {
