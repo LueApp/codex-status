@@ -1,6 +1,6 @@
 {
   "name": "codex-status",
-  "version": "0.13.1",
+  "version": "0.13.2",
   "private": true,
   "type": "module",
   "engines": {
@@ -29,13 +29,14 @@
     "site:build": "npm run build && node scripts/build-site.mjs",
     "site:dev": "npm run site:build && node scripts/preview-site.mjs",
     "test:site": "node --import tsx scripts/site-browser-check.ts",
-    "posttest:site": "npm run test:remote && npm run test:account-overview && npm run test:account-actions && npm run test:previews",
+    "posttest:site": "npm run test:remote && npm run test:account-overview && npm run test:account-actions && npm run test:previews && npm run test:history",
     "test:distribution": "node --import tsx scripts/distribution-check.ts",
     "demo": "node --env-file=.env --import tsx scripts/demo.ts",
     "test:remote": "node --import tsx scripts/remote-browser-check.ts",
     "test:account-overview": "node --import tsx scripts/account-overview-browser-check.ts",
     "test:account-actions": "node --import tsx scripts/account-actions-browser-check.ts",
     "test:previews": "node --import tsx scripts/preview-browser-check.ts",
+    "test:history": "node --import tsx scripts/history-browser-check.ts",
     "deploy:cloudflare": "node scripts/deploy-cloudflare.mjs",
     "test:non-git": "node --import tsx scripts/smoke-non-git.ts"
   },

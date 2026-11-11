@@ -66,6 +66,11 @@ if (args[0] === 'app-server') {
     }
     if (request.id === undefined) return;
     const params = request.params ?? {};
+    if (process.env.CODEX_STATUS_FIXTURE_RPC_LOG)
+      fs.appendFileSync(
+        process.env.CODEX_STATUS_FIXTURE_RPC_LOG,
+        JSON.stringify({ method: request.method, params }) + '\n',
+      );
     switch (request.method) {
       case 'initialize':
         respond(request, {});
@@ -98,7 +103,17 @@ if (args[0] === 'app-server') {
         break;
       case 'thread/read':
         respond(request, {
-          thread: { id: params.threadId, cwd, name: 'Fixture saved session', turns: [] },
+          thread: {
+            id: params.threadId,
+            cwd,
+            name: 'Fixture saved session',
+            turns:
+              params.includeTurns && process.env.CODEX_STATUS_FIXTURE_HISTORY_FILE
+                ? (JSON.parse(
+                    fs.readFileSync(process.env.CODEX_STATUS_FIXTURE_HISTORY_FILE, 'utf8'),
+                  )[params.threadId] ?? [])
+                : [],
+          },
         });
         break;
       case 'thread/start':

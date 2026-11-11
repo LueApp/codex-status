@@ -57,6 +57,53 @@ test('catalog reader rejects control methods', async () => {
   await assert.rejects(() => reader.request('thread/resume' as never, {}), /Read-only/);
   await assert.rejects(() => reader.request('turn/start' as never, {}), /Read-only/);
 });
+test('a monitored thread can load history before catalog sync without crossing collectors', () => {
+  const store = new Store(':memory:'),
+    catalog = new SessionStore(store);
+  const taskId = randomUUID(),
+    sessionId = randomUUID();
+  try {
+    store.ingest('one', [
+      {
+        version: 1,
+        id: randomUUID(),
+        taskId,
+        seq: 1,
+        at: new Date().toISOString(),
+        data: {
+          kind: 'created',
+          title: 'Resumed task',
+          objective: 'Continue',
+          project: 'project',
+          machine: 'PC',
+          demo: false,
+        },
+      },
+      {
+        version: 1,
+        id: randomUUID(),
+        taskId,
+        seq: 2,
+        at: new Date().toISOString(),
+        data: { kind: 'thread', threadId: sessionId },
+      },
+    ]);
+    assert.equal(catalog.list('', '', 'all', null).total, 0);
+    assert.equal(catalog.requestHistory('two', sessionId, { turn: 0, item: 0 }), null);
+    assert.equal(catalog.requestHistory('one', randomUUID(), { turn: 0, item: 0 }), null);
+    const job = catalog.requestHistory('one', sessionId, { turn: 0, item: 0 });
+    assert.ok(job);
+    assert.equal(catalog.poll('two').length, 0);
+    assert.equal(catalog.poll('one')[0].sessionId, sessionId);
+    assert.equal(
+      store.snapshot(35000).tasks.length,
+      1,
+      'History reads must not create or resume tasks',
+    );
+  } finally {
+    store.close();
+  }
+});
 test('catalog pagination includes more than 500 sessions, all sources and archived rows without inventing live status', () => {
   const store = new Store(':memory:'),
     catalog = new SessionStore(store),

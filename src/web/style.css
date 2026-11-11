@@ -964,6 +964,8 @@ p {
 }
 .detail-tabs {
   display: flex;
+  overflow-x: auto;
+  scrollbar-width: none;
   min-height: 44px;
   gap: 12px;
   border-bottom: 1px solid var(--line);
@@ -974,6 +976,8 @@ p {
   z-index: 1;
 }
 .detail-tabs button {
+  flex: 0 0 auto;
+  white-space: nowrap;
   font-size: 12px;
   text-transform: capitalize;
   padding: 12px 7px;
@@ -987,7 +991,8 @@ p {
 .timeline {
   padding: 15px 30px;
 }
-.detail-tabs + .timeline {
+.detail-tabs + .timeline,
+.detail-tabs + .conversation-history {
   --exchange-nav-offset: 44px;
 }
 .timeline-caption {

@@ -141,7 +141,14 @@ export class SessionStore {
     const db = this.store.db,
       now = Date.now();
     db.prepare('DELETE FROM history_jobs WHERE created<?').run(now - 10 * 60000);
-    if (!db.prepare('SELECT id FROM sessions WHERE collector=? AND id=?').get(collector, session))
+    if (
+      !db.prepare('SELECT id FROM sessions WHERE collector=? AND id=?').get(collector, session) &&
+      !db
+        .prepare(
+          "SELECT id FROM tasks WHERE collector=? AND json_extract(json,'$.threadId')=? LIMIT 1",
+        )
+        .get(collector, session)
+    )
       return null;
     const encoded = JSON.stringify(cursor);
     const existing = db

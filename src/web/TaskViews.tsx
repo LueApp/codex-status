@@ -16,6 +16,7 @@ import { StopButton } from './StopButton.js';
 import { SteerButton, SteerForm } from './SteerButton.js';
 import { reviewAction } from './task-actions.js';
 import { ModelSettings, settingsSummary } from './ModelSettings.js';
+import { ConversationHistory } from './ConversationHistory.js';
 
 const labels: Record<Status, string> = {
   running: 'In progress',
@@ -530,6 +531,7 @@ export function TaskDetail({
     return () => element?.close();
   }, []);
   useEffect(() => {
+    if (tab === 'conversation') return;
     const abort = new AbortController();
     setLoading(true);
     setError('');
@@ -743,7 +745,13 @@ export function TaskDetail({
             )}
           </section>
           <div className="detail-tabs" role="tablist" aria-label="Event type">
-            {['timeline', 'commands', 'files', 'errors'].map((t) => (
+            {[
+              'timeline',
+              ...(task.threadId && !task.demo ? ['conversation'] : []),
+              'commands',
+              'files',
+              'errors',
+            ].map((t) => (
               <button
                 key={t}
                 role="tab"
@@ -755,108 +763,125 @@ export function TaskDetail({
                   setPage(null);
                 }}
               >
-                {t}
+                {t === 'conversation' ? 'Conversation history' : t}
               </button>
             ))}
           </div>
-          <div className="timeline" aria-busy={loading}>
-            {error && <p className="warning">{error}</p>}
-            {page?.omitted ? (
-              <p className="muted">
-                {page.omitted} older event payloads expired under retention limits.
-              </p>
-            ) : null}
-            <div className="timeline-toolbar">
-              <p className="timeline-caption">
-                Newest first ·{' '}
-                {tab === 'timeline'
-                  ? 'One group per request · activity inside each group is oldest first'
-                  : 'Filtered within this page of events'}
-              </p>
-              {tab === 'timeline' && (
-                <FoldingControls setAll={folding.setAll} disabled={!exchanges.length} />
+          {tab === 'conversation' && task.threadId ? (
+            <ConversationHistory
+              key={`${task.collectorId}:${task.threadId}`}
+              collectorId={task.collectorId}
+              sessionId={task.threadId}
+            />
+          ) : (
+            <div className="timeline" aria-busy={loading}>
+              {tab === 'timeline' && task.threadId && !task.demo && (
+                <p className="muted">
+                  This timeline shows activity recorded by Codex Status.{' '}
+                  <button onClick={() => setTab('conversation')}>Read previous conversation</button>{' '}
+                  to see saved messages from this session.
+                </p>
+              )}
+              {error && <p className="warning">{error}</p>}
+              {page?.omitted ? (
+                <p className="muted">
+                  {page.omitted} older event payloads expired under retention limits.
+                </p>
+              ) : null}
+              <div className="timeline-toolbar">
+                <p className="timeline-caption">
+                  Newest first ·{' '}
+                  {tab === 'timeline'
+                    ? 'One group per request · activity inside each group is oldest first'
+                    : 'Filtered within this page of events'}
+                </p>
+                {tab === 'timeline' && (
+                  <FoldingControls setAll={folding.setAll} disabled={!exchanges.length} />
+                )}
+              </div>
+              {tab === 'timeline'
+                ? exchanges.map((exchange) => {
+                    const replies = exchange.entries.filter(
+                      (event) => event.data.kind === 'progress',
+                    );
+                    const latest = replies.at(-1)?.data;
+                    const lastActivity = exchange.entries.findLast(
+                      (event) =>
+                        !['created', 'user-message', 'turn-ended', 'run-ended'].includes(
+                          event.data.kind,
+                        ),
+                    );
+                    const counts = `${replies.length} replies · ${exchange.entries.filter((event) => event.data.kind === 'command').length} command events · ${exchange.entries.filter((event) => event.data.kind === 'files').length} file updates`;
+                    return (
+                      <RequestExchange
+                        key={exchange.id}
+                        request={exchange.request}
+                        at={exchange.at}
+                        summary={latest?.kind === 'progress' ? latest.text : undefined}
+                        hasActivity={!!lastActivity}
+                        counts={counts}
+                        folded={folding.isFolded(exchange.id)}
+                        onToggle={() => folding.toggle(exchange.id)}
+                      >
+                        {exchange.request && (
+                          <article className="timeline-event request">
+                            <div className="event-meta">
+                              <span>You · request</span>
+                            </div>
+                            <Markdown>{exchange.request}</Markdown>
+                          </article>
+                        )}
+                        {exchange.entries
+                          .filter(
+                            (event) =>
+                              event.data.kind !== 'created' && event.id !== exchange.requestEventId,
+                          )
+                          .map((event) => (
+                            <article
+                              className={`timeline-event ${event.data.kind}`}
+                              key={event.id}
+                              data-last-activity={event === lastActivity || undefined}
+                              tabIndex={event === lastActivity ? -1 : undefined}
+                            >
+                              <div className="event-meta">
+                                <span>{eventLabel(event)}</span>
+                                <time dateTime={event.at}>
+                                  {new Date(event.at).toLocaleString()}
+                                </time>
+                              </div>
+                              <EventContent e={event} />
+                            </article>
+                          ))}
+                      </RequestExchange>
+                    );
+                  })
+                : visible?.map((event) => (
+                    <article className={`timeline-event ${event.data.kind}`} key={event.id}>
+                      <div className="event-meta">
+                        <span>{eventLabel(event)}</span>
+                        <time dateTime={event.at}>{new Date(event.at).toLocaleString()}</time>
+                      </div>
+                      <EventContent e={event} />
+                    </article>
+                  ))}
+              {visible?.length === 0 && (
+                <p className="empty-mini">No {tab === 'timeline' ? 'events' : tab} on this page.</p>
+              )}
+              {tab !== 'timeline' && (
+                <div className="pagination">
+                  <button disabled={before === null || loading} onClick={() => setBefore(null)}>
+                    Latest events
+                  </button>
+                  <button
+                    disabled={!page?.nextCursor || loading}
+                    onClick={() => setBefore(page!.nextCursor)}
+                  >
+                    Older events <Icon name="chevron" size={14} />
+                  </button>
+                </div>
               )}
             </div>
-            {tab === 'timeline'
-              ? exchanges.map((exchange) => {
-                  const replies = exchange.entries.filter(
-                    (event) => event.data.kind === 'progress',
-                  );
-                  const latest = replies.at(-1)?.data;
-                  const lastActivity = exchange.entries.findLast(
-                    (event) =>
-                      !['created', 'user-message', 'turn-ended', 'run-ended'].includes(
-                        event.data.kind,
-                      ),
-                  );
-                  const counts = `${replies.length} replies · ${exchange.entries.filter((event) => event.data.kind === 'command').length} command events · ${exchange.entries.filter((event) => event.data.kind === 'files').length} file updates`;
-                  return (
-                    <RequestExchange
-                      key={exchange.id}
-                      request={exchange.request}
-                      at={exchange.at}
-                      summary={latest?.kind === 'progress' ? latest.text : undefined}
-                      hasActivity={!!lastActivity}
-                      counts={counts}
-                      folded={folding.isFolded(exchange.id)}
-                      onToggle={() => folding.toggle(exchange.id)}
-                    >
-                      {exchange.request && (
-                        <article className="timeline-event request">
-                          <div className="event-meta">
-                            <span>You · request</span>
-                          </div>
-                          <Markdown>{exchange.request}</Markdown>
-                        </article>
-                      )}
-                      {exchange.entries
-                        .filter(
-                          (event) =>
-                            event.data.kind !== 'created' && event.id !== exchange.requestEventId,
-                        )
-                        .map((event) => (
-                          <article
-                            className={`timeline-event ${event.data.kind}`}
-                            key={event.id}
-                            data-last-activity={event === lastActivity || undefined}
-                            tabIndex={event === lastActivity ? -1 : undefined}
-                          >
-                            <div className="event-meta">
-                              <span>{eventLabel(event)}</span>
-                              <time dateTime={event.at}>{new Date(event.at).toLocaleString()}</time>
-                            </div>
-                            <EventContent e={event} />
-                          </article>
-                        ))}
-                    </RequestExchange>
-                  );
-                })
-              : visible?.map((event) => (
-                  <article className={`timeline-event ${event.data.kind}`} key={event.id}>
-                    <div className="event-meta">
-                      <span>{eventLabel(event)}</span>
-                      <time dateTime={event.at}>{new Date(event.at).toLocaleString()}</time>
-                    </div>
-                    <EventContent e={event} />
-                  </article>
-                ))}
-            {visible?.length === 0 && (
-              <p className="empty-mini">No {tab === 'timeline' ? 'events' : tab} on this page.</p>
-            )}
-            {tab !== 'timeline' && (
-              <div className="pagination">
-                <button disabled={before === null || loading} onClick={() => setBefore(null)}>
-                  Latest events
-                </button>
-                <button
-                  disabled={!page?.nextCursor || loading}
-                  onClick={() => setBefore(page!.nextCursor)}
-                >
-                  Older events <Icon name="chevron" size={14} />
-                </button>
-              </div>
-            )}
-          </div>
+          )}
           <p className="detail-footnote">
             Task ID <code>{task.id}</code>
             <br />

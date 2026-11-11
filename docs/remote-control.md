@@ -30,6 +30,10 @@ The combined view refreshes every ten seconds while visible. Hidden tabs pause u
 
 ## What remote users can do
 
+Open **View details → Conversation history** (or **Read previous conversation** in the timeline) to read the saved discussion, including messages from before Codex Status started monitoring that session. The timeline shows monitored activity; the history tab reads the original session from its PC. **Load older activity** retrieves earlier pages and **Refresh history** fetches the latest saved messages. The same reader is available under **Sessions → View session**, including in All PCs. Reading history never starts or resumes a Codex run.
+
+History stays tied to its original PC and collector, even when session IDs match on different PCs. Failed reads show **Retry history** and keep already loaded pages. The source PC and collector must be online; deleted or ephemeral sessions have no stored conversation to retrieve. Service **0.13.2+** also permits reading a known monitored thread before its next session catalog sync. Update after active runs finish.
+
 Use **Workspace** at the top of either dashboard to switch directly between a saved local/direct connection, **All PCs**, and a paired PC. A paired PC uses the same account workspace as All PCs, narrowed to that PC. **Manage connections** opens setup and naming tools; **Back to dashboard** returns to the previous workspace. Browser Back/Forward also follows workspace changes.
 
 Switching local/account views preserves their search, filters, open details, and drafts in the current tab. Overview/Sessions navigation and account PC filtering preserve unsent live-input text too. Hidden views pause their subscriptions. Refreshing the browser restores the selected workspace but clears temporary drafts. Failed connection or installer attempts leave the previous target selected, and pending requests remain bound to the PC where they began.

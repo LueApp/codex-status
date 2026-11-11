@@ -531,7 +531,14 @@ export async function buildApp(config: AppConfig) {
         body.cursor,
         body.refresh,
       );
-      return job ?? reply.code(404).send({ error: 'Session not found in the catalog' });
+      return (
+        job ??
+        reply
+          .code(404)
+          .send({
+            error: 'Session not found for this collector. Refresh the session list and try again.',
+          })
+      );
     } catch {
       return reply.code(429).send({ error: 'Too many history requests; try again later' });
     }
