@@ -128,6 +128,7 @@ try {
   }
   const [a, b] = pcs;
   const localOrigin = `http://127.0.0.1:${(a.pc.app.server.address() as { port: number }).port}`;
+  await post(relay.origin, `/remote/machines/${a.id}/rename`, { name: 'Office PC' }, cookie);
   const unavailableOrigin = 'http://127.0.0.1:43211';
   const context = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
   await context.addCookies([
@@ -179,6 +180,13 @@ try {
   const cardB = page.locator(`.remote-task[data-machine-id="${b.id}"]:visible`).first();
   await expect(cardA.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled();
   await expect(cardB.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled();
+  await expect(cardA).toContainText('Office PC');
+  await expect(cardA.locator('.remote-task-origin')).toContainText('Local');
+  await expect(
+    page
+      .getByRole('combobox', { name: 'Workspace', exact: true })
+      .locator(`option[value="remote:${a.id}"]`),
+  ).toHaveText('Office PC · Local');
   await cardA.getByRole('button', { name: 'Send live input', exact: true }).click();
   await cardA.getByLabel('Live input for current Codex turn').fill('Account draft stays on A');
   await page.getByRole('button', { name: 'Sessions', exact: true }).click();
@@ -207,7 +215,7 @@ try {
   await expect(cardB).toBeVisible();
   await page
     .getByRole('combobox', { name: 'Workspace', exact: true })
-    .selectOption('direct:' + localOrigin);
+    .selectOption('remote:' + a.id);
   await expect(page.getByRole('textbox', { name: 'Search tasks', exact: true })).toHaveValue(
     'PC A live',
   );
@@ -273,7 +281,7 @@ try {
   await cancelledSwitch;
   releaseSwitch();
   await expect(page.getByRole('combobox', { name: 'Workspace', exact: true })).toHaveValue(
-    'direct:' + localOrigin,
+    'remote:' + a.id,
   );
   await page.goForward();
   await expect(page.getByRole('combobox', { name: 'Workspace', exact: true })).toHaveValue('all');
@@ -374,7 +382,7 @@ try {
   await page.getByLabel('Reasoning level', { exact: true }).selectOption('high');
   await page.goBack();
   await expect(page.getByRole('combobox', { name: 'Workspace', exact: true })).toHaveValue(
-    'direct:' + localOrigin,
+    'remote:' + a.id,
   );
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.goForward();
@@ -405,7 +413,7 @@ try {
   await until(() => a.pc.store.task(a.taskId)?.status === 'stopped', 'A did not stop');
   expect(calls.filter((call) => call.url.endsWith('/stop')).map((call) => call.url)).toEqual([
     `${relay.origin}/remote/machines/${b.id}/api/executions/${executionId}/stop`,
-    `${relay.origin}/remote/machines/${a.id}/api/executions/${executionId}/stop`,
+    `${localOrigin}/api/executions/${executionId}/stop`,
   ]);
   mkdirSync('artifacts', { recursive: true });
   await page.screenshot({ path: 'artifacts/account-actions-desktop.png', fullPage: true });

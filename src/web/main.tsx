@@ -61,6 +61,7 @@ function App() {
   });
   const [accountVisited, setAccountVisited] = useState(allPCs);
   const [auth, setAuth] = useState<AuthState | null>(null);
+  const [matchedLocalName, setMatchedLocalName] = useState<string | undefined>();
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [desktopNotifications, setDesktopNotifications] = useState(notificationsEnabled);
   const [focusReading, setFocusReading] = useState(focusReadingEnabled);
@@ -88,6 +89,14 @@ function App() {
   const [connectionVersion, setConnectionVersion] = useState(0);
   const client = useMemo(() => directClient(previousTarget.current), [connectionVersion]);
   const { api } = client;
+  const displayClient = useMemo(
+    () => ({
+      ...client,
+      machineName: matchedLocalName,
+      connectionLabel: `${matchedLocalName ?? auth?.machine ?? 'Local service'} · ${client.isLocalConnection() ? 'Local connection' : 'Direct connection'}`,
+    }),
+    [client, matchedLocalName, auth?.machine],
+  );
   const [authCheckVersion, setAuthCheckVersion] = useState(0);
   const [launch, setLaunch] = useState<ResumeTarget | null>(null);
   const [replySentAt, setReplySentAt] = useState(0);
@@ -208,8 +217,13 @@ function App() {
   const navigation: WorkspaceNavigation = {
     local:
       auth?.authenticated && !auth.remote
-        ? { address: previousTarget.current, name: auth.machine ?? 'This PC' }
+        ? {
+            address: previousTarget.current,
+            name: auth.machine ?? 'Local service',
+            identity: auth.accountMachine,
+          }
         : undefined,
+    onLocalName: setMatchedLocalName,
     onManage: manageConnections,
     onDirect: async (address, writeHistory = true) => {
       navigationAbort.current?.abort();
@@ -291,6 +305,7 @@ function App() {
     selectAccountOverview(false);
     setAllPCs(false);
     previousTarget.current = target();
+    setMatchedLocalName(undefined);
     window.scrollTo(0, 0);
     setSection(remoteSetup ? 'machines' : 'tasks');
     setView('active');
@@ -497,7 +512,7 @@ function App() {
     <>
       {otherWorkspaces}
       <Activity mode={!allPCs && !showSetup ? 'visible' : 'hidden'}>
-        <ApiProvider value={client}>
+        <ApiProvider value={displayClient}>
           <div className={`app-shell${focusReading ? ' focus-reading' : ''}`}>
             <aside className="sidebar">
               <a
@@ -925,7 +940,9 @@ function App() {
                 </Activity>
                 {section === 'machines' ? (
                   <div className="machine-grid">
-                    {auth.canManageRemote && <RemotePanel supported={!!auth.canPairAccounts} />}
+                    {auth.canManageRemote && (
+                      <RemotePanel supported={!!auth.canPairAccounts} onChanged={checkAuth} />
+                    )}
                     {auth.remote && (
                       <article className="info-card">
                         <h2>Connected remotely</h2>

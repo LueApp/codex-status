@@ -64,3 +64,9 @@ export interface RemoteOwner {
   id: string;
   login: string;
 }
+export interface AccountMachineIdentity {
+  id: string;
+  relayUrl: string;
+  ownerId: string;
+}
+export const expectedMachineHeader = 'X-Codex-Expected-Machine';

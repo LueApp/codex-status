@@ -191,11 +191,40 @@ try {
   });
   await page.getByRole('button', { name: 'Close details', exact: true }).click();
   await page.getByRole('combobox', { name: 'Workspace', exact: true }).selectOption('all');
+  const localCard = page.locator(`.remote-task[data-machine-id="${a.id}"]`);
+  await expect(localCard.locator('.remote-task-origin')).toContainText('Local');
+  await expect(
+    page
+      .getByRole('combobox', { name: 'Workspace', exact: true })
+      .locator(`option[value="direct:${a.origin}"]`),
+  ).toHaveCount(0);
+  a.pc.remote.stop();
+  await localCard.getByRole('button', { name: 'View details', exact: true }).click();
+  await expect(page.getByRole('dialog').locator('.connection-route')).toHaveText(
+    'PC A · Local connection',
+  );
+  const localReadsBefore = calls.filter(
+    (call) => call.url === a.origin + '/api/sessions/history',
+  ).length;
+  await page.getByRole('button', { name: 'Read previous conversation', exact: true }).click();
+  await expect(page.getByRole('dialog')).toContainText('PC A previous answer 24', {
+    timeout: 15000,
+  });
+  expect(
+    calls.filter((call) => call.url === a.origin + '/api/sessions/history').length,
+  ).toBeGreaterThan(localReadsBefore);
+  expect(
+    calls.some((call) => call.url.includes(`/remote/machines/${a.id}/api/sessions/history`)),
+  ).toBe(false);
+  await page.getByRole('button', { name: 'Close details', exact: true }).click();
   await page
     .locator(`.remote-task[data-machine-id="${b.id}"]`)
     .getByRole('button', { name: 'View details', exact: true })
     .click();
   await expect(page.getByRole('dialog')).toContainText('Current monitored message on PC B');
+  await expect(page.getByRole('dialog').locator('.connection-route')).toHaveText(
+    'PC B · Remote connection',
+  );
   await page.getByRole('button', { name: 'Read previous conversation', exact: true }).click();
   await expect(page.getByRole('dialog')).toContainText('PC B previous answer 24', {
     timeout: 15000,
@@ -207,7 +236,7 @@ try {
   });
   await page.goBack();
   await expect(page.getByRole('combobox', { name: 'Workspace', exact: true })).toHaveValue(
-    'direct:' + a.origin,
+    'remote:' + a.id,
   );
   await page.goForward();
   await expect(page.getByRole('dialog')).toContainText('PC B previous question 0', {

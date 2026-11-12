@@ -1,6 +1,7 @@
 import { serviceOrigin } from '../shared/connection.js';
 import { sessionRenewalHeader } from '../shared/session.js';
 import { directApiClient, remoteApiClient, type ApiClient } from './api-client.js';
+import type { AccountMachineIdentity } from '../shared/remote.js';
 const activeTargetKey = 'codex-status-active-target';
 const sessionKey = (origin: string) => `codex-status-session:${origin}`;
 let base = typeof location === 'undefined' ? 'http://localhost' : location.origin,
@@ -219,6 +220,7 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
   return body;
 }
 export interface AuthState {
+  accountMachine?: AccountMachineIdentity;
   canPreview?: boolean;
   authenticated: boolean;
   mode: string;

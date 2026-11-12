@@ -23,6 +23,7 @@ function SessionHistory({
   onTask: (id: string) => void;
   onResume?: () => void;
 }) {
+  const { connectionLabel, machineName } = useApiClient();
   const dialog = useRef<HTMLDialogElement>(null);
   const [page, setPage] = useState<HistoryPage | null>(null);
   const [error, setError] = useState('');
@@ -46,12 +47,13 @@ function SessionHistory({
       <div className="detail-shell">
         <header className="detail-header">
           <div className="detail-top">
-            <span className="eyebrow">SAVED SESSION · {session.machine}</span>
+            <span className="eyebrow">SAVED SESSION · {machineName ?? session.machine}</span>
             <button className="icon-button" onClick={onClose} aria-label="Close session">
               ✕
             </button>
           </div>
           <h2 id="session-title">{session.title}</h2>
+          {connectionLabel && <p className="connection-route">{connectionLabel}</p>}
           <span className="badge">
             {session.archived ? 'Archived' : 'Saved'} · {session.source}
           </span>
@@ -62,7 +64,7 @@ function SessionHistory({
         <div className="detail-body">
           <section className="detail-summary">
             <SessionInformation
-              session={session}
+              session={{ ...session, machine: machineName ?? session.machine }}
               metrics={page?.metrics === undefined ? session.metrics : page.metrics}
             />
             <p>
@@ -105,8 +107,8 @@ function SessionHistory({
             </div>
             <pre className="command">{command}</pre>
             <small>
-              Run on {session.machine} with a follow-up prompt file. Add Codex flags after --,
-              including --dangerously-bypass-approvals-and-sandbox when desired.
+              Run on {machineName ?? session.machine} with a follow-up prompt file. Add Codex flags
+              after --, including --dangerously-bypass-approvals-and-sandbox when desired.
             </small>
           </section>
           {error && (
@@ -138,7 +140,7 @@ export function Sessions({
   executionCollectorId?: string;
   activeTaskIds?: string[];
 }) {
-  const { api } = useApiClient();
+  const { api, machineName } = useApiClient();
   const [page, setPage] = useState<CatalogPage | null>(null);
   const [cursor, setCursor] = useState<Cursor | null>(null);
   const [search, setSearch] = useState('');
@@ -284,7 +286,7 @@ export function Sessions({
             <p className="model-summary">{settingsSummary(undefined, s.modelSettings)}</p>
             <div className="session-row-meta">
               <span>
-                {s.machine} / {s.project}
+                {machineName ?? s.machine} / {s.project}
               </span>
               <span>{s.source}</span>
               <time>Updated {new Date(s.updatedAt).toLocaleString()}</time>

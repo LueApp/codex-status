@@ -1,6 +1,7 @@
 import type { Snapshot } from '../shared/events.js';
 import type { RemoteOwner } from '../shared/remote.js';
 import type { AuthState } from './transport.js';
+import { discoverLocalMachines } from './local-machines.js';
 
 export interface AccountMachine {
   id: string;
@@ -8,6 +9,8 @@ export interface AccountMachine {
   online: boolean;
   bytesUsed?: number;
   bytesLimit?: number;
+  connection?: 'local' | 'remote';
+  localAddress?: string;
 }
 export interface Account {
   configured: boolean;
@@ -64,10 +67,12 @@ export interface AccountOverview {
 export async function loadAccountOverview(
   previous?: AccountOverview,
   signal?: AbortSignal,
+  localAddresses: string[] = [],
 ): Promise<AccountOverview> {
   const account = await accountApi<Account>('/remote/account', undefined, signal);
   if (!account.user) throw new AccountError('Sign in to your account to see your PCs.', 401);
   const previousMachines = previous?.user.id === account.user.id ? previous.machines : [];
+  const locals = await discoverLocalMachines(account, localAddresses, signal);
   const machines = await Promise.all(
     account.machines.map(async (machine): Promise<MachineOverview> => {
       const old = previousMachines.find((item) => item.id === machine.id);
@@ -77,9 +82,31 @@ export async function loadAccountOverview(
         auth: old?.auth,
         authAt: old?.authAt,
       };
-      if (!machine.online) return { ...machine, ...retained, error: 'Offline' };
+      const local = locals.get(machine.id);
+      if (local) {
+        try {
+          const snapshot = await local.client.api<Snapshot>('/api/snapshot', { signal });
+          return {
+            ...machine,
+            online: true,
+            connection: 'local',
+            localAddress: local.address,
+            snapshot,
+            auth: local.auth,
+            authAt: Date.now(),
+            receivedAt: Date.now(),
+          };
+        } catch {
+          signal?.throwIfAborted();
+          // Only future operations use the relay after a failed local read.
+          // Submitted writes are never replayed on another transport.
+        }
+      }
+      const remote = { ...machine, connection: 'remote' as const, localAddress: undefined };
+      if (!machine.online) return { ...remote, ...retained, error: 'Offline' };
       try {
-        const cachedAuth = old?.auth && (old.authAt ?? 0) > Date.now() - 60000;
+        const cachedAuth =
+          old?.auth?.remote && old.connection !== 'local' && (old.authAt ?? 0) > Date.now() - 60000;
         const [snapshot, auth] = await Promise.all([
           accountApi<Snapshot>(`/remote/machines/${machine.id}/api/snapshot`, undefined, signal),
           cachedAuth
@@ -89,7 +116,7 @@ export async function loadAccountOverview(
         if (!auth.authenticated || !auth.remote)
           throw new AccountError('Machine authentication required.', 403);
         return {
-          ...machine,
+          ...remote,
           snapshot,
           auth: { ...auth, machine: machine.name },
           authAt: cachedAuth ? old.authAt : Date.now(),
@@ -99,10 +126,10 @@ export async function loadAccountOverview(
         if (cause instanceof AccountError && cause.status === 401) throw cause;
         // Do not retain histories after access is denied or a machine is revoked.
         if (cause instanceof AccountError && [403, 404].includes(cause.status))
-          return { ...machine, error: 'Access unavailable' };
+          return { ...remote, error: 'Access unavailable' };
         const limited = cause instanceof AccountError && cause.status === 429;
         return {
-          ...machine,
+          ...remote,
           ...retained,
           error: limited ? 'Update limit reached' : 'Connection interrupted',
           limited,

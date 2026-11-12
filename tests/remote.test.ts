@@ -68,6 +68,94 @@ test('remote route allowlist excludes control administration, ingestion and arbi
     for (const method of ['GET', 'POST'])
       assert.equal(allowedRemoteRequest(method, path), false, path);
 });
+test('authenticated local identity matches pairing and rejects requests for another PC', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-local-identity-'));
+  const g = githubFixture(),
+    r = await localRelay(dir, g);
+  const config = base(),
+    pc = await buildApp({ ...config, allowedOrigins: [r.origin] });
+  try {
+    await pc.app.listen({ host: '127.0.0.1', port: 0 });
+    const cookie = await login(r.origin, g, alice);
+    const id = await pair(pc, r.origin, cookie);
+    const anonymous = await pc.app.inject('/api/auth');
+    assert.equal(anonymous.json().accountMachine, undefined);
+    const loggedIn = await pc.app.inject({
+      method: 'POST',
+      url: '/api/login',
+      payload: { password: config.viewerPassword },
+    });
+    const headers = { cookie: String(loggedIn.headers['set-cookie']).split(';')[0] };
+    const identity = (await pc.app.inject({ url: '/api/auth', headers })).json().accountMachine;
+    assert.deepEqual(identity, { id, ownerId: 'github:101', relayUrl: r.origin });
+    assert.equal(
+      (
+        await pc.app.inject({
+          url: '/api/snapshot',
+          headers: { ...headers, 'x-codex-expected-machine': id },
+        })
+      ).statusCode,
+      200,
+    );
+    assert.equal(
+      (
+        await pc.app.inject({
+          url: '/api/snapshot',
+          headers: { ...headers, 'x-codex-expected-machine': 'f'.repeat(32) },
+        })
+      ).statusCode,
+      409,
+    );
+    const rejected = await pc.app.inject({
+      method: 'POST',
+      url: '/api/remote-control/disable',
+      headers: { ...headers, 'x-codex-expected-machine': 'f'.repeat(32) },
+    });
+    assert.equal(rejected.statusCode, 409);
+    assert.equal(
+      pc.remote.status().enabled,
+      true,
+      'An identity mismatch must reject before mutation',
+    );
+    const preflight = await pc.app.inject({
+      method: 'OPTIONS',
+      url: '/api/snapshot',
+      headers: { origin: r.origin },
+    });
+    assert.match(
+      String(preflight.headers['access-control-allow-headers']),
+      /X-Codex-Expected-Machine/,
+    );
+    await post(r.origin, `/remote/machines/${id}/rename`, { name: 'Office PC' }, cookie);
+    assert.deepEqual(
+      (await pc.app.inject({ url: '/api/auth', headers })).json().accountMachine,
+      identity,
+      'Names must not change identity',
+    );
+    assert.equal(
+      (await pc.app.inject({ method: 'POST', url: '/api/remote-control/disable', headers }))
+        .statusCode,
+      200,
+    );
+    assert.equal(
+      (await pc.app.inject({ url: '/api/auth', headers })).json().accountMachine,
+      undefined,
+    );
+    assert.equal(
+      (
+        await pc.app.inject({
+          url: '/api/snapshot',
+          headers: { ...headers, 'x-codex-expected-machine': id },
+        })
+      ).statusCode,
+      409,
+    );
+  } finally {
+    await pc.app.close();
+    await r.mf.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 test(
   'machine names can be changed offline only by their owner with valid names and CSRF protection',
   { timeout: 30000 },

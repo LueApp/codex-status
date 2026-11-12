@@ -1,6 +1,9 @@
 import type { PreviewOpened } from '../shared/preview.js';
 import { sessionRenewalHeader } from '../shared/session.js';
+import { expectedMachineHeader } from '../shared/remote.js';
 export interface ApiClient {
+  connectionLabel?: string;
+  machineName?: string;
   request: (path: string, options?: RequestInit) => Promise<Response>;
   api: <T>(path: string, options?: RequestInit) => Promise<T>;
   connectionScope: () => string;
@@ -9,6 +12,44 @@ export interface ApiClient {
   canPreview?: () => boolean;
   openPreview?: (url: string) => Promise<PreviewOpened>;
   closePreview?: (id: string) => Promise<void>;
+}
+
+export function localMachineClient(
+  direct: ApiClient,
+  deviceId: string,
+  available: () => boolean = () => true,
+  lifetime?: AbortSignal,
+): ApiClient {
+  if (!/^[a-f0-9]{32}$/.test(deviceId)) throw new Error('Invalid machine');
+  const request: ApiClient['request'] = async (path, options = {}) => {
+    if (!available())
+      return Promise.reject(
+        new Error('This local PC connection is unavailable. Refresh the workspace.'),
+      );
+    lifetime?.throwIfAborted();
+    const headers = new Headers(options.headers);
+    headers.set(expectedMachineHeader, deviceId);
+    return direct.request(path, {
+      ...options,
+      headers,
+      signal: AbortSignal.any([
+        options.signal ?? AbortSignal.timeout(10000),
+        ...(lifetime ? [lifetime] : []),
+      ]),
+    });
+  };
+  return {
+    ...direct,
+    request,
+    api: async <T>(path: string, options?: RequestInit): Promise<T> => {
+      const response = await request(path, options);
+      const value = await response.json();
+      if (!response.ok) throw new Error(value.error ?? 'The local PC request failed.');
+      return value;
+    },
+    isAvailable: () => available() && !lifetime?.aborted,
+    connectionScope: () => `${direct.connectionScope()}/machine/${deviceId}`,
+  };
 }
 
 export function directApiClient(

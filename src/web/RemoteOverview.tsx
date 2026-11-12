@@ -8,7 +8,9 @@ import {
   type MachineOverview,
 } from './remote-account.js';
 import { ApiProvider } from './ApiContext.js';
-import { remoteApiClient, type ApiClient } from './api-client.js';
+import { remoteApiClient, localMachineClient, type ApiClient } from './api-client.js';
+import { directClient } from './transport.js';
+import { localMachineAddresses } from './local-machines.js';
 import { Icon, TaskCard, TaskDetail } from './TaskViews.js';
 import { RunForm, type ResumeTarget } from './RunForm.js';
 import { Sessions } from './Sessions.js';
@@ -58,7 +60,7 @@ export function RemoteOverview({
   const [refresh, setRefresh] = useState(0);
   const current = useRef<AccountOverview>(undefined);
   const clients = useRef(
-    new Map<string, { owner: string; client: ApiClient; abort: AbortController }>(),
+    new Map<string, { owner: string; route: string; client: ApiClient; abort: AbortController }>(),
   );
   const unavailable = useRef(false);
   const notificationRevision = useRef(0);
@@ -91,27 +93,30 @@ export function RemoteOverview({
   );
   const clientFor = (machine: MachineOverview) => {
     const owner = overview!.user.id;
+    const route = machine.connection === 'local' ? machine.localAddress! : 'remote';
     let entry = clients.current.get(machine.id);
-    if (!entry || entry.owner !== owner) {
+    if (!entry || entry.owner !== owner || entry.route !== route) {
       entry?.abort.abort();
       const abort = new AbortController();
-      const client = remoteApiClient(
-        location.origin,
-        machine.id,
-        () => {
-          const live = current.current?.machines.find((item) => item.id === machine.id);
-          return (
-            !unavailable.current &&
-            current.current?.user.id === owner &&
-            !!live?.online &&
-            !live.error
-          );
-        },
-        abort.signal,
-      );
-      entry = { owner, client, abort };
+      const available = () => {
+        const live = current.current?.machines.find((item) => item.id === machine.id);
+        return (
+          !unavailable.current &&
+          current.current?.user.id === owner &&
+          (live?.connection === 'local' ? live.localAddress : 'remote') === route &&
+          !!live?.online &&
+          !live.error
+        );
+      };
+      const client =
+        route === 'remote'
+          ? remoteApiClient(location.origin, machine.id, available, abort.signal)
+          : localMachineClient(directClient(route), machine.id, available, abort.signal);
+      entry = { owner, route, client, abort };
       clients.current.set(machine.id, entry);
     }
+    entry.client.connectionLabel = `${machine.name} · ${route === 'remote' ? 'Remote connection' : 'Local connection'}`;
+    entry.client.machineName = machine.name;
     return entry.client;
   };
   useEffect(() => {
@@ -146,7 +151,11 @@ export function RemoteOverview({
       active = new AbortController();
       let delay = machineFilter === 'all' ? 10000 : 5000;
       try {
-        const next = await loadAccountOverview(current.current, active.signal);
+        const next = await loadAccountOverview(
+          current.current,
+          active.signal,
+          localMachineAddresses(navigation.local?.address),
+        );
         if (stopped || active.signal.aborted) return;
         if (next.user.id === current.current?.user.id)
           for (const machine of next.machines) {
@@ -375,7 +384,7 @@ export function RemoteOverview({
     const review = reviewAction(task, auth);
     return {
       canStop: !!auth.canExecute,
-      canPasteFilePaths: false,
+      canPasteFilePaths: machine.connection === 'local' && !!auth.canPasteFilePaths,
       onFollowUp: followUpAction(task, auth) ? () => followUp(machine, task) : undefined,
       followUpReason: !ready ? 'This PC is unavailable.' : followUpAction(task, auth)?.reason,
       review: review
@@ -660,6 +669,9 @@ export function RemoteOverview({
               .map((machine) => (
                 <article className="info-card" key={machine.id}>
                   <strong>{machine.name}</strong>
+                  <small>
+                    {machine.connection === 'local' ? 'Local connection' : 'Remote connection'}
+                  </small>
                   <span>{error ? 'Connection not verified' : (machine.error ?? 'Online')}</span>
                   {machine.auth?.canExecute && (
                     <button
@@ -755,6 +767,7 @@ export function RemoteOverview({
                     >
                       <div className="remote-task-origin">
                         <strong>{machine.name}</strong>
+                        <span>{machine.connection === 'local' ? 'Local' : 'Remote'}</span>
                         {(error || machine.error) && (
                           <span>
                             {machine.error ?? 'Connection interrupted'} · Last received{' '}
@@ -800,6 +813,9 @@ export function RemoteOverview({
               >
                 <section className="account-sessions" key={machine.id}>
                   <h2>{machine.name}</h2>
+                  <p className="muted">
+                    {machine.connection === 'local' ? 'Local connection' : 'Remote connection'}
+                  </p>
                   {machine.snapshot && clientFor(machine).isAvailable() ? (
                     <ApiProvider value={clientFor(machine)}>
                       <Sessions

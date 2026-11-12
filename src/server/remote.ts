@@ -91,6 +91,14 @@ export class RemoteManager {
       error: this.error,
     };
   }
+  identity() {
+    if (!this.config || this.state === 'revoked') return undefined;
+    return {
+      id: this.config.deviceId,
+      relayUrl: this.config.relayUrl,
+      ownerId: this.config.owner.id,
+    };
+  }
   async refresh() {
     if (this.pairing && this.pairing.expiresAt > Date.now()) {
       this.polling ??= this.pollPair()

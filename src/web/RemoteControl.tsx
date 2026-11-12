@@ -319,7 +319,13 @@ export function RemoteConnect({
   );
 }
 
-export function RemotePanel({ supported = true }: { supported?: boolean }) {
+export function RemotePanel({
+  supported = true,
+  onChanged,
+}: {
+  supported?: boolean;
+  onChanged?: () => void;
+}) {
   const { api } = useApiClient();
   const [status, setStatus] = useState<RemoteStatus | null>(null),
     [url, setUrl] = useState('https://codex-status.lue-app.com'),
@@ -355,6 +361,7 @@ export function RemotePanel({ supported = true }: { supported?: boolean }) {
     setError('');
     try {
       setStatus(await api<RemoteStatus>('/api/remote-control/disable', { method: 'POST' }));
+      onChanged?.();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -427,6 +434,7 @@ export function RemotePanel({ supported = true }: { supported?: boolean }) {
                         signal: AbortSignal.timeout(25000),
                       }),
                     );
+                    onChanged?.();
                   } catch (e) {
                     setError((e as Error).message);
                   } finally {

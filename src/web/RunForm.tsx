@@ -37,7 +37,7 @@ export function RunForm({
   onReplySent: () => void;
   taskDirectories?: string[];
 }) {
-  const { api, connectionScope, isAvailable } = useApiClient();
+  const { api, connectionScope, isAvailable, connectionLabel, machineName } = useApiClient();
   const available = isAvailable();
   const form = useRef<HTMLFormElement>(null),
     promptInput = useRef<HTMLTextAreaElement>(null);
@@ -227,7 +227,7 @@ export function RunForm({
       canBrowse={!!auth.canBrowseDirectories}
       collectorId={auth.collectorId}
       taskDirectories={taskDirectories}
-      machine={auth.machine ?? 'Connected machine'}
+      machine={machineName ?? auth.machine ?? 'Connected machine'}
       disabled={!available || busy || !!record}
     />
   );
@@ -325,7 +325,9 @@ export function RunForm({
       <div className="detail-shell">
         <header className="detail-header">
           <div className="detail-top">
-            <span className="eyebrow">CONNECTED MACHINE · {auth.machine ?? 'CODEX'}</span>
+            <span className="eyebrow">
+              CONNECTED MACHINE · {machineName ?? auth.machine ?? 'CODEX'}
+            </span>
             <button className="icon-button" aria-label="Close run form" onClick={onClose}>
               ✕
             </button>
@@ -333,6 +335,7 @@ export function RunForm({
           <h2 id="run-title">
             {target.sessionId ? 'Reply to this session' : 'Start a Codex task'}
           </h2>
+          {connectionLabel && <p className="connection-route">{connectionLabel}</p>}
           {!target.sessionId && <p>Sends one prompt to Codex on the connected machine.</p>}
         </header>
         <div className="detail-body">

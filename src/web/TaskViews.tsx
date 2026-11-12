@@ -173,6 +173,7 @@ export function TaskCard({
   openDisabled?: boolean;
   openLabel?: string;
 }) {
+  const { machineName } = useApiClient();
   const completed = t.milestones?.filter((m) => m.completed) ?? [];
   const remaining = t.milestones?.filter((m) => !m.completed) ?? [];
   const [liveInputOpen, setLiveInputOpen] = useState(false);
@@ -300,7 +301,7 @@ export function TaskCard({
       <div className="card-meta">
         <span>
           <Icon name="machine" size={13} />
-          {t.machine}
+          {machineName ?? t.machine}
         </span>
         <span title="Time between launcher start and end; ongoing runs use the current time">
           <Icon name="clock" size={13} />
@@ -511,7 +512,7 @@ export function TaskDetail({
   canStop?: boolean;
   canPasteFilePaths?: boolean;
 }) {
-  const { api, isAvailable } = useApiClient();
+  const { api, isAvailable, connectionLabel, machineName } = useApiClient();
   const dialog = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState('timeline');
   const [before, setBefore] = useState<number | null>(null);
@@ -607,6 +608,7 @@ export function TaskDetail({
             </button>
           </div>
           <h2 id="detail-title">{task.title}</h2>
+          {connectionLabel && <p className="connection-route">{connectionLabel}</p>}
           <Badge status={task.status} />
           {canControlRun && task.stopControl && (
             <StopButton key={`stop-${task.stopControl.id}`} control={task.stopControl} />
@@ -885,7 +887,7 @@ export function TaskDetail({
           <p className="detail-footnote">
             Task ID <code>{task.id}</code>
             <br />
-            Codex runs on {task.machine}.{' '}
+            Codex runs on {machineName ?? task.machine}.{' '}
             {onFollowUp
               ? 'Use Follow up to continue this session.'
               : 'Connect to its service to send another prompt.'}

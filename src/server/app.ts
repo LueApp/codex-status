@@ -149,7 +149,10 @@ export async function buildApp(config: AppConfig) {
         .header('Access-Control-Allow-Origin', origin)
         .header('Vary', 'Origin')
         .header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-        .header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Codex-Status')
+        .header(
+          'Access-Control-Allow-Headers',
+          'Content-Type, Authorization, X-Codex-Status, X-Codex-Expected-Machine',
+        )
         .header('Access-Control-Expose-Headers', sessionRenewalHeader)
         .header('Access-Control-Allow-Private-Network', 'true');
     }
@@ -178,6 +181,17 @@ export async function buildApp(config: AppConfig) {
       const renewed = await auth.renew(req);
       if (renewed)
         reply.header(sessionRenewalHeader, renewed).header('Set-Cookie', sessionCookie(renewed));
+    }
+    if (path.startsWith('/api/') && req.headers['x-codex-expected-machine']) {
+      if (!(await auth.viewer(req)))
+        return reply.code(401).send({ error: 'Viewer authentication required' });
+      if (req.headers['x-codex-expected-machine'] !== remote.identity()?.id)
+        return reply
+          .code(409)
+          .send({
+            error:
+              'This local address now belongs to a different PC. Refresh the workspace before continuing.',
+          });
     }
     if (path === '/api/auth') return;
     if (path.startsWith('/api/') && !(await auth.viewer(req)))
@@ -237,6 +251,7 @@ export async function buildApp(config: AppConfig) {
     remote: auth.isRemote(req),
     collectorId: (await auth.viewer(req)) ? config.execution?.collectorId : undefined,
     machine: (await auth.viewer(req)) ? config.execution?.machine : undefined,
+    accountMachine: (await auth.viewer(req)) ? remote.identity() : undefined,
   }));
   app.get('/api/remote-control', async (req, reply) => {
     if (!(await auth.operator(req)))
@@ -533,11 +548,9 @@ export async function buildApp(config: AppConfig) {
       );
       return (
         job ??
-        reply
-          .code(404)
-          .send({
-            error: 'Session not found for this collector. Refresh the session list and try again.',
-          })
+        reply.code(404).send({
+          error: 'Session not found for this collector. Refresh the session list and try again.',
+        })
       );
     } catch {
       return reply.code(429).send({ error: 'Too many history requests; try again later' });
