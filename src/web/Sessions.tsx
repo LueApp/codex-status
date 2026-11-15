@@ -127,6 +127,10 @@ function SessionHistory({
     </dialog>
   );
 }
+
+function tokenUsage(total: number | null | undefined) {
+  return total == null ? 'Unavailable' : total.toLocaleString();
+}
 export function Sessions({
   collectors,
   onTask,
@@ -285,6 +289,9 @@ export function Sessions({
             </p>
             <p className="model-summary">{settingsSummary(undefined, s.modelSettings)}</p>
             <div className="session-row-meta">
+              <span title="Cumulative token usage reported by Codex">
+                Tokens: {tokenUsage(s.metrics?.usage?.totalTokens)}
+              </span>
               <span>
                 {machineName ?? s.machine} / {s.project}
               </span>

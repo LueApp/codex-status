@@ -158,7 +158,7 @@ Use `npm run build && npm run test:models` for the opt-in isolated real new/resu
 
 ## Saved sessions and live tasks
 
-**Sessions** lists all saved sessions returned by each collector’s Codex storage: CLI, IDE, exec, App Server, subagent and archived sessions. Pagination/search/machine/archive filters cover the full catalog, including more than 500 sessions. Metadata refreshes every minute; **Refresh list** reloads the uploaded catalog.
+**Sessions** lists all saved sessions returned by each collector’s Codex storage: CLI, IDE, exec, App Server, subagent and archived sessions. Each row shows the cumulative total token count when available, so you can scan usage without opening the session. Pagination/search/machine/archive filters cover the full catalog, including more than 500 sessions. Metadata refreshes every minute; **Refresh list** reloads the uploaded catalog.
 
 Opening a session requests a bounded stored-history page through the collector. It shows user/assistant text, plans, commands and optional output, and file-change summaries. Page anchors preserve position as new turns arrive. The collector must be online to fetch uncached history. History requests expire after two minutes; responses are cached for ten minutes. Ephemeral/deleted sessions have no saved history to enumerate, and only configured machines/storage roots can be listed.
 
