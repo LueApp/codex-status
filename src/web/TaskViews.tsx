@@ -303,6 +303,12 @@ export function TaskCard({
           <Icon name="machine" size={13} />
           {machineName ?? t.machine}
         </span>
+        {t.threadId && (
+          <span title="Cumulative total token usage reported by Codex">
+            Tokens:{' '}
+            {t.sessionTokenUsage == null ? 'Unavailable' : t.sessionTokenUsage.toLocaleString()}
+          </span>
+        )}
         <span title="Time between launcher start and end; ongoing runs use the current time">
           <Icon name="clock" size={13} />
           {duration((t.endedAt ? Date.parse(t.endedAt) : now) - Date.parse(t.startedAt))} elapsed

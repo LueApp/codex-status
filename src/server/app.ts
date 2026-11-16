@@ -91,8 +91,8 @@ export async function buildApp(config: AppConfig) {
   const timeout = config.heartbeatTimeoutMs ?? 35000;
   const clients = new Set<ServerResponse>();
   let notifyTimer: ReturnType<typeof setTimeout> | undefined;
-  const displayTask = (task: Parameters<typeof sessions.displayTask>[0]) => ({
-    ...sessions.displayTask(task),
+  const taskControls = (task: Parameters<typeof sessions.displayTask>[0]) => ({
+    ...task,
     stopControl:
       !task.demo && task.collectorId === config.execution?.collectorId
         ? executions?.control(task.id)
@@ -102,9 +102,11 @@ export async function buildApp(config: AppConfig) {
         ? executions?.steerControl(task.id)
         : undefined,
   });
+  const displayTask = (task: Parameters<typeof sessions.displayTask>[0]) =>
+    taskControls(sessions.displayTask(task));
   const snapshot = () => {
     const value = store.snapshot(timeout);
-    return { ...value, tasks: value.tasks.map(displayTask) };
+    return { ...value, tasks: sessions.displayTasks(value.tasks).map(taskControls) };
   };
   let lastRevision = store.revision();
   const revisionTimer = setInterval(() => {

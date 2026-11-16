@@ -24,14 +24,44 @@ export class SessionStore {
     this.pruneHistory();
   }
   displayTask(task: Task): Task {
-    if (task.title !== 'Codex task' || !task.threadId) return task;
-    const row = this.store.db
-      .prepare('SELECT json FROM sessions WHERE collector=? AND id=?')
-      .get(task.collectorId, task.threadId);
-    if (!row) return task;
-    const saved = JSON.parse(row.json as string) as SavedSession;
+    const row = task.threadId
+      ? this.store.db
+          .prepare('SELECT json FROM sessions WHERE collector=? AND id=?')
+          .get(task.collectorId, task.threadId)
+      : undefined;
+    const saved = row ? (JSON.parse(row.json as string) as SavedSession) : null;
+    return this.withSession(task, saved);
+  }
+  displayTasks(tasks: Task[]): Task[] {
+    const ids = tasks.filter((task) => task.threadId).map((task) => task.id);
+    if (ids.length === 0) return tasks;
+    const rows = this.store.db
+      .prepare(
+        `SELECT t.id AS taskId, s.json AS sessionJson
+         FROM tasks t LEFT JOIN sessions s
+           ON s.collector=t.collector AND s.id=json_extract(t.json,'$.threadId')
+         WHERE t.id IN (${ids.map(() => '?').join(',')})`,
+      )
+      .all(...ids) as { taskId: string; sessionJson: string | null }[];
+    const sessions = new Map(
+      rows.map((row) => [
+        row.taskId,
+        row.sessionJson ? (JSON.parse(row.sessionJson) as SavedSession) : null,
+      ]),
+    );
+    return tasks.map((task) =>
+      this.withSession(task, task.threadId ? (sessions.get(task.id) ?? null) : null),
+    );
+  }
+  private withSession(task: Task, saved: SavedSession | null): Task {
+    const withUsage = task.threadId
+      ? { ...task, sessionTokenUsage: saved?.metrics?.usage?.totalTokens ?? null }
+      : task;
+    if (task.title !== 'Codex task' || !saved) return withUsage;
     const title = promptTitle(saved.title || saved.preview);
-    return title && !['Codex task', 'Untitled session'].includes(title) ? { ...task, title } : task;
+    return title && !['Codex task', 'Untitled session'].includes(title)
+      ? { ...withUsage, title }
+      : withUsage;
   }
   pruneHistory() {
     this.store.db.prepare('DELETE FROM history_jobs WHERE created<?').run(Date.now() - 10 * 60000);
