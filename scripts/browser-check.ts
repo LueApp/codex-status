@@ -445,6 +445,9 @@ try {
     'An indented code block also works:',
     '    echo "indented"',
     '```mermaid\nflowchart LR\n  A[Build] --> B[Test]\n```',
+    '```mermaid\nflowchart LR\n  ' +
+      Array.from({ length: 18 }, (_, i) => `S${i}[Stage ${i}]`).join(' --> ') +
+      '\n```',
     String.raw`The step is \(\Delta q\). The QP solved at each iteration is:`,
     qpFormula,
     '完成 ✓',
@@ -501,7 +504,21 @@ try {
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(scriptSnippet);
   await codeCopies.nth(2).click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('echo "indented"');
-  await expect(reply.locator('.mermaid-image')).toBeVisible();
+  const diagrams = reply.locator('.mermaid-block');
+  const smallTrigger = diagrams.first().getByRole('button', { name: 'Enlarge diagram' });
+  const wideTrigger = diagrams.nth(1).getByRole('button', { name: 'Enlarge diagram' });
+  const diagramViewer = page.getByRole('dialog', { name: 'Mermaid diagram' });
+  const diagramImage = diagramViewer.getByRole('img');
+  const displayWidth = () => diagramImage.evaluate((img) => img.getBoundingClientRect().width);
+  await smallTrigger.click();
+  const smallWidth = await displayWidth();
+  expect(smallWidth).toBeGreaterThan(0);
+  await diagramViewer.getByRole('button', { name: 'Zoom in' }).click();
+  await expect.poll(displayWidth).toBeGreaterThan(smallWidth);
+  await diagramViewer.getByRole('button', { name: 'Zoom out' }).click();
+  await expect.poll(displayWidth).toBeCloseTo(smallWidth, 0);
+  await page.keyboard.press('Escape');
+  await expect(smallTrigger).toBeFocused();
   await expect(reply.locator('pre .mermaid-block')).toHaveCount(0);
   const formula = reply.getByRole('region', { name: 'Math formula', exact: true });
   await expect(formula).toHaveCount(1);
@@ -516,6 +533,27 @@ try {
   ).toBe(true);
   await formula.screenshot({ path: 'artifacts/math-formula-desktop.png' });
   await page.setViewportSize({ width: 390, height: 844 });
+  await wideTrigger.click();
+  const fit = diagramViewer.getByRole('button', { name: 'Fit', exact: true });
+  await expect(fit).toHaveAttribute('aria-pressed', 'true');
+  const fittedWidth = await displayWidth();
+  const nativeWidth = await diagramImage.evaluate((img: HTMLImageElement) => img.naturalWidth);
+  expect(fittedWidth).toBeLessThan(nativeWidth / 4);
+  await expect(diagramViewer.getByRole('button', { name: 'Zoom out' })).toBeDisabled();
+  await diagramViewer.getByRole('button', { name: 'Zoom in' }).click();
+  await expect.poll(displayWidth).toBeCloseTo(nativeWidth / 4, 0);
+  await diagramViewer.getByRole('button', { name: '100%' }).click();
+  await expect.poll(displayWidth).toBe(nativeWidth);
+  const canvas = diagramViewer.locator('.image-viewer-canvas');
+  await canvas.evaluate((element) => {
+    element.scrollLeft = element.scrollWidth;
+  });
+  expect(await canvas.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+  await fit.click();
+  await expect.poll(displayWidth).toBe(fittedWidth);
+  expect(await canvas.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await diagramViewer.getByRole('button', { name: 'Close enlarged image' }).click();
+  await expect(wideTrigger).toBeFocused();
   await formula.scrollIntoViewIfNeeded();
   expect(await formula.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
   await formula.focus();

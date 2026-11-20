@@ -40,6 +40,16 @@ function ImageViewer({ image, alt, onClose }: { image: string; alt: string; onCl
   const titleId = useId();
   const [zoom, setZoom] = useState<number | null>(null);
   const [width, setWidth] = useState(0);
+  const fittedImage = useRef<HTMLImageElement>(null);
+  const [fitScale, setFitScale] = useState(1);
+  useEffect(() => {
+    const img = fittedImage.current;
+    if (zoom !== null || !img || !width) return;
+    const observer = new ResizeObserver(([entry]) => setFitScale(entry.contentRect.width / width));
+    observer.observe(img);
+    return () => observer.disconnect();
+  }, [width, zoom]);
+  const scale = zoom ?? fitScale;
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
@@ -70,8 +80,8 @@ function ImageViewer({ image, alt, onClose }: { image: string; alt: string; onCl
           <button
             type="button"
             aria-label="Zoom out"
-            disabled={zoom !== null && zoom <= 0.25}
-            onClick={() => setZoom((current) => Math.max(0.25, (current ?? 1) - 0.25))}
+            disabled={!width || scale <= 0.25}
+            onClick={() => setZoom((Math.ceil(scale * 4) - 1) / 4)}
           >
             −
           </button>
@@ -79,8 +89,8 @@ function ImageViewer({ image, alt, onClose }: { image: string; alt: string; onCl
           <button
             type="button"
             aria-label="Zoom in"
-            disabled={zoom !== null && zoom >= 4}
-            onClick={() => setZoom((current) => Math.min(4, (current ?? 1) + 0.25))}
+            disabled={!width || scale >= 4}
+            onClick={() => setZoom((Math.floor(scale * 4) + 1) / 4)}
           >
             +
           </button>
@@ -91,6 +101,7 @@ function ImageViewer({ image, alt, onClose }: { image: string; alt: string; onCl
       </header>
       <div className="image-viewer-canvas">
         <img
+          ref={fittedImage}
           src={image}
           alt={alt}
           className={zoom === null ? 'image-fit' : 'image-zoomed'}
@@ -100,6 +111,18 @@ function ImageViewer({ image, alt, onClose }: { image: string; alt: string; onCl
       </div>
     </dialog>,
     document.body,
+  );
+}
+
+function EnlargeImage({ image, alt, label }: { image: string; alt: string; label: string }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <>
+      <button type="button" className="enlarge-image" onClick={() => setExpanded(true)}>
+        {label}
+      </button>
+      {expanded && <ImageViewer image={image} alt={alt} onClose={() => setExpanded(false)} />}
+    </>
   );
 }
 
@@ -116,7 +139,6 @@ function ResponseImage({
   const [image, setImage] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [expanded, setExpanded] = useState(false);
   if (!source || !scope || !localImageSource(source))
     return <span className="markdown-image">{alt || 'Image unavailable'}</span>;
   return (
@@ -124,16 +146,7 @@ function ResponseImage({
       {image ? (
         <>
           <img src={image} alt={alt || 'Response image'} />
-          <button type="button" onClick={() => setExpanded(true)}>
-            Enlarge image
-          </button>
-          {expanded && (
-            <ImageViewer
-              image={image}
-              alt={alt || 'Response image'}
-              onClose={() => setExpanded(false)}
-            />
-          )}
+          <EnlargeImage image={image} alt={alt || 'Response image'} label="Enlarge image" />
         </>
       ) : (
         <button
@@ -173,7 +186,7 @@ let mermaidInitialized = false;
 
 function MermaidDiagram({ source }: { source: string }) {
   const id = `mermaid-${useId().replaceAll(':', '')}`;
-  const [result, setResult] = useState<{ source: string; svg?: string; failed?: boolean }>();
+  const [result, setResult] = useState<{ source: string; image?: string; failed?: boolean }>();
 
   useEffect(() => {
     let active = true;
@@ -190,7 +203,11 @@ function MermaidDiagram({ source }: { source: string }) {
           mermaidInitialized = true;
         }
         const { svg } = await mermaid.render(id, source);
-        if (active) setResult({ source, svg });
+        if (active)
+          setResult({
+            source,
+            image: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
+          });
       })
       .catch(() => {
         if (active) setResult({ source, failed: true });
@@ -203,14 +220,13 @@ function MermaidDiagram({ source }: { source: string }) {
   const current = result?.source === source ? result : undefined;
   return (
     <figure className="mermaid-block">
-      {current?.svg ? (
-        <div className="mermaid-diagram">
-          <img
-            className="mermaid-image"
-            src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(current.svg)}`}
-            alt="Mermaid diagram"
-          />
-        </div>
+      {current?.image ? (
+        <>
+          <div className="mermaid-diagram">
+            <img className="mermaid-image" src={current.image} alt="Mermaid diagram" />
+          </div>
+          <EnlargeImage image={current.image} alt="Mermaid diagram" label="Enlarge diagram" />
+        </>
       ) : (
         <>
           {current?.failed ? (
@@ -227,7 +243,7 @@ function MermaidDiagram({ source }: { source: string }) {
           </pre>
         </>
       )}
-      {current?.svg && (
+      {current?.image && (
         <details className="mermaid-source-details">
           <summary>View diagram source</summary>
           <pre className="mermaid-source">
