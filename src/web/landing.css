@@ -595,7 +595,10 @@
     gap: 12px;
   }
   .run-form {
-    padding: 22px 19px;
+    padding: 16px 19px;
+  }
+  .run-form > .reply-settings:last-child {
+    margin-bottom: 0;
   }
   .landing .brand-light {
     margin-left: 5px;
