@@ -231,18 +231,23 @@ test('real HTTP collector reconnect, backend restart, and SSE Last-Event-ID reco
     const controller = new AbortController();
     const sse = await fetch(`${url}/api/events`, {
       headers: { cookie, 'Last-Event-ID': '0' },
-      signal: controller.signal,
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
     });
     assert.equal(sse.status, 200);
     const reader = sse.body!.getReader();
     const chunk = new TextDecoder().decode((await reader.read()).value);
     assert.match(chunk, /event: snapshot/);
     assert.match(chunk, /Produced while server was offline/);
-    const next = reader.read();
     spool.enqueue(task, { kind: 'turn-ended', failed: false });
     await delivery.flush();
-    const update = new TextDecoder().decode((await next).value);
-    assert.match(update, /review/);
+    // A scheduled snapshot from the preceding flush can arrive before the new revision.
+    const decoder = new TextDecoder();
+    let updates = '';
+    while (!updates.includes('"status":"review"')) {
+      const part = await reader.read();
+      assert.equal(part.done, false, 'SSE ended before the review snapshot');
+      updates += decoder.decode(part.value, { stream: true });
+    }
     controller.abort();
     await reader.cancel().catch(() => {});
   } finally {

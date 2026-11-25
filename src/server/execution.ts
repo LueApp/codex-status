@@ -8,6 +8,7 @@ import {
   type ExecutionRecord,
   type ExecutionRequest,
 } from '../shared/execution.js';
+import { answerValues, type QuestionAnswer, type QuestionPrompt } from '../shared/questions.js';
 import { configuredRedactor } from '../collector/redact.js';
 import { modelOptions } from '../collector/models.js';
 import type { ModelOptions } from '../shared/models.js';
@@ -48,20 +49,51 @@ export class Executions {
       child: ChildProcess;
       record: ExecutionRecord;
       turnId?: string;
+      questions: Map<string, { prompt: QuestionPrompt; finish?: (accepted: boolean) => void }>;
       steering: boolean;
       steerResolve?: () => void;
       steerReject?: (error: Error) => void;
     }
   >();
-  control(taskId: string) {
+  taskControls(taskId: string) {
     const entry = [...this.controls.values()].find(({ record }) => record.taskId === taskId);
-    return entry ? { id: entry.record.id, stopping: !!entry.record.stopRequested } : undefined;
+    if (!entry) return;
+    const id = entry.record.id;
+    const stopping = !!entry.record.stopRequested;
+    const prompts = [...entry.questions.values()];
+    const first = prompts.find(({ prompt }) => prompt.blocking) ?? prompts[0];
+    return {
+      stopControl: { id, stopping },
+      steerControl: { id, available: !!entry.turnId && !stopping },
+      questionControl: first && !stopping ? { executionId: id, ...first.prompt } : undefined,
+    };
   }
-  steerControl(taskId: string) {
-    const entry = [...this.controls.values()].find(({ record }) => record.taskId === taskId);
-    return entry
-      ? { id: entry.record.id, available: !!entry.turnId && !entry.record.stopRequested }
-      : undefined;
+
+  async answer(id: string, submission: QuestionAnswer) {
+    const entry = this.controls.get(id);
+    const question = entry?.questions.get(submission.token);
+    if (!entry || entry.record.stopRequested || !question || question.finish)
+      throw new Error('This question is no longer available to answer.');
+    if (!answerValues(question.prompt.questions, submission))
+      throw new Error('Provide a valid answer to each question.');
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error('The collector did not confirm the answer.')),
+          10000,
+        );
+        question.finish = (accepted) => {
+          clearTimeout(timer);
+          if (accepted) resolve();
+          else reject(new Error('This question is no longer available to answer.'));
+        };
+        entry.child.send({ type: 'answer', submission }, (error) => {
+          if (error) question.finish?.(false);
+        });
+      });
+    } finally {
+      delete question.finish;
+    }
   }
   async stop(id: string) {
     const entry = this.controls.get(id);
@@ -305,8 +337,30 @@ export class Executions {
         'type' in message &&
         message.type === 'stoppable'
       ) {
-        this.controls.set(record.id, { child, record, steering: false });
+        this.controls.set(record.id, { child, record, steering: false, questions: new Map() });
         this.changed();
+      }
+      if (
+        message &&
+        typeof message === 'object' &&
+        'taskId' in message &&
+        message.taskId === record.taskId &&
+        'type' in message
+      ) {
+        const control = this.controls.get(record.id);
+        if (control && message.type === 'question' && 'prompt' in message) {
+          const prompt = message.prompt as QuestionPrompt;
+          control.questions.set(prompt.token, { prompt });
+          this.changed();
+        }
+        if (control && 'token' in message && typeof message.token === 'string') {
+          const question = control.questions.get(message.token);
+          if (message.type === 'question-closed') {
+            control.questions.delete(message.token);
+            question?.finish?.('answered' in message && message.answered === true);
+            this.changed();
+          } else if (message.type === 'answer-error') question?.finish?.(false);
+        }
       }
       if (
         message &&
@@ -383,6 +437,7 @@ export class Executions {
       if (settled) return;
       settled = true;
       this.children.delete(child);
+      for (const q of this.controls.get(record.id)?.questions.values() ?? []) q.finish?.(false);
       this.controls.delete(record.id);
       this.changed();
       record.exitCode = code;
@@ -408,6 +463,8 @@ export class Executions {
       child.unref();
     }
     this.children.clear();
+    for (const control of this.controls.values())
+      for (const q of control.questions.values()) q.finish?.(false);
     this.controls.clear();
   }
 }

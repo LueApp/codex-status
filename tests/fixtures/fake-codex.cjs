@@ -65,6 +65,27 @@ if (args[0] === 'app-server') {
       return;
     }
     if (request.id === undefined) return;
+    if (request.id === 'fixture-question' && !request.method) {
+      if (!activeTurn) return;
+      const ok =
+        request.result?.answers?.platform?.answers?.[0] === 'Desktop sk-fixture123456789' &&
+        request.result?.answers?.detail?.answers?.[0] === 'My own answer' &&
+        request.result?.answers?.code?.answers?.[0] === 'private fixture value';
+      send({ method: 'serverRequest/resolved', params: { threadId, requestId: request.id } });
+      send({
+        method: 'turn/completed',
+        params: {
+          threadId,
+          turn: {
+            id: activeTurn,
+            status: ok ? 'completed' : 'failed',
+            error: ok ? null : { message: 'Wrong native answers' },
+          },
+        },
+      });
+      activeTurn = null;
+      return;
+    }
     const params = request.params ?? {};
     if (process.env.CODEX_STATUS_FIXTURE_RPC_LOG)
       fs.appendFileSync(
@@ -170,6 +191,45 @@ if (args[0] === 'app-server') {
           method: 'turn/started',
           params: { threadId, turn: { id: activeTurn, status: 'inProgress' } },
         });
+        if (prompt.startsWith('NATIVE_QUESTIONS')) {
+          send({
+            id: 'fixture-question',
+            method: 'item/tool/requestUserInput',
+            params: {
+              threadId,
+              turnId: activeTurn,
+              itemId: 'input-item',
+              isBlocking: !prompt.endsWith('OPTIONAL'),
+              questions: [
+                {
+                  id: 'platform',
+                  header: 'Platform',
+                  question: 'Where should I test?',
+                  isOther: false,
+                  options: [
+                    { label: 'Mobile', description: 'Phone browser' },
+                    { label: 'Desktop sk-fixture123456789', description: 'Desktop browser' },
+                  ],
+                },
+                {
+                  id: 'detail',
+                  header: 'Details',
+                  question: 'Which scenario?',
+                  isOther: true,
+                  options: [{ label: 'Login', description: 'Login flow' }],
+                },
+                {
+                  id: 'code',
+                  header: 'Code',
+                  question: 'Enter the test code.',
+                  isSecret: true,
+                  options: null,
+                },
+              ],
+            },
+          });
+          break;
+        }
         if (prompt === 'COMPACT_404' || (prompt === 'TRANSIENT_ERROR' && attempts === 1)) {
           const secret = process.env.CODEX_STATUS_FIXTURE_SECRET ?? 'fixture-private-secret-value';
           const error = {

@@ -605,7 +605,11 @@ export function RemoteOverview({
                     <span className="stat-label">{stat.name}</span>
                     <strong>
                       {String(
-                        entries.filter(({ task }) => task.status === stat.status).length,
+                        entries.filter(
+                          ({ task }) =>
+                            task.status === stat.status ||
+                            (stat.status === 'needs_input' && task.questionControl),
+                        ).length,
                       ).padStart(2, '0')}
                     </strong>
                   </span>

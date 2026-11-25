@@ -420,6 +420,54 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: 'artifacts/account-actions-mobile.png', fullPage: true });
+  // Submit a native question from the phone layout through the paired PC relay.
+  const questionExecution = randomUUID();
+  expect(
+    (
+      await post(
+        relay.origin,
+        `/remote/machines/${b.id}/api/executions`,
+        {
+          id: questionExecution,
+          mode: 'new',
+          cwd: b.cwd,
+          title: 'Browser question',
+          prompt: 'NATIVE_QUESTIONS',
+        },
+        cookie,
+      )
+    ).status,
+  ).toBe(200);
+  const questionCard = page
+    .locator(`.remote-task[data-machine-id="${b.id}"]`)
+    .filter({ hasText: 'Browser question' });
+  await questionCard.getByRole('button', { name: 'Answer question' }).click({ timeout: 20000 });
+  const form = page.getByRole('form', { name: 'Questions from Codex' });
+  await expect(form.getByRole('button', { name: 'Send answer' })).toBeDisabled();
+  await form.getByRole('radio', { name: /Desktop/ }).check();
+  await form.getByRole('radio', { name: 'Other answer' }).check();
+  await form
+    .getByRole('group', { name: /Which scenario/ })
+    .getByLabel('Your answer')
+    .fill('My own answer');
+  await form.locator('input[type=password]').fill('private fixture value');
+  await expect(form).not.toContainText('sk-fixture123456789');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await form.getByRole('button', { name: 'Send answer' }).click();
+  await expect(form).toHaveCount(0, { timeout: 20000 });
+  expect(calls.filter((call) => call.url.endsWith('/answer')).at(-1)?.url).toBe(
+    `${relay.origin}/remote/machines/${b.id}/api/executions/${questionExecution}/answer`,
+  );
+  await until(
+    async () =>
+      (
+        await (await read(relay.origin, `/remote/machines/${b.id}/api/executions`, cookie)).json()
+      ).executions.some(
+        (item: { id: string; status: string }) =>
+          item.id === questionExecution && item.status === 'ended',
+      ),
+    'The native answers did not complete the turn',
+  );
   expect(errors).toEqual([]);
   console.log(
     'Workspace/actions PASS: local/all/individual PC switching, Back/Forward, failed switch rollback, management return, task/session filters and draft retention, PC-specific images, simultaneous live drafts, steering/stopping identical execution IDs, reply/upload/settings routing, offline draft recovery, Done/Reopen, new tasks, saved sessions, and responsive layout. Real local relay/backends; Codex is a fixture.',

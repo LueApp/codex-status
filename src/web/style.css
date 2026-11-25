@@ -2832,3 +2832,69 @@ pre.command {
     max-width: 60vw;
   }
 }
+
+.codex-questions {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin-bottom: 18px;
+  padding: 16px;
+  border: 1px solid #d1dfd6;
+  border-radius: 8px;
+  background: #f7faf8;
+  overflow-wrap: anywhere;
+}
+.codex-questions h3,
+.codex-questions p {
+  margin: 0;
+}
+.codex-questions fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.codex-questions legend {
+  padding: 0;
+  font-weight: 600;
+}
+.codex-questions small {
+  display: block;
+  color: #56665d;
+  font-weight: 400;
+}
+.question-option {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 8px;
+  border: 1px solid #d6dfd8;
+  border-radius: 6px;
+  background: white;
+  cursor: pointer;
+}
+.question-option:has(input:checked) {
+  border-color: #518063;
+  background: #eef6f0;
+}
+.question-option input {
+  flex: none;
+  margin: 0;
+  accent-color: #39664a;
+}
+.question-text {
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
+}
+.question-text input {
+  min-width: 0;
+  padding: 8px;
+  font: inherit;
+  border: 1px solid #b7c5bb;
+  border-radius: 5px;
+}
+.codex-questions button {
+  justify-self: start;
+}

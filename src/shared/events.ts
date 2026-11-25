@@ -1,3 +1,4 @@
+import type { QuestionControl } from './questions.js';
 import { z } from 'zod';
 import { runSettingsSchema, type RunSettings } from './models.js';
 import { extractNextCheckpointIn, extractTimeRemaining } from './time-remaining.js';
@@ -85,6 +86,7 @@ export type TaskEvent = z.infer<typeof eventSchema>;
 export type Status =
   'running' | 'needs_input' | 'review' | 'failed' | 'interrupted' | 'stopped' | 'completed';
 export interface Task {
+  questionControl?: QuestionControl;
   stopControl?: { id: string; stopping: boolean };
   steerControl?: { id: string; available: boolean };
   id: string;
@@ -152,6 +154,7 @@ export function attention(
   timeout: number,
 ) {
   return (
+    !!task.questionControl ||
     ['needs_input', 'review', 'failed', 'interrupted'].includes(task.status) ||
     (task.status === 'running' && connection(collector, now, timeout) !== 'connected')
   );

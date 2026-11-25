@@ -12,6 +12,7 @@ import { Markdown } from './Markdown.js';
 import { FoldingControls, useExchangeFolding } from './ExchangeFolding.js';
 import { RequestExchange } from './RequestExchange.js';
 import { taskExchanges } from './exchanges.js';
+import { QuestionForm } from './QuestionForm.js';
 import { StopButton } from './StopButton.js';
 import { SteerButton, SteerForm } from './SteerButton.js';
 import { reviewAction } from './task-actions.js';
@@ -330,7 +331,7 @@ export function TaskCard({
             />
           )}
           <button onClick={onOpen} disabled={openDisabled}>
-            {openLabel} <Icon name="chevron" size={14} />
+            {canControlRun && t.questionControl ? 'Answer question' : openLabel} <Icon name="chevron" size={14} />
           </button>
           {onFollowUp && (
             <button
@@ -676,6 +677,9 @@ export function TaskDetail({
               when it reconnects.
             </p>
           )}
+          {canControlRun && task.questionControl && (
+            <QuestionForm key={task.questionControl.token} control={task.questionControl} />
+          )}
           <section className="detail-summary">
             <span className="eyebrow">WHERE THINGS STAND</span>
             <h3>{task.stage}</h3>
@@ -710,7 +714,7 @@ export function TaskDetail({
               )}
               <dt>Input requested</dt>
               <dd>
-                {task.input ?? 'Not reported. Exec does not provide interactive approval prompts.'}
+                {task.input ?? 'No pending input reported.'}
               </dd>
               <dt>Outcome / latest Codex message</dt>
               <dd>

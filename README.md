@@ -168,6 +168,12 @@ In task details and saved sessions, use **Copy** above a command or script code 
 
 Wrapped App Server runs provide live structured events and accept live input. Sessions started directly in Codex are browsable as **stored snapshots**; history reads do not subscribe to their live events. `notLoaded` in the reader’s App Server never becomes a guessed idle/complete/stuck task status.
 
+### Answering Codex questions
+
+On a task launched or resumed from the dashboard, select **Answer question** when Codex asks for input. Choose one of its options or enter your own answer when offered, then select **Send answer**. The answer goes to the question in the current turn. A blocking question shows **Input requested**. Optional questions also appear in **Needs attention** while Codex keeps working. A pending question is available when you reopen the dashboard on this PC or a paired device. When another operator answers, Codex withdraws the question, or the run ends, the form closes.
+
+This uses the installed Codex App Server’s native question tool. Standalone terminal sessions and stored history have no live dashboard answer channel. Remote answers require the updated PC service and relay.
+
 ## Status semantics
 
 | Status                 | Meaning                                                                              |

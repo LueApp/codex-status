@@ -19,6 +19,8 @@ export function codexEnvironment(env: NodeJS.ProcessEnv = process.env) {
   return result;
 }
 
+export type RpcId = number | string;
+
 /** A writable App Server connection owned by one monitored run. */
 export class ActiveSessionRpc {
   private process: ChildProcessWithoutNullStreams | null = null;
@@ -33,9 +35,14 @@ export class ActiveSessionRpc {
   >();
   onNotification: (method: string, params: any) => void = () => {};
 
+  onQuestion?: (id: RpcId, params: unknown) => boolean;
+  onDisconnect?: (message: string) => void;
+
   async connect() {
     if (this.process) return;
-    const child = spawn('codex', ['app-server', '--listen', 'stdio://'], {
+    const args = ['app-server', '--listen', 'stdio://'];
+    if (this.onQuestion) args.push('-c', 'features.default_mode_request_user_input=true');
+    const child = spawn('codex', args, {
       env: codexEnvironment(),
       stdio: 'pipe',
     });
@@ -62,7 +69,19 @@ export class ActiveSessionRpc {
           } catch {
             continue;
           }
-          if (Number.isInteger(message.id) && this.pending.has(message.id)) {
+          if (message.id !== undefined && typeof message.method === 'string') {
+            if (
+              message.method === 'item/tool/requestUserInput' &&
+              this.onQuestion?.(message.id, message.params)
+            )
+              continue;
+            await this.respond(message.id, {
+              error: {
+                code: -32601,
+                message: 'Interactive request is not supported by Codex Status',
+              },
+            });
+          } else if (Number.isInteger(message.id) && this.pending.has(message.id)) {
             const waiter = this.pending.get(message.id)!;
             clearTimeout(waiter.timer);
             this.pending.delete(message.id);
@@ -73,17 +92,6 @@ export class ActiveSessionRpc {
                 ),
               );
             else waiter.resolve(message.result);
-          } else if (message.id !== undefined && message.method) {
-            // This integration does not present interactive permission dialogs.
-            child.stdin.write(
-              JSON.stringify({
-                id: message.id,
-                error: {
-                  code: -32601,
-                  message: 'Interactive request is not supported by Codex Status',
-                },
-              }) + '\n',
-            );
           } else if (typeof message.method === 'string') {
             this.onNotification(message.method, message.params ?? {});
           }
@@ -97,6 +105,16 @@ export class ActiveSessionRpc {
       capabilities: { experimentalApi: true },
     });
     child.stdin.write(JSON.stringify({ method: 'initialized' }) + '\n');
+  }
+
+  respond(id: RpcId, payload: { result: unknown } | { error: { code: number; message: string } }) {
+    const child = this.process;
+    if (!child) return Promise.reject(new Error('Codex App Server is disconnected'));
+    return new Promise<void>((resolve, reject) => {
+      child.stdin.write(JSON.stringify({ id, ...payload }) + '\n', (err) =>
+        err ? reject(err) : resolve(),
+      );
+    });
   }
 
   request(method: string, params: unknown): Promise<any> {
@@ -115,6 +133,7 @@ export class ActiveSessionRpc {
   close(message = 'Codex App Server disconnected') {
     const child = this.process;
     this.process = null;
+    if (child) this.onDisconnect?.(message);
     for (const waiter of this.pending.values()) {
       clearTimeout(waiter.timer);
       waiter.reject(new Error(message));

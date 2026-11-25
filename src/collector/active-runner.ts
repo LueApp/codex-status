@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { basename } from 'node:path';
+import { RunQuestions } from './run-questions.js';
+import { questionAnswer } from '../shared/questions.js';
 import { ActiveSessionRpc, codexEnvironment } from './app-server.js';
 import { sanitize } from './redact.js';
 import { Spool } from './spool.js';
@@ -267,9 +269,34 @@ export async function runActive(options: {
   let stopRequested = false;
   let interrupted = false;
   let resolveTurn: ((result: any) => void) | undefined;
+  const questions = new RunQuestions(rpc, redact, (message) => {
+    if (message.type === 'question')
+      emit({
+        kind: 'notice',
+        text: ('Codex asked: ' + message.prompt.questions.map((q) => q.question).join(' ')).slice(
+          0,
+          8000,
+        ),
+      });
+    else if (message.answered) emit({ kind: 'notice', text: 'Answer sent to Codex in this turn.' });
+    if (process.connected) process.send?.({ ...message, taskId }, () => {});
+  });
+  const parentDisconnected = () => questions.clear(true);
+  if (process.connected && process.send) {
+    rpc.onQuestion = (id, params) =>
+      !!process.connected && !stopRequested && questions.open(id, params, threadId, turnId);
+    process.once('disconnect', parentDisconnected);
+  }
+  let disconnected: string | undefined;
+  rpc.onDisconnect = (message) => {
+    disconnected = message;
+    questions.clear();
+    resolveTurn?.(null);
+  };
   let started = false;
   let sawPlan = false;
   rpc.onNotification = (method, params) => {
+    if (method === 'serverRequest/resolved') questions.resolved(params.requestId, params.threadId);
     if (params.thread?.id && !threadId) {
       threadId = String(params.thread.id);
       if (process.send && process.connected)
@@ -308,6 +335,7 @@ export async function runActive(options: {
       params.threadId === threadId &&
       (!turnId || !params.turn?.id || params.turn.id === turnId)
     ) {
+      questions.clear();
       turnId = null;
       resolveTurn?.(params.turn);
     }
@@ -337,7 +365,16 @@ export async function runActive(options: {
           () => process.send?.({ type: 'steer-error', taskId }, () => {}),
         );
     }
+    if (m.type === 'answer') {
+      const parsed = questionAnswer.safeParse(m.submission);
+      if (parsed.success)
+        void questions.answer(parsed.data).then((accepted) => {
+          if (!accepted && process.connected)
+            process.send?.({ type: 'answer-error', token: parsed.data.token, taskId }, () => {});
+        });
+    }
     if (m.type === 'stop') {
+      questions.clear();
       stopRequested = true;
       stopped = true;
       emit({ kind: 'notice', text: 'Stop requested from the dashboard.' });
@@ -421,16 +458,8 @@ export async function runActive(options: {
       turnId = turn.turn?.id ?? turnId;
       if (turnId && process.send && process.connected)
         process.send({ type: 'turn', taskId, turnId }, () => {});
-      result = await Promise.race([
-        completed,
-        new Promise<never>((_, reject) => {
-          const timer = setTimeout(
-            () => reject(new Error('Codex turn did not finish after App Server disconnected')),
-            24 * 60 * 60 * 1000,
-          );
-          timer.unref();
-        }),
-      ]);
+      result = await completed;
+      if (disconnected) throw new Error(disconnected);
       resolveTurn = undefined;
       if (result?.status !== 'failed' || stopRequested || retry >= maxTurnRetries) break;
       const message = result.error?.message;
@@ -489,6 +518,7 @@ export async function runActive(options: {
   } finally {
     clearInterval(lease);
     process.off('message', control);
+    process.off('disconnect', parentDisconnected);
     rpc.close();
   }
   console.log(`App Server run ended for ${basename(cwd)}.`);

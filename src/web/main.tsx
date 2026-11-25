@@ -750,7 +750,9 @@ function App() {
                         },
                         {
                           name: 'Input requested',
-                          count: tasks.filter((t) => t.status === 'needs_input').length,
+                          count: tasks.filter(
+                            (t) => t.status === 'needs_input' || t.questionControl,
+                          ).length,
                           icon: 'alert',
                           tone: 'amber',
                           filter: 'attention',

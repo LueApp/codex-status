@@ -16,7 +16,8 @@ import {
 import { ReviewConflict } from '../collector/spool.js';
 import { z } from 'zod';
 import type { ServerResponse, OutgoingHttpHeaders } from 'node:http';
-import { eventSchema } from '../shared/events.js';
+import { questionAnswer } from '../shared/questions.js';
+import { eventSchema, hasActiveExecution } from '../shared/events.js';
 import { createAuth, type AuthConfig } from './auth.js';
 import { Store } from './store.js';
 import { SessionStore } from './sessions.js';
@@ -86,22 +87,31 @@ export async function buildApp(config: AppConfig) {
   const hosts = new Set(['localhost', '127.0.0.1', '[::1]', ...(config.allowedHosts ?? [])]);
   const uploads = config.execution?.enabled ? new Uploads(store, config.execution.spoolPath) : null;
   const executions = config.execution
-    ? new Executions(store, config.execution, () => broadcast())
+    ? new Executions(store, config.execution, () => {
+        store.changed();
+        broadcast();
+      })
     : null;
   const timeout = config.heartbeatTimeoutMs ?? 35000;
   const clients = new Set<ServerResponse>();
   let notifyTimer: ReturnType<typeof setTimeout> | undefined;
-  const taskControls = (task: Parameters<typeof sessions.displayTask>[0]) => ({
-    ...task,
-    stopControl:
-      !task.demo && task.collectorId === config.execution?.collectorId
-        ? executions?.control(task.id)
-        : undefined,
-    steerControl:
-      !task.demo && task.collectorId === config.execution?.collectorId
-        ? executions?.steerControl(task.id)
-        : undefined,
-  });
+  const taskControls = (task: Parameters<typeof sessions.displayTask>[0]) => {
+    if (task.demo || task.collectorId !== config.execution?.collectorId) return task;
+    const controls = executions?.taskControls(task.id);
+    const questionControl = hasActiveExecution(task) ? controls?.questionControl : undefined;
+    return {
+      ...task,
+      ...controls,
+      questionControl,
+      ...(questionControl && {
+        input: questionControl.questions[0].question,
+        ...(questionControl.blocking && {
+          status: 'needs_input' as const,
+          stage: 'Waiting for your answer',
+        }),
+      }),
+    };
+  };
   const displayTask = (task: Parameters<typeof sessions.displayTask>[0]) =>
     taskControls(sessions.displayTask(task));
   const snapshot = () => {
@@ -458,6 +468,20 @@ export async function buildApp(config: AppConfig) {
         error:
           'This run cannot be stopped by this service. It may have ended or the service restarted. Check the task on its machine.',
       });
+    }
+  });
+  app.post('/api/executions/:id/answer', async (req, reply) => {
+    if (!executions || !config.execution?.enabled || !(await auth.operator(req)))
+      return reply
+        .code(403)
+        .send({ error: 'Operator access on the execution machine is required.' });
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const submission = questionAnswer.parse(req.body);
+    try {
+      await executions.answer(id, submission);
+      return { answered: true };
+    } catch (error) {
+      return reply.code(409).send({ error: (error as Error).message });
     }
   });
   app.post('/api/executions/:id/steer', async (req, reply) => {
