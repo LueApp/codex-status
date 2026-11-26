@@ -94,12 +94,12 @@ The deploy script validates the ID, generates a temporary Wrangler configuration
 
 ### 4. Add runtime secrets and deploy
 
-Under the Worker's **Settings → Variables and Secrets**, add both as **Secret**:
+For Git deployments, set both values as encrypted **Build secrets** for the production build:
 
 - `GITHUB_CLIENT_ID`: the Client ID from step 1.
 - `GITHUB_CLIENT_SECRET`: the Client secret from step 1.
 
-These are runtime settings, not frontend/build variables. Save/deploy them, then run the Git build with the settings above. The checked-in configuration sets `APP_ORIGIN=https://codex-status.lue-app.com`; the hostname and GitHub callback must match it exactly. If you use a different hostname, change that configuration and the GitHub registration together. [Cloudflare runtime secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
+The deploy command passes only this pair to Wrangler as encrypted Worker runtime secrets using a temporary private file. The site build does not bundle them. Alternatively, configure both directly under the Worker’s **Settings → Variables and Secrets** and leave both build secrets unset. That option inherits bindings from the most recently uploaded Worker version, which can be a branch preview. The checked-in configuration sets `APP_ORIGIN=https://codex-status.lue-app.com`; the hostname and GitHub callback must match it exactly. If you use a different hostname, change that configuration and the GitHub registration together. [Cloudflare runtime secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
 
 The remote Wrangler configuration preserves dashboard variables on later deployments and declares both GitHub secrets as required. A deployment with either secret missing now fails instead of publishing a relay with sign-in disabled. Cloudflare does not reveal a saved secret value; if it is lost, generate a new client secret in the same GitHub OAuth App and update the Worker secret before deploying. Keep the D1 database ID in the Build variable, and verify `/remote/status` after each deployment.
 
