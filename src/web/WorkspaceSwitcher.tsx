@@ -139,7 +139,9 @@ export function WorkspaceSwitcher({
                   ? ' · Local'
                   : machine.online
                     ? ' · Remote'
-                    : ' · Offline'}
+                    : machine.statusUnknown
+                      ? ' · Status unavailable'
+                      : ' · Offline'}
               </option>
             ))}
           </optgroup>

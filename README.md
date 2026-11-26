@@ -240,7 +240,7 @@ The connected dashboard checks the machine service version against the website i
 
 Network proxy/custom-CA environment settings can be preserved in private `network.env`; OpenAI/dashboard credentials are not copied into it. For custom working directories use an absolute `SPOOL_PATH`. Manual Node runtime startup is documented in the public guide; macOS/Windows installation has not been verified. Windows users can connect through SSH to a Linux service.
 
-For phone access without a shared LAN, use [Remote control with your account](docs/remote-control.md). The owner configures one GitHub OAuth App and Cloudflare D1 database, then uses `npm run deploy:cloudflare` in Cloudflare Builds. Each user pairs their PC with explicit local approval. Remote overview updates refresh every five seconds while visible; local dashboards retain SSE. Version 0.5 shared keys/codes are retired and existing PCs must pair with an account. The static-only deployment remains available.
+For phone access without a shared LAN, use [Remote control with your account](docs/remote-control.md). The owner configures one GitHub OAuth App and Cloudflare D1 database, then uses `npm run deploy:cloudflare` in Cloudflare Builds. Each user pairs their PC with explicit local approval. Remote workspaces poll the selected PCs independently and slow down when idle. Local dashboards use SSE. Version 0.5 shared keys/codes are retired and existing PCs must pair with an account. The static-only deployment remains available.
 
 Direct connections remain available through a private HTTPS service address or an SSH tunnel such as:
 

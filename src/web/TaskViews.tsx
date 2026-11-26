@@ -115,13 +115,15 @@ function Connection({
   collector,
   now,
   timeout,
+  stale,
 }: {
   task: Task;
   collector?: Collector;
   now: number;
   timeout: number;
+  stale?: boolean;
 }) {
-  const state = connection(collector, now, timeout);
+  const state = stale ? 'unknown' : connection(collector, now, timeout);
   return (
     <span
       className={`connection ${state}`}
@@ -133,11 +135,13 @@ function Connection({
     >
       <span className="dot" />
       {task.demo ? 'Demo · ' : ''}
-      {state === 'connected'
-        ? 'Collector online'
-        : state === 'offline'
-          ? 'Collector offline'
-          : 'Connection unknown'}
+      {stale
+        ? 'Waiting for a fresh update'
+        : state === 'connected'
+          ? 'Collector online'
+          : state === 'offline'
+            ? 'Collector offline'
+            : 'Connection unknown'}
     </span>
   );
 }
@@ -146,6 +150,8 @@ export function TaskCard({
   collector,
   now,
   timeout,
+  stale,
+  observedAt = now,
   onOpen,
   onFollowUp,
   followUpReason,
@@ -162,6 +168,8 @@ export function TaskCard({
   collector?: Collector;
   now: number;
   timeout: number;
+  stale?: boolean;
+  observedAt?: number;
   onOpen: () => void;
   onFollowUp?: () => void;
   followUpReason?: string;
@@ -317,7 +325,13 @@ export function TaskCard({
         <span>{duration(now - Date.parse(t.activityAt))} since activity</span>
       </div>
       <footer className="card-footer">
-        <Connection task={t} collector={collector} now={now} timeout={timeout} />
+        <Connection
+          task={t}
+          collector={collector}
+          now={observedAt}
+          timeout={timeout}
+          stale={stale}
+        />
         <div className="card-actions">
           {canControlRun && t.stopControl && (
             <StopButton key={`stop-${t.stopControl.id}`} control={t.stopControl} />
@@ -331,7 +345,8 @@ export function TaskCard({
             />
           )}
           <button onClick={onOpen} disabled={openDisabled}>
-            {canControlRun && t.questionControl ? 'Answer question' : openLabel} <Icon name="chevron" size={14} />
+            {canControlRun && t.questionControl ? 'Answer question' : openLabel}{' '}
+            <Icon name="chevron" size={14} />
           </button>
           {onFollowUp && (
             <button
@@ -713,9 +728,7 @@ export function TaskDetail({
                 </>
               )}
               <dt>Input requested</dt>
-              <dd>
-                {task.input ?? 'No pending input reported.'}
-              </dd>
+              <dd>{task.input ?? 'No pending input reported.'}</dd>
               <dt>Outcome / latest Codex message</dt>
               <dd>
                 <Markdown response imageScope={{ taskId: task.id }}>

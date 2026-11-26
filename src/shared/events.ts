@@ -132,12 +132,25 @@ export interface Collector {
   dropped: number;
 }
 export interface Snapshot {
+  taskToken?: string;
   tasks: Task[];
   collectors: Collector[];
   now: string;
   revision: number;
   heartbeatTimeoutMs: number;
   tasksTruncated: boolean;
+}
+export type SnapshotUpdate = Snapshot | (Omit<Snapshot, 'tasks'> & { taskToken: string });
+export function snapshotPath(previous?: Snapshot) {
+  return previous?.taskToken
+    ? '/api/snapshot?tasksSince=' + encodeURIComponent(previous.taskToken)
+    : '/api/snapshot';
+}
+export function mergeSnapshot(update: SnapshotUpdate, previous?: Snapshot): Snapshot {
+  if ('tasks' in update) return update;
+  if (!previous || !update.taskToken || previous.taskToken !== update.taskToken)
+    throw new Error('Dashboard snapshot changed. Refresh again.');
+  return { ...update, tasks: previous.tasks };
 }
 export function connection(
   collector: Collector | undefined,

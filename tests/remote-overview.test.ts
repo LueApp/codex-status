@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadAccountOverview, AccountError } from '../src/web/remote-account.js';
+import { loadAccountOverview } from './overview-harness.js';
+import { AccountError } from '../src/web/remote-account.js';
 
 test('combined overview isolates PC failures, keeps offline history, and drops revoked or different-account history', async (t) => {
   let account = {
@@ -54,7 +55,7 @@ test('combined overview isolates PC failures, keeps offline history, and drops r
   assert.ok(!paths.includes('/remote/machines/a/api/snapshot'));
   statusB = 429;
   const limited = await loadAccountOverview(offline);
-  assert.equal(limited.machines[1].limited, true);
+  assert.equal(limited.machines[1].limit?.scope, 'machine');
   account.machines[0].online = true;
   statusA = 404;
   const revoked = await loadAccountOverview(limited);
@@ -67,6 +68,8 @@ test('combined overview isolates PC failures, keeps offline history, and drops r
   account = { ...account, user: { id: 'bob', login: 'bob' } };
   const changed = await loadAccountOverview(limited);
   assert.equal(changed.machines[0].snapshot, undefined);
+  // The first read for the new account also hit the fixture's quota. Resume after its deadline.
+  changed.machines[0].limit!.retryAt = Date.now() - 1;
   statusB = 401;
   await assert.rejects(
     loadAccountOverview(changed),

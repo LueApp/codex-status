@@ -256,3 +256,36 @@ test('real HTTP collector reconnect, backend restart, and SSE Last-Event-ID reco
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('conditional snapshots carry fresh collector heartbeats and invalidate changed task data', async () => {
+  const { app, store } = await buildApp(config);
+  try {
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/login',
+      payload: { password: config.viewerPassword },
+    });
+    const cookie = String(login.headers['set-cookie']).split(';')[0];
+    const get = async (token?: string) =>
+      (
+        await app.inject({
+          url: token ? '/api/snapshot?tasksSince=' + token : '/api/snapshot',
+          headers: { cookie },
+        })
+      ).json();
+    const initial = await get();
+    store.heartbeat('a', 'PC', 0, 0);
+    const update = await get(initial.taskToken);
+    assert.equal(update.taskToken, initial.taskToken);
+    assert.ok(!('tasks' in update));
+    assert.ok(update.revision > initial.revision);
+    assert.ok(update.collectors[0].lastHeartbeat);
+    store.ingest('a', [event()]);
+    const changed = await get(initial.taskToken);
+    assert.equal(changed.tasks.length, 1);
+    assert.notEqual(changed.taskToken, initial.taskToken);
+    assert.deepEqual((await get()).tasks, changed.tasks);
+  } finally {
+    await app.close();
+  }
+});

@@ -12,6 +12,9 @@ import {
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { request as httpRequest } from 'node:http';
+import { RemoteManager } from '../src/server/remote.js';
+import { Store } from '../src/server/store.js';
+import { WebSocketServer } from 'ws';
 import { randomUUID, createHash } from 'node:crypto';
 import { buildApp, type AppConfig } from '../src/server/app.js';
 import { allowedRemoteRequest, REMOTE_BODY_LIMIT } from '../src/shared/remote.js';
@@ -854,12 +857,20 @@ test(
       const first = await read(r.origin, control(id), a);
       assert.equal(first.status, 200);
       assert.equal((await first.json()).collectors[0].machine, content);
+      const connectedAt = pc.remote.status().connectedAt;
       // A second response crosses the budget mid-transfer; it must not complete as valid JSON.
       await assert.rejects(async () => {
         const second = await read(r.origin, control(id), a);
         if (second.status !== 200) throw new Error('quota');
         await second.json();
       });
+      const quota = await read(r.origin, control(id), a);
+      assert.equal(quota.status, 429);
+      assert.ok(Number(quota.headers.get('Retry-After')) > 0);
+      assert.equal((await quota.json()).scope, 'machine');
+      assert.equal(pc.remote.status().state, 'connected');
+      assert.equal(pc.remote.status().connectedAt, connectedAt);
+      assert.equal(pc.remote.status().lastDisconnect, undefined);
       const port = Number(new URL(r.origin).port);
       await r.mf.dispose();
       r = await localRelay(join(dir, 'relay'), g, port, false, overrides);
@@ -974,3 +985,90 @@ test(
     }
   },
 );
+
+test(
+  'a request deadline cancels that request while the same PC connection stays usable',
+  { timeout: 45000 },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'codex-relay-deadline-'));
+    const g = githubFixture(),
+      r = await localRelay(dir, g),
+      pc = await buildApp(base());
+    let release!: () => void, markStarted!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    pc.app.addHook('onRequest', async (req) => {
+      if (req.url === '/api/health?slow=1') {
+        markStarted();
+        await gate;
+      }
+    });
+    try {
+      await pc.app.listen({ host: '127.0.0.1', port: 0 });
+      const cookie = await login(r.origin, g, alice),
+        id = await pair(pc, r.origin, cookie);
+      const connectedAt = pc.remote.status().connectedAt;
+      const slow = fetch(r.origin + control(id, '/api/health?slow=1'), {
+        headers: { Cookie: cookie },
+        signal: AbortSignal.timeout(40000),
+      });
+      await started;
+      assert.equal((await read(r.origin, control(id, '/api/health'), cookie)).status, 200);
+      assert.equal((await slow).status, 504);
+      release();
+      assert.equal((await read(r.origin, control(id, '/api/health'), cookie)).status, 200);
+      assert.equal(pc.remote.status().connectedAt, connectedAt);
+      assert.equal(pc.remote.status().lastDisconnect, undefined);
+    } finally {
+      release();
+      await pc.app.close();
+      await r.mf.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test('an older relay handshake timeout reconnects with the pairing intact, and explicit revocation stops retries', async () => {
+  const ws = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise<void>((resolve) => ws.once('listening', resolve));
+  const store = new Store(':memory:');
+  let attempts = 0;
+  const address = ws.address() as { port: number };
+  const config = {
+    version: 2,
+    deviceId: 'a'.repeat(32),
+    agentSecret: 'fixture',
+    relayUrl: 'http://127.0.0.1:' + address.port,
+    owner: alice,
+  };
+  const create = () => new RemoteManager(store, () => config.relayUrl, 'fixture', 'Test PC');
+  create();
+  store.db.prepare('INSERT INTO remote_control VALUES (1,?)').run(JSON.stringify(config));
+  const manager = create();
+  ws.on('connection', (socket) =>
+    socket.once('message', () => {
+      if (++attempts === 1) socket.close(1008, 'Authentication required');
+      else socket.send(JSON.stringify({ type: 'ready' }));
+    }),
+  );
+  try {
+    manager.start();
+    await until(() => manager.status().state === 'connected', 'handshake timeout did not recover');
+    assert.equal(attempts, 2);
+    assert.equal(manager.status().lastDisconnect?.reason, 'Authentication required');
+    for (const socket of ws.clients) socket.close(1008, 'Remote access revoked');
+    await until(
+      () => manager.status().state === 'revoked',
+      'explicit revocation did not take effect',
+    );
+    assert.equal(manager.identity(), undefined);
+  } finally {
+    manager.stop();
+    await new Promise<void>((resolve) => ws.close(() => resolve()));
+    store.close();
+  }
+});

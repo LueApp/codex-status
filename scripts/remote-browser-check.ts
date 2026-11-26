@@ -198,7 +198,7 @@ try {
   await page.screenshot({ path: 'artifacts/account-phone-machines.png' });
   await page.getByRole('button', { name: 'Open Browser fixture PC', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Browser fixture PC · Overview' })).toBeVisible();
-  await expect(page.locator('.feed-status')).toHaveText('Updates every 5 seconds');
+  await expect(page.locator('.feed-status')).toHaveText('Updates every 15 seconds');
   // Simulate an older account session approaching its 12-hour deadline.
   const accountHash = createHash('sha256').update(accountCookie.value).digest('hex');
   await relay.db
@@ -388,7 +388,7 @@ try {
     timeout: 10000,
   });
   pc.remote.start();
-  await expect(page.locator('.feed-status')).toHaveText('Updates every 5 seconds', {
+  await expect(page.getByLabel('PC connections').getByText('Online', { exact: true })).toBeVisible({
     timeout: 15000,
   });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

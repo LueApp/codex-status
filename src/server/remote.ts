@@ -53,6 +53,8 @@ export class RemoteManager {
   private backoff = 1000;
   private state: RemoteStatus['state'] = 'disabled';
   private error?: string;
+  private lastDisconnect?: RemoteStatus['lastDisconnect'];
+  private connectedAt?: string;
   private polling?: Promise<void>;
   constructor(
     private store: Store,
@@ -75,6 +77,8 @@ export class RemoteManager {
   status(): RemoteStatus {
     return {
       enabled: !!this.config,
+      lastDisconnect: this.lastDisconnect,
+      connectedAt: this.connectedAt,
       state: this.state,
       relayUrl: this.config?.relayUrl ?? this.pairing?.relayUrl,
       owner: this.config?.owner,
@@ -352,7 +356,8 @@ export class RemoteManager {
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     const socket = new WebSocket(url);
     this.socket = socket;
-    let lastPong = Date.now(),
+    let readyAt = 0,
+      lastPong = Date.now(),
       ready = false;
     const send = (message: unknown) => {
       if (socket.readyState !== WebSocket.OPEN || socket.bufferedAmount > REMOTE_FRAME_LIMIT * 2)
@@ -364,9 +369,12 @@ export class RemoteManager {
         socket.close();
         return;
       }
+      const openedAt = Date.now();
+      lastPong = openedAt;
       send({ type: 'hello', deviceId: config.deviceId, token: config.agentSecret });
       this.heartbeat = setInterval(() => {
-        if (Date.now() - lastPong > 35000) socket.close(1000, 'Heartbeat timeout');
+        if (!ready && Date.now() - openedAt >= 15000) socket.close(1000, 'Handshake timed out');
+        else if (Date.now() - lastPong > 35000) socket.close(1000, 'Heartbeat timeout');
         else if (socket.readyState === WebSocket.OPEN) socket.send('ping');
       }, 10000);
     });
@@ -384,7 +392,8 @@ export class RemoteManager {
           ready = true;
           this.state = 'connected';
           this.error = undefined;
-          this.backoff = 1000;
+          readyAt = Date.now();
+          this.connectedAt = new Date(readyAt).toISOString();
           return;
         }
         if (!ready) throw new Error();
@@ -417,7 +426,7 @@ export class RemoteManager {
           job?.wake?.();
         } else throw new Error();
       } catch {
-        socket.close(1008, 'Invalid relay message');
+        socket.close(4002, 'Invalid relay message');
       }
     });
     socket.addEventListener('error', () => {
@@ -433,12 +442,34 @@ export class RemoteManager {
       }
       this.jobs.clear();
       this.state = this.config ? 'connecting' : 'disabled';
-      if (event.code === 1008) {
+      const terminal =
+        event.code === 1008 &&
+        [
+          'Remote access revoked',
+          'Machine credentials rejected',
+          'Re-pair this PC with an account',
+        ].includes(event.reason);
+      const reason = [
+        'Remote access revoked',
+        'Machine credentials rejected',
+        'Handshake timed out',
+        'Heartbeat timeout',
+        'Authentication required',
+        'Transfer limit reached',
+        'Invalid relay message',
+        'PC reconnected',
+      ].includes(event.reason)
+        ? event.reason
+        : 'Relay connection closed';
+      this.lastDisconnect = { at: new Date().toISOString(), code: event.code, reason };
+      if (terminal) {
         this.state = 'revoked';
         this.error = 'Remote access was revoked or rejected. Disable it here and pair again.';
         return;
       }
       if (this.running && this.config) {
+        if (readyAt && Date.now() - readyAt >= 35000) this.backoff = 1000;
+        this.error = reason + '. Reconnecting automatically.';
         this.retry = setTimeout(() => this.connect(), this.backoff + Math.random() * 300);
         this.backoff = Math.min(this.backoff * 2, 30000);
       }

@@ -11,6 +11,7 @@ import {
   field,
   hash,
   HttpError,
+  RelayLimit,
   json,
   limit,
   ownedDevice,
@@ -112,11 +113,17 @@ export default {
           .all<{ id: string; name: string; created_at: number }>();
         const machines = await Promise.all(
           rows.results.map(async (d) => {
-            const response = await env.MACHINE_RELAY.get(env.MACHINE_RELAY.idFromName(d.id)).fetch(
-              'https://relay/internal/status',
-            );
-            const status = response.ok ? ((await response.json()) as object) : { online: false };
-            return { ...d, ...status };
+            try {
+              const response = await env.MACHINE_RELAY.get(
+                env.MACHINE_RELAY.idFromName(d.id),
+              ).fetch('https://relay/internal/status', {
+                signal: AbortSignal.any([req.signal, AbortSignal.timeout(2500)]),
+              });
+              if (response.ok) return { ...d, ...((await response.json()) as object) };
+            } catch {
+              req.signal.throwIfAborted();
+            }
+            return { ...d, online: false, statusUnknown: true };
           }),
         );
         return renewAccountSession(
@@ -182,7 +189,13 @@ export default {
         if (!allowedRemoteRequest(req.method, apiPath) || control[2] === '/api/events')
           throw new HttpError(403, 'Operation unavailable through remote control');
         await rate(env, `daily-requests:${user.id}`, 10000, 86400000);
-        await rate(env, 'daily-requests-global', limit(env.DAILY_RELAY_REQUESTS, 50000), 86400000);
+        await rate(
+          env,
+          'daily-requests-global',
+          limit(env.DAILY_RELAY_REQUESTS, 50000),
+          86400000,
+          'relay',
+        );
         const text = req.method === 'POST' ? await bodyText(req, REMOTE_BODY_LIMIT) : undefined;
         // Recheck after awaiting a body: sign-out, expiry or revocation must win.
         const fresh = await requireUser(req, env);
@@ -211,6 +224,7 @@ export default {
         );
       throw new HttpError(404, 'Not found');
     } catch (e) {
+      if (e instanceof RelayLimit) return e.response();
       return json(
         {
           error:

@@ -4,14 +4,22 @@ import {
   REMOTE_FRAME_LIMIT,
   REMOTE_RESPONSE_LIMIT,
 } from '../src/shared/remote.js';
-import { blocked, hash, HttpError, json, limit, rate, type Device, type Env } from './common.js';
+import {
+  blocked,
+  hash,
+  HttpError,
+  RelayLimit,
+  json,
+  limit,
+  rate,
+  type Device,
+  type Env,
+} from './common.js';
 import { PreviewWebSockets } from './preview-ws.js';
 import { PreviewSlots, PreviewSlotError } from './preview-slots.js';
 import { PREVIEW_LIFETIME } from '../src/shared/preview.js';
 interface Pending {
   preview: boolean;
-  grant: string;
-  expiry: ReturnType<typeof setTimeout>;
   socket: WebSocket;
   resolve: (r: Response) => void;
   controller?: ReadableStreamDefaultController<Uint8Array>;
@@ -21,7 +29,6 @@ interface Pending {
   credit: boolean;
   seq: number;
   bytes: number;
-  streaming: boolean;
   cleanup: () => void;
 }
 export class MachineRelay implements DurableObject {
@@ -82,9 +89,10 @@ export class MachineRelay implements DurableObject {
     this.usage.bytes += bytes;
     if (this.usage.bytes > limit(this.env.DAILY_RELAY_BYTES, 268435456)) {
       await this.ctx.storage.put('usage', this.usage);
-      throw new HttpError(
-        429,
-        'This machine reached its daily transfer limit. Try again after midnight UTC.',
+      throw new RelayLimit(
+        'Daily transfer limit reached. Resets at midnight UTC.',
+        'machine',
+        (day + 1) * 86400000,
       );
     }
     // Persist before forwarding: reconnects/hibernation cannot reset a transfer quota.
@@ -167,7 +175,7 @@ export class MachineRelay implements DurableObject {
       this.authTimers.set(
         pair[1],
         setTimeout(() => {
-          pair[1].close(1008, 'Authentication required');
+          pair[1].close(1013, 'Handshake timed out');
           this.authTimers.delete(pair[1]);
         }, 10000),
       );
@@ -190,7 +198,11 @@ export class MachineRelay implements DurableObject {
           this.reserved[kind] >=
         (preview ? 24 : 8)
       )
-        return json({ error: 'Too many active requests for this PC' }, 429);
+        return new RelayLimit(
+          'Too many active requests for this PC.',
+          'machine',
+          Date.now() + 5000,
+        ).response();
       this.reserved[kind]++;
       try {
         if (preview) {
@@ -200,6 +212,7 @@ export class MachineRelay implements DurableObject {
             'daily-requests-global',
             limit(this.env.DAILY_RELAY_REQUESTS, 50000),
             86400000,
+            'relay',
           );
         }
         await this.consume(new TextEncoder().encode(input.body ?? '').length);
@@ -207,53 +220,34 @@ export class MachineRelay implements DurableObject {
           new Request(req.url, { method: input.method, signal: req.signal }),
           socket,
           input.path,
-          { id: crypto.randomUUID(), expires: Date.now() + 30000 },
           input.body,
         );
       } catch (e) {
-        return json({ error: (e as Error).message }, 429);
+        if (e instanceof RelayLimit) return e.response();
+        return json(
+          { error: 'Relay request unavailable' },
+          e instanceof HttpError ? e.status : 503,
+        );
       } finally {
         this.reserved[kind]--;
       }
     }
     return json({ error: 'Not found' }, 404);
   }
-  private forward(
-    req: Request,
-    socket: WebSocket,
-    path: string,
-    grant: { id: string; expires: number },
-    body?: string,
-  ) {
+  private forward(req: Request, socket: WebSocket, path: string, body?: string) {
     const id = crypto.randomUUID();
     return new Promise<Response>((resolve) => {
-      const cancel = () => {
-        const p = this.pending.get(id);
-        if (!p || p.cancelled) return;
-        p.cancelled = true;
-        this.send(socket, { type: 'cancel', id });
-        if (!p.started) resolve(json({ error: 'Request cancelled' }, 499));
-        clearTimeout(p.timer);
-        p.timer = setTimeout(() => {
-          this.failSocket(socket);
-          socket.close(1011, 'Request cancellation timed out');
-        }, 10000);
-      };
-      const timer = setTimeout(() => {
-        this.failSocket(socket);
-        socket.close(1011, 'PC response timed out');
-      }, 30000);
-      const expiry = setTimeout(
-        () => {
-          this.failSocket(socket);
-          socket.close(1011, 'Request timed out');
-        },
-        Math.max(1, grant.expires - Date.now()),
+      const cancel = () => this.abortRequest(id, new HttpError(499, 'Request cancelled'));
+      const timer = setTimeout(
+        () =>
+          this.abortRequest(
+            id,
+            new HttpError(504, 'PC request timed out. Check the task status before retrying.'),
+          ),
+        30000,
       );
       this.pending.set(id, {
         preview: path.startsWith('/api/previews'),
-        grant: grant.id,
-        expiry,
         socket,
         resolve,
         timer,
@@ -262,7 +256,6 @@ export class MachineRelay implements DurableObject {
         credit: false,
         seq: 0,
         bytes: 0,
-        streaming: false,
         cleanup: () => req.signal.removeEventListener('abort', cancel),
       });
       req.signal.addEventListener('abort', cancel, { once: true });
@@ -273,6 +266,27 @@ export class MachineRelay implements DurableObject {
         this.failSocket(socket);
       }
     });
+  }
+  private abortRequest(id: string, error: HttpError) {
+    const p = this.pending.get(id);
+    if (!p || p.cancelled) return;
+    p.cancelled = true;
+    p.cleanup();
+    clearTimeout(p.timer);
+    if (!p.started)
+      p.resolve(
+        error instanceof RelayLimit
+          ? error.response()
+          : json({ error: error.message }, error.status),
+      );
+    else p.controller?.error(error);
+    // Keep the slot until the agent acknowledges, with a bound for lost acknowledgments.
+    p.timer = setTimeout(() => this.pending.delete(id), 10000);
+    try {
+      this.send(p.socket, { type: 'cancel', id });
+    } catch {
+      this.failSocket(p.socket);
+    }
   }
   private credit(id: string, p: Pending) {
     if (!p.cancelled && !p.credit && (p.controller?.desiredSize ?? 0) > 0) {
@@ -289,9 +303,14 @@ export class MachineRelay implements DurableObject {
         if (m.type !== 'hello' || typeof m.token !== 'string' || m.token.length > 128)
           throw new Error();
         const d = this.device;
-        if (!d || this.revoked || d.id !== m.deviceId || d.agent_hash !== (await hash(m.token)))
-          throw new Error();
-        if (this.revoked || blocked(this.env, d.owner_id)) throw new Error();
+        if (!d || d.id !== m.deviceId || d.agent_hash !== (await hash(m.token))) {
+          socket.close(1008, 'Machine credentials rejected');
+          return;
+        }
+        if (this.revoked || blocked(this.env, d.owner_id)) {
+          socket.close(1008, 'Remote access revoked');
+          return;
+        }
         for (const old of this.ctx.getWebSockets())
           if (old !== socket && old.deserializeAttachment()?.device === d.id) {
             this.failSocket(old);
@@ -303,7 +322,11 @@ export class MachineRelay implements DurableObject {
         this.send(socket, { type: 'ready' });
         return;
       }
-      if (this.revoked || blocked(this.env, this.device!.owner_id)) throw new Error();
+      if (this.revoked || blocked(this.env, this.device!.owner_id)) {
+        this.failSocket(socket);
+        socket.close(1008, 'Remote access revoked');
+        return;
+      }
       const p = this.pending.get(m.id);
       if (!p || p.socket !== socket) return;
       if (m.type === 'end') {
@@ -319,7 +342,6 @@ export class MachineRelay implements DurableObject {
           );
         if (!p.cancelled) p.controller?.close();
         clearTimeout(p.timer);
-        clearTimeout(p.expiry);
         p.cleanup();
         this.pending.delete(m.id);
         return;
@@ -335,21 +357,13 @@ export class MachineRelay implements DurableObject {
         )
           throw new Error();
         p.started = true;
-        clearTimeout(p.timer);
         const stream = new ReadableStream<Uint8Array>(
           {
             start: (c) => {
               p.controller = c;
             },
             pull: () => this.credit(m.id, p),
-            cancel: () => {
-              p.cancelled = true;
-              this.send(socket, { type: 'cancel', id: m.id });
-              p.timer = setTimeout(() => {
-                this.failSocket(socket);
-                socket.close(1011, 'Cancellation timed out');
-              }, 10000);
-            },
+            cancel: () => this.abortRequest(m.id, new HttpError(499, 'Response cancelled')),
           },
           { highWaterMark: REMOTE_CHUNK, size: (chunk) => chunk.byteLength },
         );
@@ -375,18 +389,32 @@ export class MachineRelay implements DurableObject {
           throw new Error();
         const data = Uint8Array.from(atob(m.data), (c) => c.charCodeAt(0));
         p.bytes += data.length;
-        if (!p.streaming && p.bytes > REMOTE_RESPONSE_LIMIT) throw new Error();
-        await this.consume(data.length);
+        if (p.bytes > REMOTE_RESPONSE_LIMIT) {
+          this.abortRequest(
+            m.id,
+            new HttpError(413, 'PC response exceeds the transfer size limit.'),
+          );
+          return;
+        }
+        try {
+          await this.consume(data.length);
+        } catch (error) {
+          this.abortRequest(
+            m.id,
+            error instanceof HttpError
+              ? error
+              : new HttpError(503, 'Transfer accounting unavailable.'),
+          );
+          return;
+        }
+        if (p.cancelled || this.pending.get(m.id) !== p) return;
         p.credit = false;
         p.controller!.enqueue(data);
         this.credit(m.id, p);
       } else throw new Error();
-    } catch (e) {
+    } catch {
       this.failSocket(socket);
-      socket.close(
-        e instanceof HttpError && e.status === 429 ? 1013 : 1008,
-        e instanceof HttpError ? 'Transfer limit reached' : 'Invalid relay message or credentials',
-      );
+      socket.close(1011, 'Invalid relay message');
     }
   }
   private failSocket(socket: WebSocket) {
@@ -399,15 +427,13 @@ export class MachineRelay implements DurableObject {
     for (const [id, p] of this.pending)
       if (p.socket === socket) {
         clearTimeout(p.timer);
-        clearTimeout(p.expiry);
         p.cleanup();
         if (!p.started)
           p.resolve(
             json({ error: 'PC disconnected. Check the task status before retrying.' }, 503),
           );
         else if (!p.cancelled) {
-          if (p.streaming) p.controller?.close();
-          else p.controller?.error(new Error('PC disconnected'));
+          p.controller?.error(new Error('PC disconnected'));
         }
         this.pending.delete(id);
       }

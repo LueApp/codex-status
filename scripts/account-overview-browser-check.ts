@@ -83,6 +83,45 @@ try {
     await page.goto(`${relay.origin}/#remote`);
     return page;
   };
+  // A quota on an unselected PC must never pause a healthy collector.
+  const isolated = await desktop();
+  const start = Date.now();
+  await isolated.clock.install({ time: start });
+  await isolated.clock.pauseAt(start + 1000);
+  const counts = [0, 0];
+  for (const [i, id] of ids.entries()) {
+    await isolated.route('**/remote/machines/' + id + '/api/snapshot*', async (route) => {
+      counts[i]++;
+      if (i === 1) {
+        await route.fulfill({
+          status: 429,
+          headers: { 'Retry-After': '180' },
+          json: { error: 'PC B transfer limit.', scope: 'machine' },
+        });
+        return;
+      }
+      const now = new Date(await isolated.evaluate(() => Date.now())).toISOString();
+      // A previous-version service always sends a full snapshot.
+      const snap = pcs[0].store.snapshot(35000, now);
+      snap.collectors[0].lastHeartbeat = now;
+      await route.fulfill({ json: snap });
+    });
+  }
+  await isolated.getByRole('button', { name: 'Open PC A', exact: true }).click();
+  const badge = isolated.locator('.remote-task:visible .connection').first();
+  await expect(badge).toHaveText('Collector online');
+  expect(counts[1]).toBe(0);
+  await isolated.getByRole('combobox', { name: 'Workspace', exact: true }).selectOption('all');
+  await expect(isolated.locator('.feed-status:visible')).toContainText('PC B transfer limit.');
+  const initialReads = counts[0];
+  for (let i = 0; i < 2; i++) {
+    await isolated.clock.runFor(20500);
+    await expect.poll(() => counts[0]).toBeGreaterThan(initialReads + i);
+  }
+  await expect(badge).toHaveText('Collector online');
+  expect(counts[1]).toBe(1);
+  await isolated.context().close();
+
   const page = await desktop();
   await page.getByRole('button', { name: 'Rename PC A', exact: true }).click();
   await page.getByLabel('PC name', { exact: true }).fill('Cancelled name');

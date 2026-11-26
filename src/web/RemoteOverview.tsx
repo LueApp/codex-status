@@ -3,10 +3,12 @@ import { attention, type Snapshot, type Task } from '../shared/events.js';
 import { followUpAction, isOpenTask, reviewAction } from './task-actions.js';
 import {
   AccountError,
-  loadAccountOverview,
+  limitMessage,
+  machinePollDelay,
   type AccountOverview,
   type MachineOverview,
 } from './remote-account.js';
+import { pollAccount } from './account-polling.js';
 import { ApiProvider } from './ApiContext.js';
 import { remoteApiClient, localMachineClient, type ApiClient } from './api-client.js';
 import { directClient } from './transport.js';
@@ -105,6 +107,7 @@ export function RemoteOverview({
           current.current?.user.id === owner &&
           (live?.connection === 'local' ? live.localAddress : 'remote') === route &&
           !!live?.online &&
+          !!live.snapshot &&
           !live.error
         );
       };
@@ -136,80 +139,68 @@ export function RemoteOverview({
     },
     [],
   );
-  useEffect(() => {
-    let stopped = false;
-    let inFlight = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let active: AbortController | undefined;
-    const poll = async () => {
-      if (stopped || inFlight) return;
-      if (document.hidden && !desktopNotifications) {
-        setFeed('Updates paused while hidden');
-        return;
-      }
-      inFlight = true;
-      active = new AbortController();
-      let delay = machineFilter === 'all' ? 10000 : 5000;
-      try {
-        const next = await loadAccountOverview(
-          current.current,
-          active.signal,
-          localMachineAddresses(navigation.local?.address),
-        );
-        if (stopped || active.signal.aborted) return;
-        if (next.user.id === current.current?.user.id)
-          for (const machine of next.machines) {
-            const old = current.current.machines.find((item) => item.id === machine.id)?.snapshot;
-            if (old && machine.snapshot && old.revision > machine.snapshot.revision)
-              machine.snapshot = old;
+  const rosterCooldown = useRef(0);
+  const followingAction = useRef<{ id: string; until: number }>(undefined);
+  const refreshAfterAction = (id: string) => {
+    followingAction.current = { id, until: Date.now() + 20000 };
+    setRefresh((value) => value + 1);
+  };
+  useEffect(
+    () =>
+      pollAccount({
+        selection: machineFilter,
+        background: desktopNotifications,
+        rosterCooldown,
+        followingAction,
+        addresses: localMachineAddresses(navigation.local?.address),
+        current: () => current.current,
+        publish: (next) => {
+          current.current = next;
+          unavailable.current = false;
+          setOverview(next);
+          setError('');
+          const visible = next.machines.filter(
+            (m) => machineFilter === 'all' || m.id === machineFilter,
+          );
+          const limited = visible.find((m) => m.limit && m.limit.retryAt > Date.now());
+          if (limited?.limit) setFeed(limited.name + ' · ' + limitMessage(limited.limit));
+          else {
+            const delays = visible.map((m) =>
+              machinePollDelay(
+                m,
+                visible.filter((pc) => pc.online && pc.connection !== 'local').length,
+                followingAction.current?.id === m.id ? followingAction.current.until : 0,
+              ),
+            );
+            setFeed(
+              !delays.length
+                ? 'Checking PCs'
+                : new Set(delays).size > 1
+                  ? 'Updates by PC'
+                  : 'Updates every ' + delays[0] / 1000 + ' seconds',
+            );
           }
-        current.current = next;
-        unavailable.current = false;
-        setOverview(next);
-        setError('');
-        if (next.machines.some((machine) => machine.limited)) delay = 60000;
-        setFeed(
-          delay === 60000
-            ? 'Update limit reached · retrying in 1 minute'
-            : `Updates every ${delay / 1000} seconds`,
-        );
-      } catch (cause) {
-        if (stopped || active.signal.aborted) return;
-        unavailable.current = true;
-        if (cause instanceof AccountError && [401, 403].includes(cause.status)) {
-          current.current = undefined;
-          setOverview(undefined);
-          setFeed('Sign-in required');
-        } else {
-          if (cause instanceof AccountError && cause.status === 429) delay = 60000;
-          setFeed(delay === 60000 ? 'Update limit reached · retrying in 1 minute' : 'Reconnecting');
-        }
-        setError((cause as Error).message);
-      } finally {
-        inFlight = false;
-        if (!stopped && (!document.hidden || desktopNotifications)) timer = setTimeout(poll, delay);
-      }
-    };
-    const wake = () => {
-      clearTimeout(timer);
-      if (document.hidden && !desktopNotifications) {
-        active?.abort();
-        setFeed('Updates paused while hidden');
-      } else void poll();
-    };
-    document.addEventListener('visibilitychange', wake);
-    window.addEventListener('online', wake);
-    void poll();
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-      active?.abort();
-      document.removeEventListener('visibilitychange', wake);
-      window.removeEventListener('online', wake);
-    };
-  }, [refresh, desktopNotifications, machineFilter]);
+        },
+        unavailable: (cause) => {
+          unavailable.current = true;
+          if (cause instanceof AccountError && [401, 403].includes(cause.status)) {
+            current.current = undefined;
+            setOverview(undefined);
+            setFeed('Sign-in required');
+          } else
+            setFeed(
+              cause instanceof AccountError && cause.limit
+                ? limitMessage(cause.limit)
+                : 'Reconnecting',
+            );
+          setError(cause.message);
+        },
+        paused: () => setFeed('Updates paused while hidden'),
+      }),
+    [refresh, desktopNotifications, machineFilter, navigation.local?.address],
+  );
 
-  const applySnapshot = (machineId: string, snapshot: Snapshot) => {
+  const applySnapshot = (machineId: string, snapshot: Snapshot, observed = true) => {
     const previous = current.current;
     if (!previous) return;
     const next = {
@@ -217,7 +208,7 @@ export function RemoteOverview({
       machines: previous.machines.map((machine) =>
         machine.id !== machineId || (machine.snapshot?.revision ?? -1) > snapshot.revision
           ? machine
-          : { ...machine, snapshot, receivedAt: Date.now() },
+          : { ...machine, snapshot, receivedAt: observed ? Date.now() : machine.receivedAt },
       ),
     };
     current.current = next;
@@ -287,11 +278,16 @@ export function RemoteOverview({
       if (!client.isAvailable()) return;
       const snapshot = current.current?.machines.find((item) => item.id === machine.id)?.snapshot;
       if (snapshot)
-        applySnapshot(machine.id, {
-          ...snapshot,
-          revision: result.revision,
-          tasks: snapshot.tasks.map((item) => (item.id === task.id ? result.task : item)),
-        });
+        applySnapshot(
+          machine.id,
+          {
+            ...snapshot,
+            taskToken: undefined,
+            revision: result.revision,
+            tasks: snapshot.tasks.map((item) => (item.id === task.id ? result.task : item)),
+          },
+          false,
+        );
       setSelected(null);
       setNotice(
         `${machine.name}: ${result.task.status === 'completed' ? 'Marked done. Your task history is saved.' : 'Task is back in Active. No Codex run was started.'}`,
@@ -317,7 +313,20 @@ export function RemoteOverview({
       const snapshot = machine.snapshot!;
       const now = Date.parse(snapshot.now) + Date.now() - (machine.receivedAt ?? Date.now());
       const collector = snapshot.collectors.find((item) => item.id === task.collectorId);
-      return { machine, task, collector, now, timeout: snapshot.heartbeatTimeoutMs };
+      const stale =
+        !!error ||
+        !!machine.error ||
+        !machine.receivedAt ||
+        Date.now() - machine.receivedAt > snapshot.heartbeatTimeoutMs;
+      return {
+        machine,
+        task,
+        collector,
+        now,
+        stale,
+        observedAt: Date.parse(snapshot.now),
+        timeout: snapshot.heartbeatTimeoutMs,
+      };
     }),
   );
   const entries = allEntries.filter(
@@ -329,8 +338,8 @@ export function RemoteOverview({
       : (machines.find((machine) => machine.id === machineFilter)?.name ?? 'Unavailable PC');
   const active = entries.filter(({ task }) => isOpenTask(task));
   const needs = entries.filter(
-    ({ task, collector, now, timeout, machine }) =>
-      !!machine.error || attention(task, collector, now, timeout),
+    ({ task, collector, stale, observedAt, timeout, machine }) =>
+      !!machine.error || attention(task, stale ? undefined : collector, observedAt, timeout),
   );
   const finished = entries.filter(({ task }) =>
     ['completed', 'failed', 'interrupted'].includes(task.status),
@@ -653,7 +662,9 @@ export function RemoteOverview({
               <button onClick={() => setRefresh((value) => value + 1)}>Retry connection</button>
             </div>
           )}
-          {machines.some((machine) => machine.error) && (
+          {machines.some(
+            (machine) => (machineFilter === 'all' || machine.id === machineFilter) && machine.error,
+          ) && (
             <p className="warning">
               Some PCs are unavailable. Their last received sessions are marked below; current
               activity cannot be confirmed.
@@ -759,7 +770,7 @@ export function RemoteOverview({
                 </p>
               )}
               <div className="task-grid">
-                {allEntries.map(({ machine, task, collector, now, timeout }) => (
+                {allEntries.map(({ machine, task, collector, now, stale, observedAt, timeout }) => (
                   <Activity
                     key={`${machine.id}:${task.id}`}
                     mode={visibleKeys.has(`${machine.id}:${task.id}`) ? 'visible' : 'hidden'}
@@ -784,7 +795,9 @@ export function RemoteOverview({
                       <ApiProvider value={clientFor(machine)}>
                         <TaskCard
                           task={{ ...task, machine: machine.name }}
-                          collector={machine.error || error ? undefined : collector}
+                          collector={collector}
+                          stale={stale}
+                          observedAt={observedAt}
                           now={now}
                           timeout={timeout}
                           openDisabled={!clientFor(machine).isAvailable()}
@@ -891,18 +904,21 @@ export function RemoteOverview({
                 )
                 .map((task) => task.workingDirectory!) ?? []
             }
-            onClose={() => setLaunch(null)}
+            onClose={() => {
+              setLaunch(null);
+              refreshAfterAction(launchMachine.id);
+            }}
             onReplySent={() => {
               setNotice(`${launchMachine.name}: Reply submitted. Follow its progress here.`);
               setSection('tasks');
               setView('active');
-              setRefresh((value) => value + 1);
+              refreshAfterAction(launchMachine.id);
             }}
             onTask={(id) => {
               setLaunch(null);
               setSection('tasks');
               void openTask(launchMachine, id);
-              setRefresh((value) => value + 1);
+              refreshAfterAction(launchMachine.id);
             }}
           />
         </ApiProvider>

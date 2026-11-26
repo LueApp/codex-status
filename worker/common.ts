@@ -1,3 +1,4 @@
+import type { LimitScope } from '../src/shared/remote.js';
 import { sessionLifetimeSeconds, sessionRenewWindowSeconds } from '../src/shared/session.js';
 
 export interface Env {
@@ -38,6 +39,20 @@ export class HttpError extends Error {
     message: string,
   ) {
     super(message);
+  }
+}
+export class RelayLimit extends HttpError {
+  constructor(
+    message: string,
+    readonly scope: LimitScope,
+    readonly retryAt: number,
+  ) {
+    super(429, message);
+  }
+  response() {
+    return json({ error: this.message, scope: this.scope, retryAt: this.retryAt }, 429, {
+      'Retry-After': String(Math.max(1, Math.ceil((this.retryAt - Date.now()) / 1000))),
+    });
   }
 }
 export const headers = {
@@ -162,7 +177,13 @@ export function field(value: unknown, pattern: RegExp) {
     throw new HttpError(400, 'Invalid request');
   return value;
 }
-export async function rate(env: Env, key: string, maximum: number, windowMs = 60000, amount = 1) {
+export async function rate(
+  env: Env,
+  key: string,
+  maximum: number,
+  windowMs = 60000,
+  scope: LimitScope = 'account',
+) {
   const now = Date.now(),
     bucket = Math.floor(now / windowMs);
   // Only hashes of client/IP identifiers are stored, and expired counters are pruned.
@@ -170,10 +191,14 @@ export async function rate(env: Env, key: string, maximum: number, windowMs = 60
   const result = await env.ACCOUNT_DB.prepare(
     'INSERT INTO rate_limits VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET count=count+excluded.count RETURNING count',
   )
-    .bind(id, amount, (bucket + 1) * windowMs)
+    .bind(id, 1, (bucket + 1) * windowMs)
     .first<{ count: number }>();
   if (!result || result.count > maximum)
-    throw new HttpError(429, 'Usage limit reached. Please try again later.');
+    throw new RelayLimit(
+      windowMs === 86400000 ? 'Daily relay request limit reached.' : 'Request rate limit reached.',
+      scope,
+      (bucket + 1) * windowMs,
+    );
 }
 export async function prune(env: Env) {
   const now = Date.now();

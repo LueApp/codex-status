@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadAccountOverview } from '../src/web/remote-account.js';
+import { loadAccountOverview } from './overview-harness.js';
 import { loopbackAddress, matchesAccountMachine } from '../src/web/local-machines.js';
 import { directApiClient, localMachineClient } from '../src/web/api-client.js';
 
@@ -121,4 +121,34 @@ test('a failed local mutation is never retried through the relay', async (t) => 
   );
   await assert.rejects(client.api('/api/executions', { method: 'POST' }), /Wrong machine/);
   assert.deepEqual(calls, ['http://127.0.0.1:4310/api/executions']);
+});
+
+test('a verified local snapshot retains its deadline when the caller supplies a cancellation signal', async (t) => {
+  const deadline = new AbortController(),
+    caller = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    assert.equal(ms, 10000);
+    return deadline.signal;
+  });
+  const client = localMachineClient(
+    {
+      ...directApiClient(
+        'http://localhost:4310',
+        () => '',
+        () => {},
+      ),
+      request: async (_path, options) => {
+        const signal = options!.signal!;
+        await new Promise<void>((_, reject) =>
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+        );
+        return Response.json({});
+      },
+    },
+    'a'.repeat(32),
+  );
+  const result = client.api('/api/snapshot', { signal: caller.signal });
+  deadline.abort(new Error('Snapshot timed out'));
+  await assert.rejects(result, /Snapshot timed out/);
+  assert.equal(caller.signal.aborted, false);
 });

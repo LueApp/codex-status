@@ -133,7 +133,9 @@ export function RemoteConnect({
                       <small>
                         {machine.online
                           ? 'Online'
-                          : 'Offline · keep the PC awake and its service running'}
+                          : machine.statusUnknown
+                            ? 'Connection not verified'
+                            : 'Offline · keep the PC awake and its service running'}
                       </small>
                     </div>
                     {machine.bytesUsed !== undefined &&
@@ -395,6 +397,15 @@ export function RemotePanel({
             </a>
             , sign in with the same GitHub account, and select this PC.
           </p>
+          {status.lastDisconnect && (
+            <small>
+              Last disconnect · {new Date(status.lastDisconnect.at).toLocaleString()} ·{' '}
+              {status.lastDisconnect.reason} ({status.lastDisconnect.code})
+            </small>
+          )}
+          {status.state === 'connected' && status.connectedAt && (
+            <small>Connected since {new Date(status.connectedAt).toLocaleString()}</small>
+          )}
           <button disabled={busy} onClick={disable}>
             Disable remote access
           </button>
@@ -472,6 +483,15 @@ export function RemotePanel({
             </>
           )}
           <div className="remote-actions">
+            {status.lastDisconnect && (
+              <small>
+                Last disconnect · {new Date(status.lastDisconnect.at).toLocaleString()} ·{' '}
+                {status.lastDisconnect.reason} ({status.lastDisconnect.code})
+              </small>
+            )}
+            {status.state === 'connected' && status.connectedAt && (
+              <small>Connected since {new Date(status.connectedAt).toLocaleString()}</small>
+            )}
             <button disabled={busy} onClick={disable}>
               Cancel pairing
             </button>

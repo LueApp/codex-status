@@ -33,7 +33,8 @@ export function localMachineClient(
       ...options,
       headers,
       signal: AbortSignal.any([
-        options.signal ?? AbortSignal.timeout(10000),
+        AbortSignal.timeout(10000),
+        ...(options.signal ? [options.signal] : []),
         ...(lifetime ? [lifetime] : []),
       ]),
     });

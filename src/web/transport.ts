@@ -1,3 +1,10 @@
+import {
+  hasActiveExecution,
+  mergeSnapshot,
+  snapshotPath,
+  type Snapshot,
+  type SnapshotUpdate,
+} from '../shared/events.js';
 import { serviceOrigin } from '../shared/connection.js';
 import { sessionRenewalHeader } from '../shared/session.js';
 import { directApiClient, remoteApiClient, type ApiClient } from './api-client.js';
@@ -363,6 +370,8 @@ function subscribeRemote(
     inFlight = false,
     wakeAfterFlight = false,
     timer: ReturnType<typeof setTimeout> | undefined;
+  let previous: Snapshot | undefined;
+  let retryAt = 0;
   const poll = async () => {
     if (stopped || inFlight) return;
     if (document.hidden && !backgroundUpdates) {
@@ -370,11 +379,16 @@ function subscribeRemote(
       return;
     }
     inFlight = true;
+    if (retryAt > Date.now()) {
+      inFlight = false;
+      timer = setTimeout(poll, retryAt - Date.now());
+      return;
+    }
     const controller = new AbortController();
     active = controller;
-    let nextDelay = 5000;
+    let nextDelay = 10000;
     try {
-      const response = await clientRequest('/api/snapshot', {
+      const response = await clientRequest(snapshotPath(previous), {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
       });
       if ([401, 403, 404].includes(response.status)) {
@@ -383,14 +397,27 @@ function subscribeRemote(
         return;
       }
       if (response.status === 429) {
-        onState('limited');
-        nextDelay = 60000;
+        const wait = Number(response.headers.get('Retry-After'));
+        nextDelay = Number.isFinite(wait) && wait > 0 ? Math.min(wait, 86400) * 1000 : 60000;
+        retryAt = Date.now() + nextDelay;
+        const value = await response.json().catch(() => null);
+        if (!stopped && !controller.signal.aborted)
+          onState(
+            'limited:' +
+              (value?.error ?? 'Update limit reached.') +
+              ' Retrying at ' +
+              new Date(retryAt).toLocaleTimeString() +
+              '.',
+          );
       } else if (!response.ok) throw new Error();
       else {
-        const data = await response.text();
+        const update: SnapshotUpdate = await response.json();
         if (!stopped && !controller.signal.aborted) {
-          onEvent('snapshot', data);
-          onState('polling');
+          previous = mergeSnapshot(update, previous);
+          onEvent('snapshot', JSON.stringify(previous));
+          const idle = !previous.tasks.some(hasActiveExecution);
+          nextDelay = idle ? 15000 : 10000;
+          onState(idle ? 'idle' : 'polling');
         }
       }
     } catch {

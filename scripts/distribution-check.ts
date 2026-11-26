@@ -91,15 +91,14 @@ try {
   }
   const configPath = join(dir, 'config', 'service.env'),
     config = parseEnv(readFileSync(configPath, 'utf8'));
-  service = spawn(
-    process.execPath,
-    [`--env-file=${configPath}`, join(dir, 'app', 'dist', 'server', 'main.js')],
-    {
-      cwd: join(dir, 'app'),
-      env: { ...process.env, PORT: config.PORT },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    },
-  );
+  assert.equal(config.DB_PATH, join(dir, 'data', 'dashboard.sqlite'));
+  assert.equal(config.SPOOL_PATH, join(dir, 'data', 'collector.sqlite'));
+  assert.equal(config.PAIRING_PATH, join(dir, 'data', 'pairing.json'));
+  service = spawn(process.execPath, [join(dir, 'app', 'dist', 'server', 'main.js')], {
+    cwd: join(dir, 'app'),
+    env: { PATH: join(dir, 'bin') + ':' + process.env.PATH, HOME: dir, ...config },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
   let serviceOutput = '';
   service.stdout?.on('data', (chunk) => (serviceOutput += chunk));
   service.stderr?.on('data', (chunk) => (serviceOutput += chunk));

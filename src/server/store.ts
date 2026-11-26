@@ -25,7 +25,7 @@ export class Store {
       CREATE INDEX IF NOT EXISTS events_task_seq ON events(task, seq);
       CREATE TABLE IF NOT EXISTS collectors (id TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
-      INSERT OR IGNORE INTO meta VALUES ('revision', 0);`);
+      INSERT OR IGNORE INTO meta VALUES ('revision', 0), ('taskRevision', 0);`);
   }
   task(id: string): Task | null {
     const row = this.db.prepare('SELECT json FROM tasks WHERE id=?').get(id) as
@@ -35,8 +35,13 @@ export class Store {
   revision() {
     return Number(this.db.prepare("SELECT value FROM meta WHERE key='revision'").get()!.value);
   }
-  changed() {
-    this.db.prepare("UPDATE meta SET value=value+1 WHERE key='revision'").run();
+  taskRevision() {
+    return Number(this.db.prepare("SELECT value FROM meta WHERE key='taskRevision'").get()!.value);
+  }
+  changed(tasksChanged = true) {
+    this.db
+      .prepare("UPDATE meta SET value=value+1 WHERE key='revision' OR (key='taskRevision' AND ?=1)")
+      .run(Number(tasksChanged));
   }
   ingest(collectorId: string, events: TaskEvent[]) {
     this.db.exec('BEGIN IMMEDIATE');
@@ -95,21 +100,26 @@ export class Store {
         'INSERT INTO collectors VALUES (?,?) ON CONFLICT(id) DO UPDATE SET json=excluded.json',
       )
       .run(id, JSON.stringify(c));
-    this.changed();
+    this.changed(false);
   }
   snapshot(heartbeatTimeoutMs: number, now = new Date().toISOString()): Snapshot {
     const rows = this.db
       .prepare('SELECT json FROM tasks ORDER BY created DESC, id LIMIT 501')
       .all() as { json: string }[];
     return {
+      ...this.snapshotStatus(heartbeatTimeoutMs, now),
       tasks: rows.slice(0, 500).map((r) => JSON.parse(r.json)),
+      tasksTruncated: rows.length > 500,
+    };
+  }
+  snapshotStatus(heartbeatTimeoutMs: number, now = new Date().toISOString()) {
+    return {
       collectors: (
         this.db.prepare('SELECT json FROM collectors ORDER BY id').all() as { json: string }[]
       ).map((r) => JSON.parse(r.json)),
       now,
       revision: this.revision(),
       heartbeatTimeoutMs,
-      tasksTruncated: rows.length > 500,
     };
   }
   timeline(id: string, before = Number.MAX_SAFE_INTEGER, limit = 40) {

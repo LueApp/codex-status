@@ -1,7 +1,7 @@
 import Fastify from 'fastify';
 import staticPlugin from '@fastify/static';
 import { existsSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { RemoteManager, RemoteError } from './remote.js';
 import { Previews } from './previews.js';
@@ -127,7 +127,7 @@ export async function buildApp(config: AppConfig) {
     }
   }, 1000);
   function broadcast() {
-    if (notifyTimer) return;
+    if (!clients.size || notifyTimer) return;
     notifyTimer = setTimeout(() => {
       notifyTimer = undefined;
       const s = snapshot();
@@ -198,12 +198,10 @@ export async function buildApp(config: AppConfig) {
       if (!(await auth.viewer(req)))
         return reply.code(401).send({ error: 'Viewer authentication required' });
       if (req.headers['x-codex-expected-machine'] !== remote.identity()?.id)
-        return reply
-          .code(409)
-          .send({
-            error:
-              'This local address now belongs to a different PC. Refresh the workspace before continuing.',
-          });
+        return reply.code(409).send({
+          error:
+            'This local address now belongs to a different PC. Refresh the workspace before continuing.',
+        });
     }
     if (path === '/api/auth') return;
     if (path.startsWith('/api/') && !(await auth.viewer(req)))
@@ -439,7 +437,33 @@ export async function buildApp(config: AppConfig) {
     reply.header('Set-Cookie', 'dashboard_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0');
     return { ok: true };
   });
-  app.get('/api/snapshot', async () => snapshot());
+  let cachedTasks:
+    | {
+        revision: number;
+        token: string;
+        tasks: ReturnType<typeof snapshot>['tasks'];
+        truncated: boolean;
+      }
+    | undefined;
+  app.get<{ Querystring: { tasksSince?: string } }>('/api/snapshot', async (req) => {
+    const revision = store.taskRevision();
+    if (!cachedTasks || cachedTasks.revision !== revision) {
+      const value = snapshot();
+      cachedTasks = {
+        revision,
+        tasks: value.tasks,
+        truncated: value.tasksTruncated,
+        token: createHash('sha256').update(JSON.stringify(value.tasks)).digest('base64url'),
+      };
+    }
+    const { token, tasks, truncated } = cachedTasks;
+    return {
+      ...store.snapshotStatus(timeout),
+      taskToken: token,
+      tasksTruncated: truncated,
+      ...(req.query.tasksSince === token ? {} : { tasks }),
+    };
+  });
   app.get('/api/tasks/:id', async (req, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const task = store.task(id);

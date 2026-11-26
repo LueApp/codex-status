@@ -45,7 +45,10 @@ export function allowedRemoteRequest(method: string, path: string) {
       ].includes(pathname))
   );
 }
+export type LimitScope = 'machine' | 'account' | 'relay';
 export interface RemoteStatus {
+  lastDisconnect?: { at: string; code: number; reason: string };
+  connectedAt?: string;
   enabled: boolean;
   state: 'disabled' | 'connecting' | 'connected' | 'revoked';
   relayUrl?: string;

@@ -76,6 +76,7 @@ function App() {
   const [feed, setFeed] = useState('connecting');
   const [clock, setClock] = useState(Date.now());
   const offset = useRef(0);
+  const observation = useRef({ server: 0, received: 0 });
   const [view, setView] = useState('active');
   const [section, setSection] = useState('tasks');
   const [query, setQuery] = useState('');
@@ -155,9 +156,11 @@ function App() {
     if (!auth?.authenticated || setup || allPCs) return;
     return subscribe(
       (event, data) => {
+        if (event === 'ping') observation.current = { server: Number(data), received: Date.now() };
         if (event === 'snapshot') {
           const next: Snapshot = JSON.parse(data);
-          offset.current = Date.parse(next.now) - Date.now();
+          observation.current = { server: Date.parse(next.now), received: Date.now() };
+          offset.current = observation.current.server - observation.current.received;
           setSnapshot((current) =>
             !current || next.revision >= current.revision ? next : current,
           );
@@ -393,9 +396,14 @@ function App() {
   const tasks = snapshot?.tasks ?? [],
     collectors = snapshot?.collectors ?? [],
     timeout = snapshot?.heartbeatTimeoutMs ?? 35000;
+  const stale =
+    !['live', 'polling', 'idle'].includes(feed) || clock - observation.current.received > timeout;
+  const observedAt = observation.current.server;
   const collectorFor = (t: Task) => collectors.find((c) => c.id === t.collectorId);
   const active = tasks.filter(isOpenTask);
-  const needs = tasks.filter((t) => attention(t, collectorFor(t), now, timeout));
+  const needs = tasks.filter((t) =>
+    attention(t, stale ? undefined : collectorFor(t), observedAt, timeout),
+  );
   const finished = tasks.filter((t) => ['completed', 'failed', 'interrupted'].includes(t.status));
   const viewTasks = (
     view === 'active'
@@ -590,14 +598,16 @@ function App() {
                   {feed === 'live'
                     ? 'Live updates'
                     : feed === 'polling'
-                      ? 'Updates every 5 seconds'
-                      : feed === 'limited'
-                        ? 'Update limit reached · retrying in 1 minute'
-                        : feed === 'paused'
-                          ? 'Updates paused while hidden'
-                          : feed === 'reconnecting'
-                            ? 'Reconnecting to dashboard'
-                            : 'Connecting…'}
+                      ? 'Updates every 10 seconds'
+                      : feed === 'idle'
+                        ? 'Updates every 15 seconds'
+                        : feed.startsWith('limited:')
+                          ? feed.slice(8)
+                          : feed === 'paused'
+                            ? 'Updates paused while hidden'
+                            : feed === 'reconnecting'
+                              ? 'Reconnecting to dashboard'
+                              : 'Connecting…'}
                 </span>
               </header>
               <main>
@@ -861,6 +871,8 @@ function App() {
                         <TaskCard
                           key={t.id}
                           task={t}
+                          stale={stale}
+                          observedAt={observedAt}
                           collector={collectorFor(t)}
                           now={now}
                           timeout={timeout}
@@ -958,9 +970,13 @@ function App() {
                       <article className="info-card" key={c.id}>
                         <Icon name="machine" size={28} />
                         <h2>{c.machine}</h2>
-                        <span className={`connection ${connection(c, now, timeout)}`}>
+                        <span
+                          className={`connection ${stale ? 'Waiting for a fresh update' : connection(c, observedAt, timeout)}`}
+                        >
                           <span className="dot" />
-                          {connection(c, now, timeout)}
+                          {stale
+                            ? 'Waiting for a fresh update'
+                            : connection(c, observedAt, timeout)}
                         </span>
                         <dl>
                           <dt>Last heartbeat</dt>
