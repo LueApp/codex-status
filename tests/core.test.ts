@@ -66,6 +66,80 @@ test('batch ingestion rolls back and event retention preserves duplicate identit
   assert.equal(s.timeline(id, 3, 1).events[0].seq, 2);
   s.close();
 });
+test('attention actions move a session ahead of newer sessions, even outside the snapshot limit', () => {
+  const s = new Store(':memory:');
+  try {
+    const ids = Array.from({ length: 501 }, () => randomUUID());
+    const at = (tick: number) => new Date(tick * 1000).toISOString();
+    s.ingest(
+      'a',
+      ids.map((id, i) => ({ ...event(id, 1, created), at: at(i) })),
+    );
+    const first = () => s.snapshot(35000).tasks[0].id;
+    assert.equal(first(), ids[500]);
+    assert.ok(!s.snapshot(35000).tasks.some((task) => task.id === ids[0]));
+    let tick = ids.length;
+    const send = (id: string, data: EventData) =>
+      s.ingest('a', [
+        {
+          ...event(id, s.task(id)!.lastSeq + 1, data),
+          at: at(++tick),
+        },
+      ]);
+    for (const action of [
+      { kind: 'turn-ended', failed: false },
+      { kind: 'started', request: 'Follow up' },
+      { kind: 'user-message', text: 'Live input' },
+      { kind: 'notice', attention: true, text: 'Stop requested' },
+      { kind: 'run-ended', stopped: true, interrupted: false, exitCode: 0 },
+    ] as const) {
+      send(ids[0], action);
+      assert.equal(first(), ids[0], action.kind);
+      send(ids[500], { kind: 'user-message', text: 'Another session' });
+      if (action.kind === 'turn-ended') {
+        send(ids[0], { kind: 'run-ended', exitCode: 0, interrupted: false });
+      }
+      send(ids[0], { kind: 'progress', text: 'Routine update' });
+      send(ids[0], { kind: 'notice', text: 'Reconnecting' });
+      assert.equal(first(), ids[500]);
+    }
+  } finally {
+    s.close();
+  }
+});
+test('upgrading restores attention times from retained events and pruned run history', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-attention-'));
+  const path = join(dir, 'tasks.sqlite');
+  let s = new Store(path, 3);
+  try {
+    const [review, live, pruned] = Array.from({ length: 3 }, () => randomUUID());
+    const at = (tick: number) => new Date(tick * 1000).toISOString();
+    const send = (id: string, seq: number, tick: number, data: EventData) =>
+      s.ingest('a', [{ ...event(id, seq, data), at: at(tick) }]);
+    for (const id of [review, live, pruned]) send(id, 1, 0, created);
+    send(review, 2, 5, { kind: 'turn-ended', failed: false });
+    send(review, 3, 10, { kind: 'run-ended', interrupted: false, exitCode: 0 });
+    send(live, 2, 6, { kind: 'user-message', text: 'New input' });
+    send(pruned, 2, 2, { kind: 'started' });
+    for (let i = 3; i <= 5; i++) send(pruned, i, 10 + i, { kind: 'progress', text: 'Busy' });
+    s.db.exec("UPDATE tasks SET json=json_remove(json,'$.attentionAt')");
+    s.close();
+    s = new Store(path, 3);
+    assert.deepEqual(
+      s.snapshot(35000).tasks.map((task) => [task.id, task.attentionAt]),
+      [
+        [live, at(6)],
+        [review, at(5)],
+        [pruned, at(2)],
+      ],
+    );
+    assert.equal(s.task(review)!.endedAt, at(10));
+    assert.equal(s.timeline(pruned).omitted, 2);
+  } finally {
+    s.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 test('heartbeat and task activity are independent; silence never declares a task stuck', () => {
   const s = new Store(':memory:'),
     id = randomUUID(),

@@ -3,6 +3,7 @@ import { mkdirSync, chmodSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import {
+  latestAttentionAt,
   reduceTask,
   type Collector,
   type Snapshot,
@@ -21,11 +22,44 @@ export class Store {
     if (path !== ':memory:') chmodSync(path, 0o600);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, collector TEXT NOT NULL, created TEXT NOT NULL, json TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS tasks_attention ON tasks(json_extract(json,'$.attentionAt') DESC, id);
       CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, task TEXT NOT NULL, seq INTEGER NOT NULL, digest TEXT NOT NULL, json TEXT, UNIQUE(task, seq));
       CREATE INDEX IF NOT EXISTS events_task_seq ON events(task, seq);
       CREATE TABLE IF NOT EXISTS collectors (id TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
       INSERT OR IGNORE INTO meta VALUES ('revision', 0), ('taskRevision', 0);`);
+    this.backfillAttentionTimes();
+  }
+  private backfillAttentionTimes() {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const tasks = this.db
+        .prepare("SELECT id FROM tasks WHERE json_extract(json,'$.attentionAt') IS NULL")
+        .all();
+      const history = this.db.prepare(
+        'SELECT json FROM events WHERE task=? AND json IS NOT NULL ORDER BY seq',
+      );
+      const save = this.db.prepare(
+        "UPDATE tasks SET json=json_set(json,'$.attentionAt',?) WHERE id=?",
+      );
+      for (const { id } of tasks) {
+        const task = this.task(id as string)!;
+        let replay: Task | null = null;
+        for (const row of history.iterate(task.id)) {
+          const event: TaskEvent = JSON.parse(row.json as string);
+          // With a pruned timeline, use the last known run boundary as a baseline.
+          if (!replay && event.data.kind !== 'created')
+            replay = { ...task, attentionAt: latestAttentionAt(task), lastSeq: 0 };
+          replay = reduceTask(replay, event, task.collectorId);
+        }
+        save.run(new Date(latestAttentionAt(replay ?? task)).toISOString(), task.id);
+      }
+      if (tasks.length) this.changed();
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
   task(id: string): Task | null {
     const row = this.db.prepare('SELECT json FROM tasks WHERE id=?').get(id) as
@@ -104,7 +138,9 @@ export class Store {
   }
   snapshot(heartbeatTimeoutMs: number, now = new Date().toISOString()): Snapshot {
     const rows = this.db
-      .prepare('SELECT json FROM tasks ORDER BY created DESC, id LIMIT 501')
+      .prepare(
+        "SELECT json FROM tasks ORDER BY json_extract(json,'$.attentionAt') DESC, id LIMIT 501",
+      )
       .all() as { json: string }[];
     return {
       ...this.snapshotStatus(heartbeatTimeoutMs, now),

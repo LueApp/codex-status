@@ -273,12 +273,14 @@ export async function runActive(options: {
     if (message.type === 'question')
       emit({
         kind: 'notice',
+        attention: true,
         text: ('Codex asked: ' + message.prompt.questions.map((q) => q.question).join(' ')).slice(
           0,
           8000,
         ),
       });
-    else if (message.answered) emit({ kind: 'notice', text: 'Answer sent to Codex in this turn.' });
+    else if (message.answered)
+      emit({ kind: 'notice', attention: true, text: 'Answer sent to Codex in this turn.' });
     if (process.connected) process.send?.({ ...message, taskId }, () => {});
   });
   const parentDisconnected = () => questions.clear(true);
@@ -377,7 +379,7 @@ export async function runActive(options: {
       questions.clear();
       stopRequested = true;
       stopped = true;
-      emit({ kind: 'notice', text: 'Stop requested from the dashboard.' });
+      emit({ kind: 'notice', attention: true, text: 'Stop requested from the dashboard.' });
       if (threadId && turnId && !stopPromise)
         stopPromise = rpc.request('turn/interrupt', { threadId, turnId }).then(
           () => {},

@@ -80,6 +80,35 @@ try {
   ingest({ kind: 'started' });
   await expect(card.locator('.badge')).toHaveText('In progress');
   expect(await count()).toBe(1);
+  const otherId = randomUUID();
+  const otherEvent = (seq: number, data: EventData) =>
+    store.ingest('test', [
+      {
+        version: 1,
+        id: randomUUID(),
+        taskId: otherId,
+        seq,
+        at: new Date().toISOString(),
+        data,
+      },
+    ]);
+  const firstCard = page.locator('.task-card:visible').first();
+  otherEvent(1, {
+    kind: 'created',
+    title: 'Second session',
+    objective: 'Check order',
+    project: 'fixture',
+    machine: 'Test PC',
+    demo: false,
+  });
+  await expect(firstCard).toHaveAttribute('data-task-id', otherId);
+  ingest({ kind: 'user-message', text: 'Live direction' });
+  await expect(firstCard).toHaveAttribute('data-task-id', id);
+  otherEvent(2, { kind: 'progress', text: 'Background progress on the second session' });
+  await expect(page.locator(`[data-task-id="${otherId}"]`)).toContainText(
+    'Background progress on the second session',
+  );
+  await expect(firstCard).toHaveAttribute('data-task-id', id);
   ingest({ kind: 'run-ended', exitCode: null, interrupted: false, stopped: true });
   await expect.poll(count).toBe(2);
   await page.reload();
@@ -111,6 +140,7 @@ try {
   await page.evaluate(() => localStorage.setItem('codex-status-desktop-notifications', '1'));
   ingest({ kind: 'started' });
   const remotePage = await context.newPage();
+  await remotePage.clock.install();
   const device = 'a'.repeat(32);
   await remotePage.addInitScript({
     content: `
@@ -142,6 +172,7 @@ try {
   await remotePage.goto(`http://127.0.0.1:${port}`);
   await expect(remotePage.locator(`[data-task-id="${id}"] .badge`)).toHaveText('In progress');
   ingest({ kind: 'run-ended', exitCode: null, interrupted: true });
+  await remotePage.clock.fastForward(16000);
   await expect
     .poll(
       () => remotePage.evaluate(() => (window as any).__notificationState.notifications.length),
@@ -152,6 +183,7 @@ try {
   ingest({ kind: 'started' });
   ingest({ kind: 'turn-ended', failed: false });
   ingest({ kind: 'run-ended', exitCode: 0, interrupted: false });
+  await remotePage.clock.fastForward(16000);
   await expect
     .poll(
       () => remotePage.evaluate(() => (window as any).__notificationState.notifications.length),

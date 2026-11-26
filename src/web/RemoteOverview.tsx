@@ -1,5 +1,5 @@
 import { Activity, useEffect, useMemo, useRef, useState } from 'react';
-import { attention, type Snapshot, type Task } from '../shared/events.js';
+import { attention, compareTaskAttention, type Snapshot, type Task } from '../shared/events.js';
 import { followUpAction, isOpenTask, reviewAction } from './task-actions.js';
 import {
   AccountError,
@@ -308,27 +308,31 @@ export function RemoteOverview({
     }
   };
   const machines = overview?.machines ?? [];
-  const allEntries = machines.flatMap((machine) =>
-    (machine.snapshot?.tasks ?? []).map((task) => {
-      const snapshot = machine.snapshot!;
-      const now = Date.parse(snapshot.now) + Date.now() - (machine.receivedAt ?? Date.now());
-      const collector = snapshot.collectors.find((item) => item.id === task.collectorId);
-      const stale =
-        !!error ||
-        !!machine.error ||
-        !machine.receivedAt ||
-        Date.now() - machine.receivedAt > snapshot.heartbeatTimeoutMs;
-      return {
-        machine,
-        task,
-        collector,
-        now,
-        stale,
-        observedAt: Date.parse(snapshot.now),
-        timeout: snapshot.heartbeatTimeoutMs,
-      };
-    }),
-  );
+  const allEntries = machines
+    .flatMap((machine) =>
+      (machine.snapshot?.tasks ?? []).map((task) => {
+        const snapshot = machine.snapshot!;
+        const now = Date.parse(snapshot.now) + Date.now() - (machine.receivedAt ?? Date.now());
+        const collector = snapshot.collectors.find((item) => item.id === task.collectorId);
+        const stale =
+          !!error ||
+          !!machine.error ||
+          !machine.receivedAt ||
+          Date.now() - machine.receivedAt > snapshot.heartbeatTimeoutMs;
+        return {
+          machine,
+          task,
+          collector,
+          now,
+          stale,
+          observedAt: Date.parse(snapshot.now),
+          timeout: snapshot.heartbeatTimeoutMs,
+        };
+      }),
+    )
+    .sort(
+      (a, b) => compareTaskAttention(a.task, b.task) || a.machine.id.localeCompare(b.machine.id),
+    );
   const entries = allEntries.filter(
     ({ machine }) => machineFilter === 'all' || machine.id === machineFilter,
   );
@@ -352,20 +356,13 @@ export function RemoteOverview({
         : view === 'finished'
           ? finished
           : entries
-  )
-    .filter(
-      ({ machine, task }) =>
-        (machineFilter === 'all' || machine.id === machineFilter) &&
-        `${machine.name} ${task.title} ${task.objective} ${task.project} ${task.workingDirectory ?? ''}`
-          .toLowerCase()
-          .includes(query.toLowerCase()),
-    )
-    .sort(
-      (a, b) =>
-        a.task.startedAt.localeCompare(b.task.startedAt) ||
-        a.machine.id.localeCompare(b.machine.id) ||
-        a.task.id.localeCompare(b.task.id),
-    );
+  ).filter(
+    ({ machine, task }) =>
+      (machineFilter === 'all' || machine.id === machineFilter) &&
+      `${machine.name} ${task.title} ${task.objective} ${task.project} ${task.workingDirectory ?? ''}`
+        .toLowerCase()
+        .includes(query.toLowerCase()),
+  );
 
   const locationCounts = new Map<string, number>();
   for (const { task } of viewEntries) {
@@ -760,13 +757,12 @@ export function RemoteOverview({
             <>
               <div className="list-caption">
                 <span>
-                  {visible.length} monitored sessions · {workspaceName}
+                  {visible.length} monitored sessions · {workspaceName} · latest attention first
                 </span>
               </div>
               {machines.some((machine) => machine.snapshot?.tasksTruncated) && (
                 <p className="warning">
-                  Each PC shows up to its 500 most recently started tasks. Open that PC’s Sessions
-                  page for older history.
+                  Each PC shows up to 500 tasks. Open that PC’s Sessions page for older history.
                 </p>
               )}
               <div className="task-grid">

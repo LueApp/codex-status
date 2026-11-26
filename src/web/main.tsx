@@ -1,6 +1,12 @@
 import React, { Activity, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { attention, connection, type Snapshot, type Task } from '../shared/events.js';
+import {
+  attention,
+  compareTaskAttention,
+  connection,
+  type Snapshot,
+  type Task,
+} from '../shared/events.js';
 import 'katex/dist/katex.min.css';
 import './style.css';
 import './landing.css';
@@ -427,7 +433,7 @@ function App() {
           .toLowerCase()
           .includes(query.toLowerCase()),
     )
-    .sort((a, b) => a.startedAt.localeCompare(b.startedAt) || a.id.localeCompare(b.id));
+    .sort(compareTaskAttention);
   const selectedTask =
     tasks.find((t) => t.id === selected) ?? (openedTask?.id === selected ? openedTask : undefined);
   const selectedFollowUp = selectedTask ? followUpAction(selectedTask, auth) : null;
@@ -857,13 +863,13 @@ function App() {
                               : 'All monitored tasks'}
                       </span>
                       <span>
-                        {list.length} {list.length === 1 ? 'task' : 'tasks'} · ordered by start time
+                        {list.length} {list.length === 1 ? 'task' : 'tasks'} · latest attention
+                        first
                       </span>
                     </div>
                     {snapshot?.tasksTruncated && (
                       <p className="warning">
-                        Showing the 500 most recently started tasks. Older tasks remain in the
-                        database.
+                        Showing up to 500 tasks. Older tasks remain in the database.
                       </p>
                     )}
                     <div className="task-grid">

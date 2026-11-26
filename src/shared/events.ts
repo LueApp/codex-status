@@ -63,7 +63,7 @@ export const eventDataSchema = z.discriminatedUnion('kind', [
     stopped: z.boolean().optional(),
   }),
   z.object({ kind: z.literal('error'), text: message }),
-  z.object({ kind: z.literal('notice'), text: message }),
+  z.object({ kind: z.literal('notice'), text: message, attention: z.literal(true).optional() }),
   z.object({ kind: z.literal('review'), action: z.enum(['done', 'reopen']) }),
   z.object({
     kind: z.literal('report'),
@@ -112,6 +112,7 @@ export interface Task {
   input: string | null;
   startedAt: string;
   runStartedAt?: string;
+  attentionAt?: string;
   activityAt: string;
   endedAt: string | null;
   threadId: string | null;
@@ -172,6 +173,31 @@ export function attention(
     (task.status === 'running' && connection(collector, now, timeout) !== 'connected')
   );
 }
+// Older service snapshots only identify run boundaries.
+export function latestAttentionAt(task: Task) {
+  return task.attentionAt ?? task.endedAt ?? task.runStartedAt ?? task.startedAt;
+}
+export function compareTaskAttention(a: Task, b: Task) {
+  return (
+    Date.parse(latestAttentionAt(b)) - Date.parse(latestAttentionAt(a)) || a.id.localeCompare(b.id)
+  );
+}
+function isAttentionAction(data: EventData) {
+  switch (data.kind) {
+    case 'started':
+    case 'user-message':
+    case 'input':
+    case 'turn-ended':
+    case 'review':
+      return true;
+    case 'notice':
+      return data.attention === true;
+    case 'report':
+      return data.status === 'needs_input' || data.status === 'completed';
+    default:
+      return false;
+  }
+}
 export function reduceTask(task: Task | null, event: TaskEvent, collectorId: string): Task {
   const d = event.data;
   if (!task) {
@@ -198,6 +224,7 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
       input: null,
       startedAt: event.at,
       runStartedAt: event.at,
+      attentionAt: new Date(event.at).toISOString(),
       activityAt: event.at,
       endedAt: null,
       threadId: null,
@@ -258,9 +285,6 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
       t.nextCheckpointIn = d.nextCheckpointIn ?? extractNextCheckpointIn(d.text);
       t.nextCheckpointAt = t.nextCheckpointIn ? event.at : null;
       break;
-    case 'user-message':
-      t.activityAt = event.at;
-      break;
     case 'plan':
       t.milestones = d.milestones;
       t.planSource = d.source ?? 'native';
@@ -314,6 +338,15 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
       }
       if (d.stage) t.stage = d.stage;
       break;
+  }
+  // Process cleanup after a turn ending can update endedAt without creating another outcome.
+  if (
+    isAttentionAction(d) ||
+    (d.kind === 'run-ended' && (!task.endedAt || t.status !== task.status))
+  ) {
+    t.attentionAt = new Date(
+      Math.max(Date.parse(latestAttentionAt(task)), Date.parse(event.at)),
+    ).toISOString();
   }
   return t;
 }

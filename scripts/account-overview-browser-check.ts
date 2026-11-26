@@ -150,6 +150,19 @@ try {
   await expect(page.locator('.remote-task:visible')).toHaveCount(2);
   await expect(page.getByRole('button', { name: 'PC A session', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'PC B session', exact: true })).toBeVisible();
+  const firstCard = page.locator('.remote-task:visible').first();
+  await expect(firstCard).toHaveAttribute('data-machine-id', ids[1]);
+  pcs[0].store.ingest('local', [
+    {
+      version: 1,
+      id: randomUUID(),
+      taskId,
+      seq: 3,
+      at: new Date().toISOString(),
+      data: { kind: 'user-message', text: 'New direction on PC A' },
+    },
+  ]);
+  await expect(firstCard).toHaveAttribute('data-machine-id', ids[0], { timeout: 30000 });
   await page
     .getByRole('combobox', { name: 'Workspace', exact: true })
     .selectOption('remote:' + ids[1]);
