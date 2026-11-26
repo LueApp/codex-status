@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 const fs = require('node:fs');
+const { join } = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
 const readline = require('node:readline');
 const { createHash, randomUUID } = require('node:crypto');
 const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -57,7 +59,7 @@ if (args[0] === 'app-server') {
     }
   };
   const lineReader = readline.createInterface({ input: process.stdin });
-  lineReader.on('line', (line) => {
+  lineReader.on('line', async (line) => {
     let request;
     try {
       request = JSON.parse(line);
@@ -311,6 +313,8 @@ if (args[0] === 'app-server') {
         break;
       case 'turn/interrupt':
         respond(request, {});
+        if (activePrompt.startsWith('WAIT_FOR_STOP_RELEASE'))
+          while (!fs.existsSync(join(cwd, 'release-stop'))) await delay(20);
         clearTimeout(finishTimer);
         clearInterval(keepAlive);
         if (activeTurn) {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, copyFileSync, chmodSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, copyFileSync, chmodSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -75,7 +75,7 @@ test('stop targets a live execution, enforces operator access, and records actua
           mode: 'new',
           cwd: dir,
           skipGitRepoCheck: true,
-          prompt: index ? 'WAIT_FOR_STOP_IGNORE_TERM' : 'WAIT_FOR_STOP',
+          prompt: index ? 'WAIT_FOR_STOP_RELEASE' : 'WAIT_FOR_STOP',
         },
       });
       assert.equal(launched.statusCode, 200, launched.body);
@@ -218,11 +218,12 @@ test('stop targets a live execution, enforces operator access, and records actua
       ).toBeDisabled();
     } else assert.equal((await stop(ids[1])).statusCode, 200);
     assert.equal((await stop(ids[1])).statusCode, 200, 'pending stop retries are harmless');
-    flush();
-    const pending = (await pc.app.inject({ url: '/api/snapshot', headers }))
-      .json()
-      .tasks.find((t: any) => t.stopControl?.id === ids[1]);
-    assert.equal(pending.stopControl.stopping, true);
+    await until(async () => {
+      flush();
+      const first = (await pc.app.inject({ url: '/api/snapshot', headers })).json().tasks[0];
+      return first.stopControl?.id === ids[1] && first.stopControl.stopping;
+    });
+    writeFileSync(join(dir, 'release-stop'), '');
     await until(async () => (await records()).every((r: any) => r.status === 'stopped'));
     flush();
     const ended = (await pc.app.inject({ url: '/api/snapshot', headers })).json().tasks;
@@ -304,6 +305,7 @@ test('stop targets a live execution, enforces operator access, and records actua
         .tasks.every((t: any) => !t.stopControl),
     );
   } finally {
+    writeFileSync(join(dir, 'release-stop'), '');
     for (const record of await records())
       if (['running', 'starting'].includes(record.status)) await stop(record.id);
     await until(async () =>
