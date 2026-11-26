@@ -1,7 +1,45 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadAccountOverview } from './overview-harness.js';
-import { AccountError } from '../src/web/remote-account.js';
+import { AccountError, readMachine } from '../src/web/remote-account.js';
+
+test('a 14-second snapshot body and auth check can finish while the relay is online', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new DOMException('Timed out', 'TimeoutError')), ms);
+    return controller.signal;
+  });
+  t.mock.method(globalThis, 'fetch', (url: string, { signal }: RequestInit) => {
+    const body = url.endsWith('/api/auth')
+      ? { authenticated: true, remote: true }
+      : { tasks: [], revision: 2 };
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          const timer = setTimeout(() => {
+            controller.enqueue(new TextEncoder().encode(JSON.stringify(body)));
+            controller.close();
+          }, 14000);
+          signal!.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              controller.error(signal!.reason);
+            },
+            { once: true },
+          );
+        },
+      }),
+    );
+  });
+  const pending = readMachine({ id: 'a', name: 'Office', online: true });
+  t.mock.timers.tick(14000);
+  const result = await pending;
+  assert.equal(result.error, undefined);
+  assert.equal(result.snapshot?.revision, 2);
+  assert.equal(result.auth?.authenticated, true);
+});
 
 test('combined overview isolates PC failures, keeps offline history, and drops revoked or different-account history', async (t) => {
   let account = {
@@ -44,7 +82,9 @@ test('combined overview isolates PC failures, keeps offline history, and drops r
   statusA = 503;
   const interrupted = await loadAccountOverview(first);
   assert.equal(interrupted.machines[0].snapshot, first.machines[0].snapshot);
-  assert.equal(interrupted.machines[0].error, 'Connection interrupted');
+  assert.equal(interrupted.machines[0].online, true);
+  assert.equal(interrupted.machines[0].error, 'Online · Updates delayed');
+  assert.equal(interrupted.machines[0].receivedAt, first.machines[0].receivedAt);
   assert.equal(interrupted.machines[1].error, undefined);
   account.machines[0].online = false;
   account.machines[0].name = 'Renamed office';

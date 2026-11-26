@@ -7,7 +7,12 @@ import {
 } from '../shared/events.js';
 import { serviceOrigin } from '../shared/connection.js';
 import { sessionRenewalHeader } from '../shared/session.js';
-import { directApiClient, remoteApiClient, type ApiClient } from './api-client.js';
+import {
+  directApiClient,
+  remoteApiClient,
+  remoteReadTimeoutMs,
+  type ApiClient,
+} from './api-client.js';
 import type { AccountMachineIdentity } from '../shared/remote.js';
 const activeTargetKey = 'codex-status-active-target';
 const sessionKey = (origin: string) => `codex-status-session:${origin}`;
@@ -198,7 +203,11 @@ export async function request(path: string, options: RequestInit = {}) {
     headers,
     credentials: base === location.origin ? 'same-origin' : 'omit',
     cache: 'no-store',
-    signal: options.signal ?? AbortSignal.timeout(10000),
+    signal:
+      options.signal ??
+      AbortSignal.timeout(
+        remoteDevice && (!options.method || options.method === 'GET') ? remoteReadTimeoutMs : 10000,
+      ),
   });
   const renewed = response.headers.get(sessionRenewalHeader);
   if (
@@ -389,7 +398,7 @@ function subscribeRemote(
     let nextDelay = 10000;
     try {
       const response = await clientRequest(snapshotPath(previous), {
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(remoteReadTimeoutMs)]),
       });
       if ([401, 403, 404].includes(response.status)) {
         stopped = true;

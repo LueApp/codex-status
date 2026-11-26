@@ -653,8 +653,7 @@ export function RemoteOverview({
             (machine) => (machineFilter === 'all' || machine.id === machineFilter) && machine.error,
           ) && (
             <p className="warning">
-              Some PCs are unavailable. Their last received sessions are marked below; current
-              activity cannot be confirmed.
+              Some PC updates are unavailable. The affected cards show when their data last arrived.
             </p>
           )}
           {overview &&

@@ -158,6 +158,7 @@ export function pollAccount(options: Options) {
             localAddress: undefined,
             error: machine.statusUnknown ? 'Connection not verified' : 'Offline',
           };
+        if (!local && old && !old.online) return { ...view, error: 'Online · Waiting for update' };
         // Preserve a verified route only until the next completed read verifies a changed one.
         if (old?.connection === 'local' && old.localAddress !== local?.address) {
           return {

@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { buildApp } from '../src/server/app.js';
 import type { TaskEvent } from '../src/shared/events.js';
 import { githubFixture, localRelay, login, post, until } from '../tests/remote-harness.js';
@@ -104,6 +105,7 @@ try {
       // A previous-version service always sends a full snapshot.
       const snap = pcs[0].store.snapshot(35000, now);
       snap.collectors[0].lastHeartbeat = now;
+      snap.tasks[0].title = 'Office snapshot ' + counts[0];
       await route.fulfill({ json: snap });
     });
   }
@@ -111,15 +113,32 @@ try {
   const badge = isolated.locator('.remote-task:visible .connection').first();
   await expect(badge).toHaveText('Collector online');
   expect(counts[1]).toBe(0);
+  const singleReads = counts[0];
   await isolated.getByRole('combobox', { name: 'Workspace', exact: true }).selectOption('all');
   await expect(isolated.locator('.feed-status:visible')).toContainText('PC B transfer limit.');
-  const initialReads = counts[0];
+  const renderedRead = (n: number) =>
+    isolated.getByRole('button', { name: 'Office snapshot ' + n, exact: true });
+  // The next poll is scheduled after the previous response is applied.
+  await expect(renderedRead(singleReads + 1)).toBeVisible();
   for (let i = 0; i < 2; i++) {
+    const nextRead = counts[0] + 1;
     await isolated.clock.runFor(20500);
-    await expect.poll(() => counts[0]).toBeGreaterThan(initialReads + i);
+    await expect(renderedRead(nextRead)).toBeVisible();
   }
   await expect(badge).toHaveText('Collector online');
   expect(counts[1]).toBe(1);
+  await isolated.route(
+    `**/remote/machines/${ids[0]}/api/snapshot*`,
+    (route) => route.fulfill({ status: 502, json: { error: 'Temporary read failure' } }),
+    { times: 1 },
+  );
+  await isolated.clock.runFor(20500);
+  const office = isolated.locator('.overview-machines article').filter({ hasText: 'PC A' });
+  await expect(office).toContainText('Online · Updates delayed');
+  await expect(office.getByRole('button', { name: 'Sessions on PC A' })).toBeDisabled();
+  await isolated.clock.runFor(20500);
+  await expect(office.getByRole('button', { name: 'Sessions on PC A' })).toBeEnabled();
+  await expect(office).not.toContainText('Updates delayed');
   await isolated.context().close();
 
   const page = await desktop();
@@ -145,11 +164,21 @@ try {
   await expect(page.getByRole('button', { name: 'Open Office PC', exact: true })).toBeVisible();
   const second = await desktop();
   await expect(second.getByRole('button', { name: 'Open Office PC', exact: true })).toBeVisible();
+  // This PC takes longer than the old browser deadline to deliver its first snapshot.
+  await page.route(
+    `**/remote/machines/${ids[0]}/api/snapshot*`,
+    async (route) => {
+      const response = await route.fetch();
+      await delay(14000);
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
   await page.getByRole('button', { name: 'All PCs overview', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Your work, across PCs.' })).toBeVisible();
-  await expect(page.locator('.remote-task:visible')).toHaveCount(2);
-  await expect(page.getByRole('button', { name: 'PC A session', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'PC B session', exact: true })).toBeVisible();
+  await expect(page.locator('.remote-task:visible')).toHaveCount(2, { timeout: 20000 });
+  await expect(page.getByRole('button', { name: 'PC A session', exact: true })).toBeVisible();
   const firstCard = page.locator('.remote-task:visible').first();
   await expect(firstCard).toHaveAttribute('data-machine-id', ids[1]);
   pcs[0].store.ingest('local', [

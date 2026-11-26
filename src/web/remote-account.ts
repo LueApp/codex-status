@@ -7,6 +7,7 @@ import {
 } from '../shared/events.js';
 import type { LimitScope, RemoteOwner } from '../shared/remote.js';
 import type { AuthState } from './transport.js';
+import { remoteReadTimeoutMs } from './api-client.js';
 import { discoverLocalMachines, type LocalMachine } from './local-machines.js';
 
 export interface AccountMachine {
@@ -39,13 +40,14 @@ export async function accountApi<T>(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
+  const timeout = AbortSignal.timeout(
+    body === undefined && path.startsWith('/remote/machines/') ? remoteReadTimeoutMs : 12000,
+  );
   const response = await fetch(path, {
     method: body === undefined ? 'GET' : 'POST',
     credentials: 'same-origin',
     cache: 'no-store',
-    signal: signal
-      ? AbortSignal.any([signal, AbortSignal.timeout(12000)])
-      : AbortSignal.timeout(12000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     headers:
       body === undefined ? {} : { 'Content-Type': 'application/json', 'X-Codex-Status': '1' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -173,7 +175,7 @@ export async function readMachine(
       if (cause.limit)
         return { ...remote, ...retained, error: limitMessage(cause.limit), limit: cause.limit };
     }
-    return { ...remote, ...retained, error: 'Connection interrupted' };
+    return { ...remote, ...retained, error: 'Online · Updates delayed' };
   }
 }
 

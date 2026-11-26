@@ -1,6 +1,9 @@
 import type { PreviewOpened } from '../shared/preview.js';
 import { sessionRenewalHeader } from '../shared/session.js';
 import { expectedMachineHeader } from '../shared/remote.js';
+
+// The relay gives a PC 30 seconds. Allow time for the browser-to-relay trip and response body.
+export const remoteReadTimeoutMs = 40_000;
 export interface ApiClient {
   connectionLabel?: string;
   machineName?: string;
@@ -114,7 +117,8 @@ export function remoteApiClient(
     const headers = new Headers(options.headers);
     headers.delete('Authorization');
     if (options.method && options.method !== 'GET') headers.set('X-Codex-Status', '1');
-    const signals = [options.signal ?? AbortSignal.timeout(10000), lifetime].filter(
+    const timeout = !options.method || options.method === 'GET' ? remoteReadTimeoutMs : 10000;
+    const signals = [options.signal ?? AbortSignal.timeout(timeout), lifetime].filter(
       (signal): signal is AbortSignal => !!signal,
     );
     return fetch(`${base}/remote/machines/${deviceId}${path}`, {
