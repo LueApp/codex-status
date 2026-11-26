@@ -127,18 +127,6 @@ try {
   }
   await expect(badge).toHaveText('Collector online');
   expect(counts[1]).toBe(1);
-  await isolated.route(
-    `**/remote/machines/${ids[0]}/api/snapshot*`,
-    (route) => route.fulfill({ status: 502, json: { error: 'Temporary read failure' } }),
-    { times: 1 },
-  );
-  await isolated.clock.runFor(20500);
-  const office = isolated.locator('.overview-machines article').filter({ hasText: 'PC A' });
-  await expect(office).toContainText('Online · Updates delayed');
-  await expect(office.getByRole('button', { name: 'Sessions on PC A' })).toBeDisabled();
-  await isolated.clock.runFor(20500);
-  await expect(office.getByRole('button', { name: 'Sessions on PC A' })).toBeEnabled();
-  await expect(office).not.toContainText('Updates delayed');
   await isolated.context().close();
 
   const page = await desktop();
@@ -222,6 +210,20 @@ try {
   await expect(page.locator('.breadcrumb')).toContainText('All PCs');
   await page.getByRole('button', { name: 'Close details', exact: true }).click();
   await expect(page.locator('.remote-task:visible')).toHaveCount(2);
+  const officeSnapshot = `**/remote/machines/${ids[0]}/api/snapshot*`;
+  const office = page.locator('.overview-machines article').filter({ hasText: 'Office PC' });
+  const sessions = office.getByRole('button', { name: 'Sessions on Office PC' });
+  await page.route(
+    officeSnapshot,
+    (route) => route.fulfill({ status: 502, json: { error: 'Temporary read failure' } }),
+    { times: 1 },
+  );
+  await expect(office).toContainText('Online · Updates delayed', { timeout: 35000 });
+  await expect(sessions).toBeDisabled();
+  const recovered = await page.waitForResponse(officeSnapshot, { timeout: 35000 });
+  expect(recovered.ok()).toBe(true);
+  await expect(sessions).toBeEnabled();
+  await expect(office).not.toContainText('Updates delayed');
   pcs[0].remote.stop();
   const offlineTask = page.locator(`.remote-task[data-machine-id="${ids[0]}"]`);
   await expect(offlineTask).toContainText('Offline · Last received', { timeout: 20000 });
