@@ -22,7 +22,7 @@ import { RemoteOverview } from './RemoteOverview.js';
 import { accountApi, accountOverviewSelected, selectAccountOverview } from './remote-account.js';
 import { ApiProvider } from './ApiContext.js';
 import { WorkspaceSwitcher, type WorkspaceNavigation } from './WorkspaceSwitcher.js';
-import { RunForm, type ResumeTarget } from './RunForm.js';
+import { RunForm, taskResumeTarget, type ResumeTarget } from './RunForm.js';
 import { Sessions } from './Sessions.js';
 import { LocationPicker } from './LocationPicker.js';
 import { followUpAction, isOpenTask, reviewAction } from './task-actions.js';
@@ -497,16 +497,7 @@ function App() {
     const action = followUpAction(task, auth);
     if (!action || action.reason || !task.threadId) return;
     setSelected(null);
-    setLaunch({
-      sessionId: task.threadId,
-      title: task.title,
-      cwd: task.workingDirectory,
-      model: task.modelSettings?.observed?.model ?? task.modelSettings?.requestedModel ?? undefined,
-      reasoningEffort:
-        task.modelSettings?.observed?.reasoningEffort ??
-        task.modelSettings?.requestedReasoningEffort ??
-        undefined,
-    });
+    setLaunch(taskResumeTarget(task));
   };
   return (
     <>

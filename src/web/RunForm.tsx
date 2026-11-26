@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useApiClient } from './ApiContext.js';
 import type { AuthState } from './transport.js';
 import {
@@ -15,13 +15,34 @@ import { DirectoryField } from './DirectoryField.js';
 import { rememberDirectory } from './recent-directories.js';
 import { usePathPaste } from './use-path-paste.js';
 import type { RunSettings as ModelRunSettings } from '../shared/models.js';
+import type { Task } from '../shared/events.js';
+import { Markdown } from './Markdown.js';
+import { ConversationHistory } from './ConversationHistory.js';
+
 export interface ResumeTarget {
   sessionId?: string;
   title?: string;
   model?: string;
   reasoningEffort?: string;
   cwd?: string;
+  response?: { taskId: string; text: string };
 }
+
+export function taskResumeTarget(task: Task): ResumeTarget {
+  const text = task.outcome || task.latestProgress;
+  return {
+    sessionId: task.threadId ?? undefined,
+    title: task.title,
+    cwd: task.workingDirectory,
+    model: task.modelSettings?.observed?.model ?? task.modelSettings?.requestedModel ?? undefined,
+    reasoningEffort:
+      task.modelSettings?.observed?.reasoningEffort ??
+      task.modelSettings?.requestedReasoningEffort ??
+      undefined,
+    response: text ? { taskId: task.id, text } : undefined,
+  };
+}
+
 export function RunForm({
   auth,
   target,
@@ -39,6 +60,12 @@ export function RunForm({
 }) {
   const { api, connectionScope, isAvailable, connectionLabel, machineName } = useApiClient();
   const available = isAvailable();
+  const referenceId = useId();
+  const canReadReference = !!target.sessionId && !!(target.response || auth.collectorId);
+  const [reference, setReference] = useState<'unopened' | 'open' | 'closed'>(() =>
+    target.response && window.matchMedia('(min-width: 800px)').matches ? 'open' : 'unopened',
+  );
+  const reading = reference === 'open';
   const form = useRef<HTMLFormElement>(null),
     promptInput = useRef<HTMLTextAreaElement>(null);
   const dialog = useRef<HTMLDialogElement>(null),
@@ -318,7 +345,7 @@ export function RunForm({
   return (
     <dialog
       ref={dialog}
-      className="task-dialog run-dialog"
+      className={`task-dialog run-dialog${reading ? ' reading-dialog' : ''}`}
       onCancel={onClose}
       aria-labelledby="run-title"
     >
@@ -328,6 +355,16 @@ export function RunForm({
             <span className="eyebrow">
               CONNECTED MACHINE · {machineName ?? auth.machine ?? 'CODEX'}
             </span>
+            {canReadReference && (
+              <button
+                className="reference-toggle"
+                aria-expanded={reading}
+                aria-controls={referenceId}
+                onClick={() => setReference(reading ? 'closed' : 'open')}
+              >
+                {reading ? 'Hide' : 'Show'} {target.response ? 'response' : 'conversation'}
+              </button>
+            )}
             <button className="icon-button" aria-label="Close run form" onClick={onClose}>
               ✕
             </button>
@@ -338,6 +375,30 @@ export function RunForm({
           {connectionLabel && <p className="connection-route">{connectionLabel}</p>}
           {!target.sessionId && <p>Sends one prompt to Codex on the connected machine.</p>}
         </header>
+        {canReadReference && (
+          <section
+            id={referenceId}
+            className="reply-reference"
+            aria-label={target.response ? 'Previous response' : 'Saved conversation'}
+            hidden={!reading}
+            tabIndex={0}
+          >
+            {reference !== 'unopened' &&
+              (target.response ? (
+                <>
+                  <h3>Previous response</h3>
+                  <Markdown response imageScope={{ taskId: target.response.taskId }}>
+                    {target.response.text}
+                  </Markdown>
+                </>
+              ) : (
+                <ConversationHistory
+                  collectorId={auth.collectorId!}
+                  sessionId={target.sessionId!}
+                />
+              ))}
+          </section>
+        )}
         <div className="detail-body">
           {!available && (
             <p className="warning" role="status">

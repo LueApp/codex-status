@@ -41,6 +41,12 @@ const servicePort = (app.server.address() as { port: number }).port,
 const sessionId = randomUUID(),
   catalog = new SessionStore(store);
 const followUpTaskId = randomUUID();
+const lastPoint = 'Final point to address';
+const longResponse = [
+  '## Points to review',
+  ...Array.from({ length: 65 }, (_, i) => `Paragraph ${i + 1} explains a separate change.`),
+  `**${lastPoint}**`,
+].join('\n\n');
 let taskSeq = 0;
 const taskEvent = (data: EventData) =>
   store.ingest('local', [
@@ -95,7 +101,20 @@ const worker = setInterval(() => {
     catalog.finish(
       'local',
       job.id,
-      { entries: [], nextCursor: null, readAt: new Date().toISOString() },
+      {
+        entries: [
+          {
+            id: 'answer',
+            turnId: 'turn',
+            kind: 'assistant',
+            text: 'Saved reply text',
+            at: null,
+            truncated: false,
+          },
+        ],
+        nextCursor: null,
+        readAt: new Date().toISOString(),
+      },
       null,
     );
 }, 200);
@@ -413,7 +432,7 @@ try {
   await expect(
     overviewTask.getByText('Plan requested · waiting for Codex', { exact: true }),
   ).toBeVisible();
-  taskEvent({ kind: 'turn-ended', failed: false });
+  taskEvent({ kind: 'turn-ended', failed: false, message: longResponse });
   taskEvent({ kind: 'run-ended', exitCode: 0, interrupted: false });
   await expect(
     overviewTask.getByText('Codex did not provide a structured plan.', { exact: true }),
@@ -439,6 +458,17 @@ try {
   );
   await expect(page.getByRole('button', { name: 'Send reply', exact: true })).toBeDisabled();
   await page.getByLabel('Your prompt', { exact: true }).fill('Keep this draft during reconnect');
+  const reference = page.getByRole('region', { name: 'Previous response' });
+  const prompt = page.getByLabel('Your prompt', { exact: true });
+  await expect(reference.getByRole('heading', { name: 'Points to review' })).toBeInViewport();
+  const lastParagraph = reference.getByText(lastPoint, { exact: true });
+  await lastParagraph.scrollIntoViewIfNeeded();
+  await expect(lastParagraph).toBeInViewport();
+  await expect(prompt).toBeInViewport();
+  const desktopReference = (await reference.boundingBox())!;
+  expect(desktopReference.x + desktopReference.width).toBeLessThanOrEqual(
+    (await prompt.boundingBox())!.x,
+  );
   const countBeforeRetry = launches.length;
   await page.keyboard.press('Control+Enter');
   expect(launches.length).toBe(countBeforeRetry);
@@ -447,6 +477,7 @@ try {
   await expect(page.getByLabel('Your prompt', { exact: true })).toHaveValue(
     'Keep this draft during reconnect',
   );
+  await page.screenshot({ path: 'artifacts/follow-up-response-desktop.png' });
   await expect(page.getByRole('button', { name: 'Send reply', exact: true })).toBeVisible();
   await expect(page.getByLabel('Model', { exact: true })).not.toBeVisible();
   await expect(page.getByLabel('Working directory', { exact: true })).not.toBeVisible();
@@ -483,9 +514,22 @@ try {
   expect(launches.at(-1).reasoningEffort).toBe('high');
   expect(launches.at(-1).serviceTier).toBe('fast');
   await overviewTask.getByRole('button', { name: 'View details', exact: true }).click();
+  for (const viewport of [
+    { width: 1440, height: 1050 },
+    { width: 390, height: 844 },
+  ]) {
+    await page.setViewportSize(viewport);
+    expect(await page.getByRole('dialog').boundingBox()).toEqual({ x: 0, y: 0, ...viewport });
+    const outcome = page.locator('.task-outcome');
+    expect(await outcome.evaluate((el) => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+    await outcome.getByText(lastPoint).scrollIntoViewIfNeeded();
+    await expect(outcome.getByText(lastPoint)).toBeInViewport();
+  }
+  await page.setViewportSize({ width: 1440, height: 1050 });
   await page.getByRole('dialog').getByRole('button', { name: 'Follow up', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(1);
   await expect(page.getByLabel('Your prompt', { exact: true })).toBeFocused();
+  await expect(reference.getByText(lastPoint)).toHaveCount(1);
   await page.getByRole('button', { name: 'Close run form', exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   await overviewTask.getByRole('button', { name: 'Follow up', exact: true }).click();
@@ -498,6 +542,23 @@ try {
   ).toBeInViewport();
   await expect(page.getByRole('button', { name: 'Attach folder', exact: true })).toBeInViewport();
   await page.screenshot({ path: 'artifacts/overview-follow-up-mobile.png' });
+  await prompt.fill('First point answered.');
+  await page.getByRole('button', { name: 'Show response' }).click();
+  await lastParagraph.scrollIntoViewIfNeeded();
+  await expect(lastParagraph).toBeInViewport();
+  await expect(prompt).toBeInViewport();
+  const mobileReference = (await reference.boundingBox())!;
+  expect(mobileReference.y + mobileReference.height).toBeLessThanOrEqual(
+    (await prompt.boundingBox())!.y,
+  );
+  await prompt.press('End');
+  await prompt.pressSequentially(' Last point answered.');
+  await expect(lastParagraph).toBeInViewport();
+  await page.getByRole('button', { name: 'Hide response' }).click();
+  await expect(prompt).toHaveValue('First point answered. Last point answered.');
+  await page.getByRole('button', { name: 'Show response' }).click();
+  await expect(lastParagraph).toBeInViewport();
+  await page.screenshot({ path: 'artifacts/follow-up-response-mobile.png' });
   await page.getByText('Session settings', { exact: true }).click();
   await page.getByLabel('Model', { exact: true }).scrollIntoViewIfNeeded();
   await page.screenshot({ path: 'artifacts/model-controls-mobile.png' });
@@ -624,6 +685,11 @@ try {
   await expect(page.getByLabel('Model', { exact: true })).toHaveValue('fixture-current');
   await expect(page.getByLabel('Reasoning level', { exact: true })).toHaveValue('high');
   await page.getByLabel('Your prompt', { exact: true }).fill('Continue the previous work');
+  await page.getByRole('button', { name: 'Show conversation' }).click();
+  const history = page.getByRole('region', { name: 'Saved conversation' });
+  await history.getByRole('button', { name: 'Expand all' }).click();
+  await expect(history.locator('.timeline-event.assistant')).toContainText('Saved reply text');
+  await expect(prompt).toHaveValue('Continue the previous work');
   await page.getByRole('button', { name: 'Send reply', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(launches.at(-1).mode).toBe('resume');

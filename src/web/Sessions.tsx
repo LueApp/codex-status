@@ -37,7 +37,7 @@ function SessionHistory({
   return (
     <dialog
       ref={dialog}
-      className="task-dialog"
+      className="task-dialog reading-dialog"
       onCancel={onClose}
       aria-labelledby="session-title"
       onClick={(e) => {

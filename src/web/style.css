@@ -936,6 +936,9 @@ p {
   overflow: auto;
   overflow-wrap: anywhere;
 }
+.detail-summary .task-outcome {
+  max-height: none;
+}
 .detail-summary h4 {
   font-size: 12px;
   margin: 20px 0 10px;
@@ -2252,6 +2255,63 @@ pre.command {
 .run-dialog .detail-body {
   flex: 0 1 auto;
   min-height: 0;
+}
+.task-dialog.reading-dialog {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  border-radius: 0;
+}
+.reading-dialog .detail-header {
+  max-height: 45dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.run-dialog.reading-dialog .detail-shell {
+  display: grid;
+  height: 100%;
+  max-height: none;
+  grid-template-columns: minmax(0, 1fr) clamp(350px, 40%, 650px);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.run-dialog.reading-dialog .detail-header {
+  grid-column: 1 / -1;
+}
+.reference-toggle {
+  margin-inline: auto 12px;
+  white-space: nowrap;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--teal);
+  background: white;
+  font-size: 12px;
+}
+.reply-reference {
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 24px 30px;
+  border-inline-end: 1px solid var(--line);
+}
+.reply-reference h3:first-child {
+  margin: 0 0 16px;
+  font-size: 16px;
+}
+@media (width < 800px) {
+  .run-dialog.reading-dialog .detail-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 2fr) minmax(0, 3fr);
+  }
+  .reply-reference {
+    padding: 16px 19px;
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--line);
+  }
 }
 .follow-up-context strong,
 .follow-up-context span {
