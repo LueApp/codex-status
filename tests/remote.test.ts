@@ -864,10 +864,13 @@ test(
         if (second.status !== 200) throw new Error('quota');
         await second.json();
       });
-      const quota = await read(r.origin, control(id), a);
+      // The truncated body can close the HTTP client's pooled socket. Check the next
+      // relay response independently while keeping the same PC WebSocket and session.
+      const quota = await r.mf.dispatchFetch(r.origin + control(id), { headers: { Cookie: a } });
       assert.equal(quota.status, 429);
       assert.ok(Number(quota.headers.get('Retry-After')) > 0);
-      assert.equal((await quota.json()).scope, 'machine');
+      const limit = (await quota.json()) as { scope: string };
+      assert.equal(limit.scope, 'machine');
       assert.equal(pc.remote.status().state, 'connected');
       assert.equal(pc.remote.status().connectedAt, connectedAt);
       assert.equal(pc.remote.status().lastDisconnect, undefined);
@@ -875,7 +878,9 @@ test(
       await r.mf.dispose();
       r = await localRelay(join(dir, 'relay'), g, port, false, overrides);
       await until(
-        () => pc.remote.status().state === 'connected',
+        () =>
+          pc.remote.status().state === 'connected' &&
+          pc.remote.status().connectedAt !== connectedAt,
         'PC did not reconnect after quota interruption',
       );
       const status = await (await read(r.origin, '/remote/account', a)).json();
