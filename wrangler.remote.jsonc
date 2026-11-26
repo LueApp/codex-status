@@ -27,6 +27,7 @@
   ],
   "vars": {
     "APP_ORIGIN": "https://codex-status.lue-app.com",
+    "PREVIEW_DOMAIN": "codex-status.lue-app.com",
     "MAX_ACCOUNTS": "100",
     "MAX_MACHINES": "300",
     "MAX_MACHINES_PER_USER": "3",
