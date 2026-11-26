@@ -614,7 +614,7 @@ export function TaskDetail({
   return (
     <dialog
       ref={dialog}
-      className="task-dialog"
+      className="task-dialog reading-dialog"
       onCancel={close}
       onClick={(e) => {
         if (e.target === dialog.current) close();
@@ -730,7 +730,7 @@ export function TaskDetail({
               <dt>Input requested</dt>
               <dd>{task.input ?? 'No pending input reported.'}</dd>
               <dt>Outcome / latest Codex message</dt>
-              <dd>
+              <dd className="task-outcome">
                 <Markdown response imageScope={{ taskId: task.id }}>
                   {task.outcome ?? 'Not provided'}
                 </Markdown>

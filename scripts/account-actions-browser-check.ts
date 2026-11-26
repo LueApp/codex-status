@@ -332,6 +332,13 @@ try {
     timeout: 20000,
   });
   await cardB.getByRole('button', { name: 'Follow up', exact: true }).click();
+  const previousResponse = page.getByRole('region', { name: 'Previous response' });
+  await expect(previousResponse).toContainText('Result from PC B');
+  await previousResponse.getByRole('button', { name: 'Show image: Result' }).click();
+  await expect(previousResponse.getByRole('img', { name: 'Result' })).toBeVisible();
+  expect(calls.filter((call) => call.url.endsWith('/api/response-image')).at(-1)!.url).toContain(
+    `/remote/machines/${b.id}/`,
+  );
   await page.getByLabel('Your prompt', { exact: true }).fill('Reply on B with a file');
   await page.getByLabel('Choose attachments', { exact: true }).setInputFiles({
     name: 'note.txt',

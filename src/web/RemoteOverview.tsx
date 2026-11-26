@@ -14,7 +14,7 @@ import { remoteApiClient, localMachineClient, type ApiClient } from './api-clien
 import { directClient } from './transport.js';
 import { localMachineAddresses } from './local-machines.js';
 import { Icon, TaskCard, TaskDetail } from './TaskViews.js';
-import { RunForm, type ResumeTarget } from './RunForm.js';
+import { RunForm, taskResumeTarget, type ResumeTarget } from './RunForm.js';
 import { Sessions } from './Sessions.js';
 import { LocationPicker } from './LocationPicker.js';
 import { DesktopNotifications } from './DesktopNotifications.js';
@@ -239,17 +239,7 @@ export function RemoteOverview({
     setSelected(null);
     setLaunch({
       machineId: machine.id,
-      target: {
-        sessionId: task.threadId,
-        title: task.title,
-        cwd: task.workingDirectory,
-        model:
-          task.modelSettings?.observed?.model ?? task.modelSettings?.requestedModel ?? undefined,
-        reasoningEffort:
-          task.modelSettings?.observed?.reasoningEffort ??
-          task.modelSettings?.requestedReasoningEffort ??
-          undefined,
-      },
+      target: taskResumeTarget(task),
     });
   };
   const applyReview = async (machine: MachineOverview, task: Task) => {
