@@ -128,6 +128,63 @@ function SessionHistory({
   );
 }
 
+function RenameSession({ session, onSaved }: { session: SessionRow; onSaved: () => void }) {
+  const { api } = useApiClient();
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  if (draft === null) return <button onClick={() => setDraft(session.title)}>Rename</button>;
+  return (
+    <form
+      className="session-rename"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (saving || !draft.trim()) return;
+        setSaving(true);
+        setError('');
+        try {
+          await api('/api/sessions/rename', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              collectorId: session.collectorId,
+              sessionId: session.id,
+              name: draft.trim(),
+            }),
+          });
+          setDraft(null);
+          onSaved();
+        } catch (cause) {
+          setError(cause instanceof Error ? cause.message : 'Could not save the session name.');
+        } finally {
+          setSaving(false);
+        }
+      }}
+    >
+      <input
+        aria-label="Session name"
+        autoFocus
+        maxLength={500}
+        value={draft}
+        disabled={saving}
+        onChange={(event) => setDraft(event.target.value)}
+      />
+      <button disabled={saving || !draft.trim()}>Save name</button>
+      <button
+        type="button"
+        disabled={saving}
+        onClick={() => {
+          setDraft(null);
+          setError('');
+        }}
+      >
+        Cancel
+      </button>
+      {error && <span role="alert">{error}</span>}
+    </form>
+  );
+}
+
 function tokenUsage(total: number | null | undefined) {
   return total == null ? 'Unavailable' : total.toLocaleString();
 }
@@ -297,6 +354,9 @@ export function Sessions({
               </span>
               <span>{s.source}</span>
               <time>Updated {new Date(s.updatedAt).toLocaleString()}</time>
+              {page.canRename && (
+                <RenameSession session={s} onSaved={() => setRefresh((v) => v + 1)} />
+              )}
               <button onClick={() => setSelected(s)}>View session →</button>
               {onResume && s.collectorId === executionCollectorId && (
                 <button

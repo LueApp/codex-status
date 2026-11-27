@@ -674,13 +674,22 @@ try {
   );
   await page.getByRole('button', { name: 'Close run form', exact: true }).click();
   await page.getByRole('button', { name: 'Sessions', exact: true }).click();
-  await page
-    .locator('.session-row')
-    .filter({
-      has: page.getByRole('button', { name: 'Overview follow-up task', exact: true }),
-    })
-    .getByRole('button', { name: 'Reply', exact: true })
-    .click();
+  const sessionRow = page.locator('.session-row').filter({ hasText: '/work/saved project' });
+  await sessionRow.getByRole('button', { name: 'Rename', exact: true }).click();
+  const sessionName = sessionRow.getByRole('textbox', { name: 'Session name' });
+  await expect(sessionName).toHaveValue('Overview follow-up task');
+  await sessionName.fill('   ');
+  await expect(sessionRow.getByRole('button', { name: 'Save name' })).toBeDisabled();
+  await sessionRow.getByRole('button', { name: 'Cancel' }).click();
+  await sessionRow.getByRole('button', { name: 'Rename', exact: true }).click();
+  await expect(sessionName).toHaveValue('Overview follow-up task');
+  await sessionName.fill('Sprint review notes');
+  await sessionRow.getByRole('button', { name: 'Save name' }).click();
+  await expect(sessionRow.getByRole('button', { name: 'Sprint review notes' })).toBeVisible();
+  await page.reload();
+  await page.getByRole('button', { name: 'Sessions', exact: true }).click();
+  await expect(sessionRow.getByRole('button', { name: 'Sprint review notes' })).toBeVisible();
+  await sessionRow.getByRole('button', { name: 'Reply', exact: true }).click();
   await expect(page.getByLabel('Model', { exact: true })).not.toBeVisible();
   await expect(page.getByLabel('Model', { exact: true })).toHaveValue('fixture-current');
   await expect(page.getByLabel('Reasoning level', { exact: true })).toHaveValue('high');

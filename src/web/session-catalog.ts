@@ -3,6 +3,7 @@ import type { SessionRow } from '../shared/sessions.js';
 export type CatalogCursor = { created: string; collector: string; id: string };
 export type CatalogPage = {
   sessions: SessionRow[];
+  canRename?: boolean;
   total: number;
   nextCursor: CatalogCursor | null;
   syncs: { collectorId: string; completedAt: string }[];

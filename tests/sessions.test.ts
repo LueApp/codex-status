@@ -8,6 +8,8 @@ import { execArguments } from '../src/collector/exec-runner.js';
 import { ExecAdapter } from '../src/collector/adapter.js';
 import { CatalogRpc } from '../src/collector/app-server.js';
 import { historyPage, sessionSummary } from '../src/collector/catalog.js';
+import { createAuth } from '../src/server/auth.js';
+import { allowedRemoteRequest } from '../src/shared/remote.js';
 import { buildApp } from '../src/server/app.js';
 import type { SavedSession } from '../src/shared/sessions.js';
 
@@ -137,6 +139,65 @@ test('catalog pagination includes more than 500 sessions, all sources and archiv
   catalog.ingest('one', newer, [], true);
   assert.equal(catalog.list('', '', 'all', null).total, 1);
   store.close();
+});
+test('session names survive catalog refreshes and are scoped to the collector', () => {
+  const store = new Store(':memory:');
+  try {
+    const catalog = new SessionStore(store);
+    const session = summary();
+    catalog.ingest('one', randomUUID(), [session], true);
+    catalog.ingest('two', randomUUID(), [session], true);
+    assert.equal(catalog.rename('one', session.id, 'Sprint notes'), true);
+    assert.equal(catalog.rename('missing', session.id, 'Other'), false);
+    catalog.ingest('one', randomUUID(), [{ ...session, archived: true }], true);
+    const renamed = catalog.list('sprint', '', 'yes', null);
+    assert.equal(renamed.total, 1);
+    assert.equal(renamed.sessions[0].title, 'Sprint notes');
+    assert.equal(catalog.list('', 'two', 'all', null).sessions[0].title, session.title);
+  } finally {
+    store.close();
+  }
+});
+test('renaming through the dashboard requires an operator and a valid name', async () => {
+  const config = {
+    mode: 'local' as const,
+    viewerPassword: randomUUID(),
+    sessionSecret: randomUUID(),
+    collectors: { local: randomUUID() },
+    dbPath: ':memory:',
+  };
+  const { app, store } = await buildApp(config);
+  try {
+    const session = summary();
+    new SessionStore(store).ingest('local', randomUUID(), [session], true);
+    const auth = createAuth(config);
+    const viewer = await auth.issue(undefined, 'viewer');
+    const operator = await auth.issue(undefined, 'operator');
+    const url = '/api/sessions/rename';
+    const rename = (token: string, name: string, sessionId = session.id) =>
+      app.inject({
+        method: 'POST',
+        url,
+        headers: { authorization: 'Bearer ' + token },
+        payload: { collectorId: 'local', sessionId, name },
+      });
+    assert.equal(allowedRemoteRequest('POST', url), true);
+    assert.equal((await rename(viewer, 'Private draft')).statusCode, 403);
+    assert.equal((await rename(operator, '   ')).statusCode, 400);
+    assert.equal((await rename(operator, 'x'.repeat(501))).statusCode, 400);
+    assert.equal((await rename(operator, 'Missing', randomUUID())).statusCode, 404);
+    assert.deepEqual((await rename(operator, '  New name  ')).json(), { name: 'New name' });
+    const page = (
+      await app.inject({
+        url: '/api/sessions?search=New',
+        headers: { authorization: 'Bearer ' + viewer },
+      })
+    ).json();
+    assert.equal(page.canRename, false);
+    assert.equal(page.sessions[0].title, 'New name');
+  } finally {
+    await app.close();
+  }
 });
 test('history pages remain anchored as new turns arrive and render only selected bounded content', () => {
   const items = Array.from({ length: 90 }, (_, i) => ({

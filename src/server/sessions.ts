@@ -14,6 +14,7 @@ export class SessionStore {
   constructor(private store: Store) {
     store.db.exec(`
       CREATE TABLE IF NOT EXISTS sessions (collector TEXT NOT NULL, id TEXT NOT NULL, created TEXT NOT NULL, json TEXT NOT NULL, scan TEXT NOT NULL, synced TEXT NOT NULL, PRIMARY KEY(collector,id));
+      CREATE TABLE IF NOT EXISTS session_names (collector TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(collector,id), FOREIGN KEY(collector,id) REFERENCES sessions(collector,id) ON DELETE CASCADE);
       CREATE INDEX IF NOT EXISTS sessions_order ON sessions(created DESC,collector DESC,id DESC);
       CREATE TABLE IF NOT EXISTS session_sync (collector TEXT PRIMARY KEY, completed TEXT);
       CREATE TABLE IF NOT EXISTS history_jobs (id TEXT PRIMARY KEY, collector TEXT NOT NULL, session TEXT NOT NULL, cursor TEXT NOT NULL, created INTEGER NOT NULL, claimed INTEGER NOT NULL DEFAULT 0, result TEXT, error TEXT);
@@ -88,6 +89,17 @@ export class SessionStore {
       throw error;
     }
   }
+  rename(collector: string, id: string, name: string) {
+    return (
+      this.store.db
+        .prepare(
+          `INSERT INTO session_names(collector,id,name)
+       SELECT collector,id,? FROM sessions WHERE collector=? AND id=?
+       ON CONFLICT(collector,id) DO UPDATE SET name=excluded.name`,
+        )
+        .run(name, collector, id).changes > 0
+    );
+  }
   list(
     search: string,
     collector: string,
@@ -98,7 +110,8 @@ export class SessionStore {
     const folderPath =
       "COALESCE(NULLIF(json_extract(json,'$.cwd'),''), json_extract(json,'$.project'))";
     search = search.trim();
-    const filter = `(?='' OR collector=?) AND (?='all' OR json_extract(json,'$.archived')=?) AND (?='' OR ${folderPath}=?) AND (?='' OR (json_extract(json,'$.title') || ' ' || json_extract(json,'$.preview') || ' ' || json_extract(json,'$.project') || ' ' || COALESCE(json_extract(json,'$.cwd'),'') || ' ' || id || ' ' || COALESCE((SELECT json_extract(t.json,'$.title') FROM tasks t WHERE t.collector=sessions.collector AND json_extract(t.json,'$.threadId')=sessions.id ORDER BY t.created DESC LIMIT 1),'')) LIKE ? ESCAPE '\\')`;
+    const catalog = 'sessions LEFT JOIN session_names USING (collector,id)';
+    const filter = `(?='' OR collector=?) AND (?='all' OR json_extract(json,'$.archived')=?) AND (?='' OR ${folderPath}=?) AND (?='' OR (COALESCE(name,'') || ' ' || json_extract(json,'$.title') || ' ' || json_extract(json,'$.preview') || ' ' || json_extract(json,'$.project') || ' ' || COALESCE(json_extract(json,'$.cwd'),'') || ' ' || id || ' ' || COALESCE((SELECT json_extract(t.json,'$.title') FROM tasks t WHERE t.collector=sessions.collector AND json_extract(t.json,'$.threadId')=sessions.id ORDER BY t.created DESC LIMIT 1),'')) LIKE ? ESCAPE '\\')`;
     const args = [
       collector,
       collector,
@@ -110,12 +123,12 @@ export class SessionStore {
       `%${search.replace(/[\\%_]/g, '\\$&')}%`,
     ];
     const total = Number(
-      this.store.db.prepare(`SELECT COUNT(*) AS n FROM sessions WHERE ${filter}`).get(...args)!.n,
+      this.store.db.prepare(`SELECT COUNT(*) AS n FROM ${catalog} WHERE ${filter}`).get(...args)!.n,
     );
     const cursorFilter = cursor ? ' AND (created,collector,id) < (?,?,?)' : '';
     const rows = this.store.db
       .prepare(
-        `SELECT * FROM sessions WHERE ${filter}${cursorFilter} ORDER BY created DESC,collector DESC,id DESC LIMIT 41`,
+        `SELECT * FROM ${catalog} WHERE ${filter}${cursorFilter} ORDER BY created DESC,collector DESC,id DESC LIMIT 41`,
       )
       .all(...args, ...(cursor ? [cursor.created, cursor.collector, cursor.id] : [])) as {
       collector: string;
@@ -123,6 +136,7 @@ export class SessionStore {
       created: string;
       json: string;
       synced: string;
+      name: string | null;
     }[];
     const sessions: SessionRow[] = rows.slice(0, 40).map((r) => {
       const task = this.store.db
@@ -140,7 +154,7 @@ export class SessionStore {
             );
       return {
         ...saved,
-        title,
+        title: r.name ?? title,
         preview: userPrompt(saved.preview, true),
         collectorId: r.collector,
         syncedAt: r.synced,

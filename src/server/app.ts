@@ -578,7 +578,29 @@ export async function buildApp(config: AppConfig) {
         })
         .parse(value);
     }
-    return sessions.list(q.search, q.collector, q.archived, cursor, q.folder);
+    return {
+      ...sessions.list(q.search, q.collector, q.archived, cursor, q.folder),
+      canRename: await auth.operator(req),
+    };
+  });
+  app.post('/api/sessions/rename', async (req, reply) => {
+    if (!(await auth.operator(req)))
+      return reply.code(403).send({ error: 'Operator access is required to rename sessions.' });
+    const { collectorId, sessionId, name } = z
+      .object({
+        collectorId: z.string().min(1).max(200),
+        sessionId: sessionIdSchema,
+        name: z
+          .string()
+          .trim()
+          .min(1)
+          .max(500)
+          .regex(/^[^\r\n]+$/),
+      })
+      .parse(req.body);
+    if (!sessions.rename(collectorId, sessionId, name))
+      return reply.code(404).send({ error: 'Session not found. Refresh the session list.' });
+    return { name };
   });
   app.post('/api/sessions/history', async (req, reply) => {
     const body = z
