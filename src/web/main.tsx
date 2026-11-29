@@ -1095,6 +1095,16 @@ function App() {
             {selectedTask && (
               <TaskDetail
                 task={selectedTask}
+                onRename={
+                  auth.canRenameSessions
+                    ? (name) => {
+                        if (connectionRef.current !== connectionVersion) return;
+                        setOpenedTask((task) =>
+                          task?.id === selectedTask.id ? { ...task, title: name } : task,
+                        );
+                      }
+                    : undefined
+                }
                 close={() => setSelected(null)}
                 onFollowUp={selectedFollowUp ? () => followUp(selectedTask) : undefined}
                 followUpReason={selectedFollowUp?.reason}

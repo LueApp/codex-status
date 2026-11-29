@@ -307,8 +307,18 @@ try {
   expect(calls.filter((call) => call.url.endsWith('/api/response-image')).at(-1)!.url).toContain(
     `/remote/machines/${b.id}/`,
   );
+  const taskDetails = page.getByRole('dialog');
+  await taskDetails.getByRole('button', { name: 'Rename', exact: true }).click();
+  await taskDetails.getByLabel('Session name').fill('Review on B');
+  await taskDetails.getByRole('button', { name: 'Save name' }).click();
+  await expect(taskDetails.getByRole('heading', { name: 'Review on B' })).toBeVisible();
+  expect(
+    calls.filter((call) => call.url.endsWith('/api/sessions/rename')).map((call) => call.url),
+  ).toEqual([`${relay.origin}/remote/machines/${b.id}/api/sessions/rename`]);
   await page.getByRole('button', { name: 'Close details', exact: true }).click();
   await expect(page.locator('.breadcrumb:visible')).toContainText('All PCs');
+  await expect(cardB.getByRole('button', { name: 'Review on B', exact: true })).toBeVisible();
+  await expect(cardA.getByRole('button', { name: 'PC A live', exact: true })).toBeVisible();
   await cardB.getByRole('button', { name: 'Stop', exact: true }).click();
   await until(() => b.pc.store.task(b.taskId)?.status === 'stopped', 'B did not stop').catch(
     async (error) => {
@@ -445,9 +455,7 @@ try {
       )
     ).status,
   ).toBe(200);
-  const questionCard = page
-    .locator(`.remote-task[data-machine-id="${b.id}"]`)
-    .filter({ hasText: 'Browser question' });
+  const questionCard = page.locator(`.remote-task[data-machine-id="${b.id}"]:visible`);
   await questionCard.getByRole('button', { name: 'Answer question' }).click({ timeout: 20000 });
   const form = page.getByRole('form', { name: 'Questions from Codex' });
   await expect(form.getByRole('button', { name: 'Send answer' })).toBeDisabled();

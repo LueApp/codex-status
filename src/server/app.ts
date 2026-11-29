@@ -254,6 +254,7 @@ export async function buildApp(config: AppConfig) {
       (await auth.operator(req)),
     canSkipGitRepoCheck: !!config.execution?.enabled && (await auth.operator(req)),
     canRememberRunSettings: !!config.execution?.enabled && (await auth.operator(req)),
+    canRenameSessions: await auth.operator(req),
     canReviewTasks: !!config.execution && (await auth.operator(req)),
     canManageRemote: !auth.isRemote(req) && (await auth.operator(req)),
     canPairAccounts: !auth.isRemote(req) && (await auth.operator(req)),
@@ -600,6 +601,7 @@ export async function buildApp(config: AppConfig) {
       .parse(req.body);
     if (!sessions.rename(collectorId, sessionId, name))
       return reply.code(404).send({ error: 'Session not found. Refresh the session list.' });
+    broadcast();
     return { name };
   });
   app.post('/api/sessions/history', async (req, reply) => {

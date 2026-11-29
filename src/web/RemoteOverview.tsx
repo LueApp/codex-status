@@ -869,6 +869,18 @@ export function RemoteOverview({
           <TaskDetail
             task={{ ...selectedTask, machine: selectedMachine.name }}
             close={() => setSelected(null)}
+            onRename={
+              selectedMachine.auth?.canRenameSessions && clientFor(selectedMachine).isAvailable()
+                ? (name) => {
+                    setSelected((value) =>
+                      value?.machineId === selectedMachine.id && value.task.id === selectedTask.id
+                        ? { ...value, task: { ...value.task, title: name } }
+                        : value,
+                    );
+                    refreshAfterAction(selectedMachine.id);
+                  }
+                : undefined
+            }
             {...controls(selectedMachine, selectedTask)}
           />
         </ApiProvider>

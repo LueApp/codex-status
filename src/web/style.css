@@ -1549,6 +1549,20 @@ pre.command {
   color: #668d72;
   font-size: 11px;
 }
+.detail-title-row {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+.detail-title-row h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.detail-title-row button {
+  color: #50725b;
+  font-size: 13px;
+}
 .session-rename {
   display: flex;
   align-items: center;

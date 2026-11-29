@@ -14,7 +14,7 @@ export class SessionStore {
   constructor(private store: Store) {
     store.db.exec(`
       CREATE TABLE IF NOT EXISTS sessions (collector TEXT NOT NULL, id TEXT NOT NULL, created TEXT NOT NULL, json TEXT NOT NULL, scan TEXT NOT NULL, synced TEXT NOT NULL, PRIMARY KEY(collector,id));
-      CREATE TABLE IF NOT EXISTS session_names (collector TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(collector,id), FOREIGN KEY(collector,id) REFERENCES sessions(collector,id) ON DELETE CASCADE);
+      CREATE TABLE IF NOT EXISTS session_names (collector TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(collector,id));
       CREATE INDEX IF NOT EXISTS sessions_order ON sessions(created DESC,collector DESC,id DESC);
       CREATE TABLE IF NOT EXISTS session_sync (collector TEXT PRIMARY KEY, completed TEXT);
       CREATE TABLE IF NOT EXISTS history_jobs (id TEXT PRIMARY KEY, collector TEXT NOT NULL, session TEXT NOT NULL, cursor TEXT NOT NULL, created INTEGER NOT NULL, claimed INTEGER NOT NULL DEFAULT 0, result TEXT, error TEXT);
@@ -22,42 +22,47 @@ export class SessionStore {
     store.db.exec(
       "CREATE INDEX IF NOT EXISTS tasks_thread ON tasks(collector,json_extract(json,'$.threadId'))",
     );
+    // Version 0.16.0 tied names to catalog rows. Overview knows a thread as
+    // soon as its task starts, which can precede the collector's first scan.
+    if (store.db.prepare('PRAGMA foreign_key_list(session_names)').get()) {
+      store.db.exec(`BEGIN IMMEDIATE;
+        ALTER TABLE session_names RENAME TO previous_session_names;
+        CREATE TABLE session_names (collector TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(collector,id));
+        INSERT INTO session_names SELECT collector,id,name FROM previous_session_names;
+        DROP TABLE previous_session_names;
+        COMMIT;`);
+    }
     this.pruneHistory();
   }
   displayTask(task: Task): Task {
-    const row = task.threadId
-      ? this.store.db
-          .prepare('SELECT json FROM sessions WHERE collector=? AND id=?')
-          .get(task.collectorId, task.threadId)
-      : undefined;
-    const saved = row ? (JSON.parse(row.json as string) as SavedSession) : null;
-    return this.withSession(task, saved);
+    return this.displayTasks([task])[0];
   }
   displayTasks(tasks: Task[]): Task[] {
-    const ids = tasks.filter((task) => task.threadId).map((task) => task.id);
-    if (ids.length === 0) return tasks;
+    const linked = tasks.filter((task) => task.threadId);
+    if (!linked.length) return tasks;
     const rows = this.store.db
       .prepare(
-        `SELECT t.id AS taskId, s.json AS sessionJson
-         FROM tasks t LEFT JOIN sessions s
-           ON s.collector=t.collector AND s.id=json_extract(t.json,'$.threadId')
-         WHERE t.id IN (${ids.map(() => '?').join(',')})`,
+        `WITH linked(taskId,collector,id) AS (VALUES ${linked.map(() => '(?,?,?)').join(',')})
+       SELECT taskId,s.json,n.name FROM linked
+       LEFT JOIN sessions s USING (collector,id)
+       LEFT JOIN session_names n USING (collector,id)`,
       )
-      .all(...ids) as { taskId: string; sessionJson: string | null }[];
-    const sessions = new Map(
-      rows.map((row) => [
-        row.taskId,
-        row.sessionJson ? (JSON.parse(row.sessionJson) as SavedSession) : null,
-      ]),
-    );
-    return tasks.map((task) =>
-      this.withSession(task, task.threadId ? (sessions.get(task.id) ?? null) : null),
-    );
+      .all(...linked.flatMap((t) => [t.id, t.collectorId, t.threadId!])) as {
+      taskId: string;
+      json: string | null;
+      name: string | null;
+    }[];
+    const sessions = new Map(rows.map((row) => [row.taskId, row]));
+    return tasks.map((task) => {
+      const row = sessions.get(task.id);
+      if (!row) return task;
+      const saved = row.json ? (JSON.parse(row.json) as SavedSession) : null;
+      return this.withSession(task, saved, row.name);
+    });
   }
-  private withSession(task: Task, saved: SavedSession | null): Task {
-    const withUsage = task.threadId
-      ? { ...task, sessionTokenUsage: saved?.metrics?.usage?.totalTokens ?? null }
-      : task;
+  private withSession(task: Task, saved: SavedSession | null, name: string | null): Task {
+    const withUsage = { ...task, sessionTokenUsage: saved?.metrics?.usage?.totalTokens ?? null };
+    if (name) return { ...withUsage, title: name };
     if (task.title !== 'Codex task' || !saved) return withUsage;
     const title = promptTitle(saved.title || saved.preview);
     return title && !['Codex task', 'Untitled session'].includes(title)
@@ -79,6 +84,11 @@ export class SessionStore {
       if (final) {
         db.prepare('DELETE FROM sessions WHERE collector=? AND scan<>?').run(collector, scanId);
         db.prepare(
+          `DELETE FROM session_names WHERE collector=?
+          AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.collector=session_names.collector AND s.id=session_names.id)
+          AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.collector=session_names.collector AND json_extract(t.json,'$.threadId')=session_names.id)`,
+        ).run(collector);
+        db.prepare(
           'INSERT INTO session_sync VALUES (?,?) ON CONFLICT(collector) DO UPDATE SET completed=excluded.completed',
         ).run(collector, now);
       }
@@ -90,15 +100,24 @@ export class SessionStore {
     }
   }
   rename(collector: string, id: string, name: string) {
-    return (
-      this.store.db
+    const db = this.store.db;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = db
         .prepare(
-          `INSERT INTO session_names(collector,id,name)
-       SELECT collector,id,? FROM sessions WHERE collector=? AND id=?
-       ON CONFLICT(collector,id) DO UPDATE SET name=excluded.name`,
+          `INSERT INTO session_names(collector,id,name) SELECT ?,?,?
+         WHERE EXISTS (SELECT 1 FROM sessions WHERE collector=? AND id=?)
+            OR EXISTS (SELECT 1 FROM tasks WHERE collector=? AND json_extract(json,'$.threadId')=?)
+         ON CONFLICT(collector,id) DO UPDATE SET name=excluded.name`,
         )
-        .run(name, collector, id).changes > 0
-    );
+        .run(collector, id, name, collector, id, collector, id);
+      if (result.changes) this.store.changed();
+      db.exec('COMMIT');
+      return result.changes > 0;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
   }
   list(
     search: string,

@@ -90,6 +90,11 @@ test('a monitored thread can load history before catalog sync without crossing c
         data: { kind: 'thread', threadId: sessionId },
       },
     ]);
+    assert.equal(catalog.rename('two', sessionId, 'Other PC'), false);
+    const revision = store.taskRevision();
+    assert.equal(catalog.rename('one', sessionId, 'Named before sync'), true);
+    assert.ok(store.taskRevision() > revision);
+    assert.equal(catalog.displayTask(store.task(taskId)!).title, 'Named before sync');
     assert.equal(catalog.list('', '', 'all', null).total, 0);
     assert.equal(catalog.requestHistory('two', sessionId, { turn: 0, item: 0 }), null);
     assert.equal(catalog.requestHistory('one', randomUUID(), { turn: 0, item: 0 }), null);
@@ -102,6 +107,9 @@ test('a monitored thread can load history before catalog sync without crossing c
       1,
       'History reads must not create or resume tasks',
     );
+    catalog.ingest('one', randomUUID(), [], true);
+    catalog.ingest('one', randomUUID(), [summary(sessionId)], true);
+    assert.equal(catalog.list('', 'one', 'all', null).sessions[0].title, 'Named before sync');
   } finally {
     store.close();
   }
@@ -154,6 +162,33 @@ test('session names survive catalog refreshes and are scoped to the collector', 
     assert.equal(renamed.total, 1);
     assert.equal(renamed.sessions[0].title, 'Sprint notes');
     assert.equal(catalog.list('', 'two', 'all', null).sessions[0].title, session.title);
+  } finally {
+    store.close();
+  }
+});
+test('upgrading the catalog preserves existing dashboard names', () => {
+  const store = new Store(':memory:');
+  try {
+    store.db.exec(`CREATE TABLE session_names (collector TEXT, id TEXT, name TEXT,
+      PRIMARY KEY(collector,id), FOREIGN KEY(collector,id) REFERENCES sessions(collector,id) ON DELETE CASCADE);
+      CREATE TABLE sessions (collector TEXT, id TEXT, created TEXT, json TEXT, scan TEXT, synced TEXT, PRIMARY KEY(collector,id));`);
+    const session = summary();
+    store.db
+      .prepare('INSERT INTO sessions VALUES (?,?,?,?,?,?)')
+      .run(
+        'one',
+        session.id,
+        session.createdAt,
+        JSON.stringify(session),
+        randomUUID(),
+        session.updatedAt,
+      );
+    store.db
+      .prepare('INSERT INTO session_names VALUES (?,?,?)')
+      .run('one', session.id, 'Existing name');
+    const catalog = new SessionStore(store);
+    assert.equal(catalog.list('', 'one', 'all', null).sessions[0].title, 'Existing name');
+    assert.equal(store.db.prepare('PRAGMA foreign_key_list(session_names)').get(), undefined);
   } finally {
     store.close();
   }

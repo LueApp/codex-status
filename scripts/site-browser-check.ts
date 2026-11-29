@@ -413,8 +413,15 @@ try {
         { exact: true },
       ),
   ).toBeVisible();
+  const details = page.getByRole('dialog');
+  await details.getByRole('button', { name: 'Rename', exact: true }).click();
+  await expect(details.getByLabel('Session name')).toHaveValue('Overview follow-up task');
+  await details.getByLabel('Session name').fill('Review from Overview');
+  await details.getByRole('button', { name: 'Save name' }).click();
+  await expect(details.getByRole('heading', { name: 'Review from Overview' })).toBeVisible();
   await page.getByRole('button', { name: 'Close details', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(overviewTask.getByRole('button', { name: 'Review from Overview' })).toBeVisible();
   // Opening details scrolls the task into view. Restore the viewport before
   // checking layout stability during subsequent streamed updates.
   await page.evaluate((y) => window.scrollTo(0, y), scrollBeforeDetails);
@@ -677,12 +684,12 @@ try {
   const sessionRow = page.locator('.session-row').filter({ hasText: '/work/saved project' });
   await sessionRow.getByRole('button', { name: 'Rename', exact: true }).click();
   const sessionName = sessionRow.getByRole('textbox', { name: 'Session name' });
-  await expect(sessionName).toHaveValue('Overview follow-up task');
+  await expect(sessionName).toHaveValue('Review from Overview');
   await sessionName.fill('   ');
   await expect(sessionRow.getByRole('button', { name: 'Save name' })).toBeDisabled();
   await sessionRow.getByRole('button', { name: 'Cancel' }).click();
   await sessionRow.getByRole('button', { name: 'Rename', exact: true }).click();
-  await expect(sessionName).toHaveValue('Overview follow-up task');
+  await expect(sessionName).toHaveValue('Review from Overview');
   await sessionName.fill('Sprint review notes');
   await sessionRow.getByRole('button', { name: 'Save name' }).click();
   await expect(sessionRow.getByRole('button', { name: 'Sprint review notes' })).toBeVisible();

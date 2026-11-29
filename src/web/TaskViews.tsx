@@ -1,3 +1,4 @@
+import { RenameSession } from './RenameSession.js';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   connection,
@@ -514,6 +515,7 @@ function EventContent({ e }: { e: TaskEvent }) {
 export function TaskDetail({
   task,
   close,
+  onRename,
   onFollowUp,
   followUpReason,
   review,
@@ -525,6 +527,7 @@ export function TaskDetail({
 }: {
   task: Task;
   close: () => void;
+  onRename?: (name: string) => void;
   onFollowUp?: () => void;
   followUpReason?: string;
   review?: ReturnType<typeof reviewAction>;
@@ -629,7 +632,16 @@ export function TaskDetail({
               <Icon name="close" />
             </button>
           </div>
-          <h2 id="detail-title">{task.title}</h2>
+          <div className="detail-title-row">
+            <h2 id="detail-title">{task.title}</h2>
+            {onRename && task.threadId && !task.demo && (
+              <RenameSession
+                key={task.threadId}
+                session={{ id: task.threadId, title: task.title, collectorId: task.collectorId }}
+                onSaved={onRename}
+              />
+            )}
+          </div>
           {connectionLabel && <p className="connection-route">{connectionLabel}</p>}
           <Badge status={task.status} />
           {canControlRun && task.stopControl && (
