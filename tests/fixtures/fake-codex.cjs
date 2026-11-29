@@ -193,6 +193,33 @@ if (args[0] === 'app-server') {
           method: 'turn/started',
           params: { threadId, turn: { id: activeTurn, status: 'inProgress' } },
         });
+        if (prompt.startsWith('ASYNC_CHOICE')) {
+          const text = 'Time remaining: about 1 minute.\nWhich fruit?\n- Apple\n- Pear';
+          const item = {
+            id: 'async-fruit',
+            type: 'agentMessage',
+            phase: 'final_answer',
+            delivery: 'async',
+            text,
+            questions: prompt.endsWith('_PROSE')
+              ? null
+              : [
+                  {
+                    title: 'Time remaining: about 1 minute.\nWhich fruit?',
+                    options: ['Apple', 'Pear'],
+                  },
+                ],
+          };
+          send({ method: 'item/completed', params: { threadId, turnId: activeTurn, item } });
+          if (!prompt.endsWith('_LIVE')) {
+            send({
+              method: 'turn/completed',
+              params: { threadId, turn: { id: activeTurn, status: 'completed' } },
+            });
+            activeTurn = null;
+          }
+          break;
+        }
         if (prompt.startsWith('NATIVE_QUESTIONS')) {
           send({
             id: 'fixture-question',
@@ -301,6 +328,34 @@ if (args[0] === 'app-server') {
         break;
       }
       case 'turn/steer':
+        if (activePrompt.startsWith('ASYNC_CHOICE_LIVE')) {
+          if (
+            params.threadId !== threadId ||
+            params.expectedTurnId !== activeTurn ||
+            !params.input[0]?.text.endsWith('Pear')
+          ) {
+            send({
+              id: request.id,
+              error: { code: -32602, message: 'Wrong question answer or turn' },
+            });
+            break;
+          }
+          respond(request, { turnId: activeTurn });
+          send({
+            method: 'item/completed',
+            params: {
+              threadId,
+              turnId: activeTurn,
+              item: { id: 'answer', type: 'agentMessage', text: 'Received Pear' },
+            },
+          });
+          send({
+            method: 'turn/completed',
+            params: { threadId, turn: { id: activeTurn, status: 'completed' } },
+          });
+          activeTurn = null;
+          break;
+        }
         respond(request, { turnId: params.expectedTurnId ?? activeTurn });
         send({
           method: 'item/started',

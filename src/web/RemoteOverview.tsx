@@ -228,7 +228,7 @@ export function RemoteOverview({
       setActionError((cause as Error).message);
     }
   };
-  const followUp = (machine: MachineOverview, task: Task) => {
+  const followUp = (machine: MachineOverview, task: Task, replyDraft?: string) => {
     if (
       !machine.auth ||
       !clientFor(machine).isAvailable() ||
@@ -239,7 +239,7 @@ export function RemoteOverview({
     setSelected(null);
     setLaunch({
       machineId: machine.id,
-      target: taskResumeTarget(task),
+      target: taskResumeTarget(task, replyDraft),
     });
   };
   const applyReview = async (machine: MachineOverview, task: Task) => {
@@ -381,7 +381,9 @@ export function RemoteOverview({
     return {
       canStop: !!auth.canExecute,
       canPasteFilePaths: machine.connection === 'local' && !!auth.canPasteFilePaths,
-      onFollowUp: followUpAction(task, auth) ? () => followUp(machine, task) : undefined,
+      onFollowUp: followUpAction(task, auth)
+        ? (text?: string) => followUp(machine, task, text)
+        : undefined,
       followUpReason: !ready ? 'This PC is unavailable.' : followUpAction(task, auth)?.reason,
       review: review
         ? { ...review, reason: !ready ? 'This PC is unavailable.' : review.reason }

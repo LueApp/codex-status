@@ -1,8 +1,43 @@
 import { useId, useState } from 'react';
-import type { QuestionAnswer, QuestionControl } from '../shared/questions.js';
+import type { Task } from '../shared/events.js';
+import {
+  answerValues,
+  messageAnswerText,
+  messageFields,
+  type MessageQuestion,
+  type QuestionAnswer,
+  type QuestionControl,
+} from '../shared/questions.js';
 import { useApiClient } from './ApiContext.js';
 
-export function QuestionForm({ control }: { control: QuestionControl }) {
+export function TaskQuestions({
+  task,
+  canControlRun,
+  onFollowUp,
+}: {
+  task: Task;
+  canControlRun: boolean;
+  onFollowUp?: (text?: string) => void;
+}) {
+  if (canControlRun && task.questionControl)
+    return <QuestionForm key={task.questionControl.token} control={task.questionControl} />;
+  if (task.status === 'review' && task.endedAt && task.replyQuestion && onFollowUp)
+    return (
+      <QuestionForm
+        key={task.replyQuestion.itemId}
+        saved={task.replyQuestion}
+        onFollowUp={onFollowUp}
+      />
+    );
+  return null;
+}
+
+function QuestionForm(
+  props:
+    { control: QuestionControl } | { saved: MessageQuestion; onFollowUp: (text: string) => void },
+) {
+  const control = 'control' in props ? props.control : undefined;
+  const fields = 'saved' in props ? messageFields(props.saved) : props.control.questions;
   const { api, isAvailable } = useApiClient();
   const group = useId();
   const [choices, setChoices] = useState<Record<number, number>>({});
@@ -10,7 +45,7 @@ export function QuestionForm({ control }: { control: QuestionControl }) {
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
   const [error, setError] = useState('');
-  const answers: QuestionAnswer['answers'] = control.questions.map((q, i) =>
+  const answers: QuestionAnswer['answers'] = fields.map((q, i) =>
     q.options?.length && choices[i] !== -1 ? { option: choices[i] } : { text: texts[i] ?? '' },
   );
   const ready = answers.every((a) => ('option' in a ? Number.isInteger(a.option) : a.text.trim()));
@@ -22,6 +57,12 @@ export function QuestionForm({ control }: { control: QuestionControl }) {
       onSubmit={async (event) => {
         event.preventDefault();
         if (!ready || busy || !isAvailable()) return;
+        if ('saved' in props) {
+          const values = answerValues(fields, { answers });
+          if (values) props.onFollowUp(messageAnswerText(fields, values));
+          return;
+        }
+        const { control } = props;
         setBusy(true);
         setError('');
         try {
@@ -39,9 +80,10 @@ export function QuestionForm({ control }: { control: QuestionControl }) {
         }
       }}
     >
-      <h3>{control.blocking ? 'Codex is waiting for your answer' : 'Question from Codex'}</h3>
-      {!control.blocking && <p>Codex can keep working while you answer.</p>}
-      {control.questions.map((q, i) => (
+      <h3>{control?.blocking ? 'Codex is waiting for your answer' : 'Question from Codex'}</h3>
+      {control && !control.blocking && <p>Codex can keep working while you answer.</p>}
+      {!control && <p>This turn has ended. You can send your answer as a follow-up.</p>}
+      {fields.map((q, i) => (
         <fieldset key={i} disabled={busy || !isAvailable()}>
           <legend>
             {q.header && <small>{q.header}</small>}
@@ -92,7 +134,7 @@ export function QuestionForm({ control }: { control: QuestionControl }) {
         </p>
       )}
       <button className="primary-button" type="submit" disabled={!ready || busy || !isAvailable()}>
-        {busy ? 'Sending…' : 'Send answer'}
+        {!control ? 'Prepare follow-up' : busy ? 'Sending…' : 'Send answer'}
       </button>
     </form>
   );

@@ -172,7 +172,9 @@ Wrapped App Server runs provide live structured events and accept live input. Se
 
 ### Answering Codex questions
 
-On a task launched or resumed from the dashboard, select **Answer question** when Codex asks for input. Choose one of its options or enter your own answer when offered, then select **Send answer**. The answer goes to the question in the current turn. A blocking question shows **Input requested**. Optional questions also appear in **Needs attention** while Codex keeps working. A pending question is available when you reopen the dashboard on this PC or a paired device. When another operator answers, Codex withdraws the question, or the run ends, the form closes.
+Questions with choices appear directly on the task card and in task details. Select an option or enter your own answer when offered, then select **Send answer**. Blocking questions show **Input requested**. Codex can keep working while an asynchronous question is open. A paired device can answer the same live question.
+
+If a turn ends with an unanswered asynchronous question, select an answer and choose **Prepare follow-up**. Review the draft and select **Send reply** to continue the session. Ordinary response text and older records containing only text remain readable as messages.
 
 This uses the installed Codex App Server’s native question tool. Standalone terminal sessions and stored history have no live dashboard answer channel. Remote answers require the updated PC service and relay.
 

@@ -12,6 +12,7 @@ const question = z.object({
     .nullish(),
 });
 export const nativeQuestionRequest = z.object({
+  itemId: z.string().max(500).optional(),
   threadId: z.string(),
   turnId: z.string(),
   questions: z
@@ -21,6 +22,37 @@ export const nativeQuestionRequest = z.object({
     .refine((items) => new Set(items.map((q) => q.id)).size === items.length),
   isBlocking: z.boolean().default(true),
 });
+
+// Asynchronous Codex questions arrive on the assistant message itself and have no RPC id.
+export const messageQuestionSchema = z
+  .object({
+    itemId: z.string().min(1).max(500),
+    questions: z
+      .array(
+        z.object({
+          title: z.string().trim().min(1).max(8000),
+          options: z.array(z.string().min(1).max(2000)).max(32).nullish(),
+        }),
+      )
+      .min(1)
+      .max(16),
+  })
+  .refine((value) => new TextEncoder().encode(JSON.stringify(value)).byteLength <= 12 * 1024);
+export type MessageQuestion = z.infer<typeof messageQuestionSchema>;
+
+export function messageFields(message: MessageQuestion): QuestionPrompt['questions'] {
+  return message.questions.map((q) => ({
+    header: '',
+    question: q.title,
+    isOther: true,
+    isSecret: false,
+    options: q.options?.map((label) => ({ label, description: '' })),
+  }));
+}
+
+export function messageAnswerText(fields: QuestionPrompt['questions'], values: string[]) {
+  return fields.map((q, i) => q.question + '\n' + values[i]).join('\n\n');
+}
 
 export type NativeQuestions = z.infer<typeof nativeQuestionRequest>;
 export interface QuestionPrompt {
@@ -51,11 +83,14 @@ export const questionAnswer = z.object({
       ]),
     )
     .min(1)
-    .max(3),
+    .max(16),
 });
 export type QuestionAnswer = z.infer<typeof questionAnswer>;
 
-export function answerValues(questions: QuestionPrompt['questions'], submission: QuestionAnswer) {
+export function answerValues(
+  questions: QuestionPrompt['questions'],
+  submission: Pick<QuestionAnswer, 'answers'>,
+) {
   if (submission.answers.length !== questions.length) return null;
   const values: string[] = [];
   for (const [index, question] of questions.entries()) {

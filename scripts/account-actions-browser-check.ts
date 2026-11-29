@@ -457,7 +457,7 @@ try {
   ).toBe(200);
   const questionCard = page.locator(`.remote-task[data-machine-id="${b.id}"]:visible`);
   await questionCard.getByRole('button', { name: 'Answer question' }).click({ timeout: 20000 });
-  const form = page.getByRole('form', { name: 'Questions from Codex' });
+  const form = page.getByRole('dialog').getByRole('form', { name: 'Questions from Codex' });
   await expect(form.getByRole('button', { name: 'Send answer' })).toBeDisabled();
   await form.getByRole('radio', { name: /Desktop/ }).check();
   await form.getByRole('radio', { name: 'Other answer' }).check();
@@ -483,6 +483,41 @@ try {
       ),
     'The native answers did not complete the turn',
   );
+  await page.getByRole('button', { name: 'Close details' }).click();
+  for (const mode of ['LIVE', 'ENDED']) {
+    const title = 'Async fruit ' + mode;
+    const id = randomUUID();
+    const response = await post(
+      relay.origin,
+      `/remote/machines/${b.id}/api/executions`,
+      { id, mode: 'new', cwd: b.cwd, title, prompt: 'ASYNC_CHOICE_' + mode },
+      cookie,
+    );
+    expect(response.status).toBe(200);
+    // All fixture runs on this PC share a renamed Codex session. Address this execution's task.
+    const taskId = () =>
+      b.pc.store.db
+        .prepare("SELECT json_extract(json,'$.taskId') AS taskId FROM executions WHERE id=?")
+        .get(id)?.taskId;
+    await until(() => typeof taskId() === 'string', 'Async fixture did not launch');
+    const card = page.locator(
+      `.remote-task[data-machine-id="${b.id}"]:visible [data-task-id="${taskId()}"]`,
+    );
+    const choices = card.getByRole('form', { name: 'Questions from Codex' });
+    await choices.getByRole('radio', { name: 'Pear' }).check({ timeout: 20000 });
+    if (mode === 'LIVE') {
+      await choices.getByRole('button', { name: 'Send answer' }).click();
+      await expect(card).toContainText('Received Pear', { timeout: 20000 });
+      await expect(choices).toHaveCount(0);
+    } else {
+      await choices.getByRole('button', { name: 'Prepare follow-up' }).click();
+      await expect(page.getByLabel('Your prompt', { exact: true })).toHaveValue(
+        /Which fruit\?[\s\S]*Pear/,
+      );
+      await expect(page.getByRole('button', { name: 'Send reply', exact: true })).toBeEnabled();
+      await page.getByRole('button', { name: 'Close run form', exact: true }).click();
+    }
+  }
   expect(errors).toEqual([]);
   console.log(
     'Workspace/actions PASS: local/all/individual PC switching, Back/Forward, failed switch rollback, management return, task/session filters and draft retention, PC-specific images, simultaneous live drafts, steering/stopping identical execution IDs, reply/upload/settings routing, offline draft recovery, Done/Reopen, new tasks, saved sessions, and responsive layout. Real local relay/backends; Codex is a fixture.',

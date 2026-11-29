@@ -1,4 +1,4 @@
-import type { QuestionControl } from './questions.js';
+import { messageQuestionSchema, type MessageQuestion, type QuestionControl } from './questions.js';
 import { z } from 'zod';
 import { runSettingsSchema, type RunSettings } from './models.js';
 import { extractNextCheckpointIn, extractTimeRemaining } from './time-remaining.js';
@@ -29,6 +29,7 @@ export const eventDataSchema = z.discriminatedUnion('kind', [
   }),
   z.object({
     kind: z.literal('progress'),
+    messageQuestion: messageQuestionSchema.optional(),
     text: message,
     timeRemaining: z.string().max(240).optional(),
     nextCheckpointIn: z.string().max(240).optional(),
@@ -63,7 +64,12 @@ export const eventDataSchema = z.discriminatedUnion('kind', [
     stopped: z.boolean().optional(),
   }),
   z.object({ kind: z.literal('error'), text: message }),
-  z.object({ kind: z.literal('notice'), text: message, attention: z.literal(true).optional() }),
+  z.object({
+    kind: z.literal('notice'),
+    text: message,
+    attention: z.literal(true).optional(),
+    answeredItemId: short.optional(),
+  }),
   z.object({ kind: z.literal('review'), action: z.enum(['done', 'reopen']) }),
   z.object({
     kind: z.literal('report'),
@@ -87,6 +93,7 @@ export type Status =
   'running' | 'needs_input' | 'review' | 'failed' | 'interrupted' | 'stopped' | 'completed';
 export interface Task {
   questionControl?: QuestionControl;
+  replyQuestion?: MessageQuestion;
   stopControl?: { id: string; stopping: boolean };
   steerControl?: { id: string; available: boolean };
   id: string;
@@ -243,6 +250,7 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
   };
   switch (d.kind) {
     case 'review':
+      delete t.replyQuestion;
       t.status = d.action === 'done' ? 'completed' : 'review';
       t.stage = d.action === 'done' ? 'Marked done in dashboard' : 'Reopened for review';
       t.input = null;
@@ -256,6 +264,7 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
       t.threadId = d.threadId;
       break;
     case 'started':
+      delete t.replyQuestion;
       t.runStartedAt = event.at;
       if (d.codexVersion !== undefined) t.codexVersion = d.codexVersion;
       if (d.workingDirectory !== undefined) t.workingDirectory = d.workingDirectory;
@@ -277,7 +286,11 @@ export function reduceTask(task: Task | null, event: TaskEvent, collectorId: str
       t.input = null;
       t.endedAt = null;
       break;
+    case 'notice':
+      if (d.answeredItemId && d.answeredItemId === t.replyQuestion?.itemId) delete t.replyQuestion;
+      break;
     case 'progress':
+      if (d.messageQuestion) t.replyQuestion = d.messageQuestion;
       t.latestProgress = d.text;
       t.outcome = d.text;
       t.timeRemaining = d.timeRemaining ?? extractTimeRemaining(d.text);

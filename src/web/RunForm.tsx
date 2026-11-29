@@ -20,6 +20,7 @@ import { Markdown } from './Markdown.js';
 import { ConversationHistory } from './ConversationHistory.js';
 
 export interface ResumeTarget {
+  replyDraft?: string;
   sessionId?: string;
   title?: string;
   model?: string;
@@ -28,9 +29,10 @@ export interface ResumeTarget {
   response?: { taskId: string; text: string };
 }
 
-export function taskResumeTarget(task: Task): ResumeTarget {
+export function taskResumeTarget(task: Task, replyDraft?: string): ResumeTarget {
   const text = task.outcome || task.latestProgress;
   return {
+    ...(replyDraft && { replyDraft }),
     sessionId: task.threadId ?? undefined,
     title: task.title,
     cwd: task.workingDirectory,
@@ -73,7 +75,7 @@ export function RunForm({
   const [uploads, setUploads] = useState<UploadedTransfer[]>([]);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [readingAttachments, setReadingAttachments] = useState(false);
-  const [prompt, setPrompt] = useState(''),
+  const [prompt, setPrompt] = useState(target.replyDraft ?? ''),
     [cwdOverride, setCwdOverride] = useState<string | undefined>(undefined),
     [savedCwd, setSavedCwd] = useState(target.cwd ?? ''),
     [title, setTitle] = useState(target.title ?? ''),

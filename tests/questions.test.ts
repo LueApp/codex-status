@@ -52,6 +52,45 @@ test('native requests are scoped to the active turn, can be withdrawn, and never
   assert.equal(await queue.answer({ token: prompts[2], answers: [{ text: 'too late' }] }), false);
 });
 
+test('a repeated async message has one selector and a failed steer can be retried only for its own turn', async () => {
+  const rpc = new ActiveSessionRpc();
+  const tokens: string[] = [];
+  const receipts: boolean[] = [];
+  const queue = new RunQuestions(
+    rpc,
+    (text) => text,
+    (message) => {
+      if (message.type === 'question') tokens.push(message.prompt.token);
+      else receipts.push(message.answered);
+    },
+  );
+  const message = {
+    itemId: 'async-1',
+    questions: [{ title: 'Which fruit?', options: ['Apple', 'Pear'] }],
+  };
+  assert.equal(queue.openMessage(message, 'thread-a', 'turn-a'), true);
+  assert.equal(queue.openMessage(message, 'thread-a', 'turn-a'), false);
+  const answer = { token: tokens[0], answers: [{ option: 1 }] };
+  rpc.request = async () => {
+    throw new Error('Temporary failure');
+  };
+  assert.equal(await queue.answer(answer), false);
+  rpc.request = async (method, params) => {
+    assert.equal(method, 'turn/steer');
+    assert.deepEqual(params, {
+      threadId: 'thread-a',
+      expectedTurnId: 'turn-a',
+      input: [{ type: 'text', text: 'Which fruit?\nPear', text_elements: [] }],
+    });
+    queue.clear(); // Codex can end the turn before returning the steering acknowledgement.
+    return { turnId: 'turn-a' };
+  };
+  assert.equal(await queue.answer(answer), true);
+  assert.deepEqual(receipts, [true]);
+  assert.equal(await queue.answer(answer), false);
+  assert.equal(tokens.length, 1);
+});
+
 test('only the operator can answer the matching live execution once; refresh, redaction, optional questions and stop', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'codex-status-questions-'));
   copyFileSync('tests/fixtures/fake-codex.cjs', join(dir, 'codex'));
@@ -176,6 +215,56 @@ test('only the operator can answer the matching live execution once; refresh, re
       (await submit(ids[1], { ...body, token: other.questionControl!.token })).statusCode,
       409,
     );
+    for (const mode of ['LIVE', 'ENDED', 'PROSE']) {
+      const id = randomUUID();
+      ids.push(id);
+      const launch = await pc.app.inject({
+        method: 'POST',
+        url: '/api/executions',
+        headers,
+        payload: {
+          id,
+          mode: 'new',
+          cwd: dir,
+          skipGitRepoCheck: true,
+          title: 'Async ' + mode,
+          prompt: 'ASYNC_CHOICE_' + mode,
+        },
+      });
+      assert.equal(launch.statusCode, 200);
+      const found = (
+        await waitFor((all) =>
+          all.some(
+            (t) =>
+              t.title === 'Async ' + mode &&
+              (mode === 'LIVE' ? !!t.questionControl : t.status === 'review'),
+          ),
+        )
+      ).find((t) => t.title === 'Async ' + mode)!;
+      if (mode === 'LIVE') {
+        assert.equal(found.status, 'running');
+        const q = found.questionControl!;
+        assert.equal(q.blocking, false);
+        assert.deepEqual(
+          q.questions[0].options?.map((o) => o.label),
+          ['Apple', 'Pear'],
+        );
+        const submission = { token: q.token, answers: [{ option: 1 }] };
+        assert.equal((await submit(id, submission)).statusCode, 200);
+        const ended = (
+          await waitFor((all) => all.some((t) => t.id === found.id && t.status === 'review'))
+        ).find((t) => t.id === found.id)!;
+        assert.equal(ended.latestProgress, 'Received Pear');
+        assert.equal(ended.replyQuestion, undefined);
+        assert.equal((await submit(id, submission)).statusCode, 409);
+      } else {
+        assert.equal(found.questionControl, undefined);
+        assert.deepEqual(
+          found.replyQuestion?.questions[0]?.options,
+          mode === 'ENDED' ? ['Apple', 'Pear'] : undefined,
+        );
+      }
+    }
   } finally {
     await Promise.all(ids.map(stop));
     process.env.PATH = originalPath;

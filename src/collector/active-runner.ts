@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { basename } from 'node:path';
 import { RunQuestions } from './run-questions.js';
-import { questionAnswer } from '../shared/questions.js';
+import { messageQuestionSchema, questionAnswer } from '../shared/questions.js';
 import { ActiveSessionRpc, codexEnvironment } from './app-server.js';
 import { sanitize } from './redact.js';
 import { Spool } from './spool.js';
@@ -89,6 +89,19 @@ function appServerEvent(
     const item = p.item;
     if (!item || typeof item !== 'object') return [];
     if (item.type === 'agentMessage' && method === 'item/completed') {
+      if (item.delivery === 'async' && item.questions?.length) {
+        const parsed = messageQuestionSchema.safeParse({
+          itemId: item.id,
+          questions: item.questions,
+        });
+        if (parsed.success)
+          return [
+            {
+              ...progressEvent(typeof item.text === 'string' ? item.text : '', redact),
+              messageQuestion: parsed.data,
+            },
+          ];
+      }
       if (planRunId) {
         const report = parsePlanReport(item.text, planRunId);
         if (report && !report.invalid) {
@@ -280,7 +293,12 @@ export async function runActive(options: {
         ),
       });
     else if (message.answered)
-      emit({ kind: 'notice', attention: true, text: 'Answer sent to Codex in this turn.' });
+      emit({
+        kind: 'notice',
+        attention: true,
+        text: 'Answer sent to Codex in this turn.',
+        answeredItemId: message.itemId,
+      });
     if (process.connected) process.send?.({ ...message, taskId }, () => {});
   });
   const parentDisconnected = () => questions.clear(true);
@@ -352,7 +370,27 @@ export async function runActive(options: {
       // A failed attempt is not the end of the task when an automatic retry follows.
       if (event.kind === 'turn-ended') continue;
       if (event.kind === 'plan' && event.milestones.length) sawPlan = true;
-      emit(event);
+      if (event.kind === 'progress' && event.messageQuestion) {
+        if (
+          params.threadId !== threadId ||
+          params.turnId !== turnId ||
+          !threadId ||
+          !turnId ||
+          stopRequested
+        )
+          continue;
+        const { messageQuestion, ...progress } = event;
+        if (process.connected && !questions.openMessage(messageQuestion, threadId, turnId)) {
+          spool.enqueue(taskId, progress);
+          continue;
+        }
+        // Validate the redacted copy against the spool's byte budget. Live choices retain their original values.
+        const saved = messageQuestionSchema.safeParse(sanitize(messageQuestion, redact));
+        spool.enqueue(
+          taskId,
+          saved.success ? { ...progress, messageQuestion: saved.data } : progress,
+        );
+      } else emit(event);
     }
   };
   let stopPromise: Promise<void> | undefined;

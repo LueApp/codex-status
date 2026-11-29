@@ -13,7 +13,7 @@ import { Markdown } from './Markdown.js';
 import { FoldingControls, useExchangeFolding } from './ExchangeFolding.js';
 import { RequestExchange } from './RequestExchange.js';
 import { taskExchanges } from './exchanges.js';
-import { QuestionForm } from './QuestionForm.js';
+import { TaskQuestions } from './QuestionForm.js';
 import { StopButton } from './StopButton.js';
 import { SteerButton, SteerForm } from './SteerButton.js';
 import { reviewAction } from './task-actions.js';
@@ -172,7 +172,7 @@ export function TaskCard({
   stale?: boolean;
   observedAt?: number;
   onOpen: () => void;
-  onFollowUp?: () => void;
+  onFollowUp?: (text?: string) => void;
   followUpReason?: string;
   review?: ReturnType<typeof reviewAction>;
   onReview?: () => void;
@@ -245,6 +245,11 @@ export function TaskCard({
           {t.latestProgress ?? 'Waiting for a meaningful progress update.'}
         </Markdown>
       </p>
+      <TaskQuestions
+        task={t}
+        canControlRun={canControlRun}
+        onFollowUp={followUpReason ? undefined : onFollowUp}
+      />
       <div
         className="milestones"
         title={
@@ -352,7 +357,7 @@ export function TaskCard({
           {onFollowUp && (
             <button
               className="follow-up-button"
-              onClick={onFollowUp}
+              onClick={() => onFollowUp()}
               disabled={!!followUpReason}
               title={followUpReason ?? 'Send another prompt in this session'}
             >
@@ -528,7 +533,7 @@ export function TaskDetail({
   task: Task;
   close: () => void;
   onRename?: (name: string) => void;
-  onFollowUp?: () => void;
+  onFollowUp?: (text?: string) => void;
   followUpReason?: string;
   review?: ReturnType<typeof reviewAction>;
   onReview?: () => void;
@@ -666,7 +671,11 @@ export function TaskDetail({
           <p>{task.objective}</p>
           {onFollowUp && (
             <div className="detail-follow-up">
-              <button className="follow-up-button" onClick={onFollowUp} disabled={!!followUpReason}>
+              <button
+                className="follow-up-button"
+                onClick={() => onFollowUp()}
+                disabled={!!followUpReason}
+              >
                 Follow up
               </button>
               <small>
@@ -704,9 +713,11 @@ export function TaskDetail({
               when it reconnects.
             </p>
           )}
-          {canControlRun && task.questionControl && (
-            <QuestionForm key={task.questionControl.token} control={task.questionControl} />
-          )}
+          <TaskQuestions
+            task={task}
+            canControlRun={canControlRun}
+            onFollowUp={followUpReason ? undefined : onFollowUp}
+          />
           <section className="detail-summary">
             <span className="eyebrow">WHERE THINGS STAND</span>
             <h3>{task.stage}</h3>

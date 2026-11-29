@@ -507,11 +507,11 @@ function App() {
         setReviewBusy((current) => (current === task.id ? null : current));
     }
   };
-  const followUp = (task: Task) => {
+  const followUp = (task: Task, replyDraft?: string) => {
     const action = followUpAction(task, auth);
     if (!action || action.reason || !task.threadId) return;
     setSelected(null);
-    setLaunch(taskResumeTarget(task));
+    setLaunch(taskResumeTarget(task, replyDraft));
   };
   return (
     <>
@@ -874,7 +874,9 @@ function App() {
                           now={now}
                           timeout={timeout}
                           onOpen={() => setSelected(t.id)}
-                          onFollowUp={followUpAction(t, auth) ? () => followUp(t) : undefined}
+                          onFollowUp={
+                            followUpAction(t, auth) ? (text) => followUp(t, text) : undefined
+                          }
                           followUpReason={followUpAction(t, auth)?.reason}
                           canStop={auth.canExecute}
                           canPasteFilePaths={auth.canPasteFilePaths}
@@ -1106,7 +1108,7 @@ function App() {
                     : undefined
                 }
                 close={() => setSelected(null)}
-                onFollowUp={selectedFollowUp ? () => followUp(selectedTask) : undefined}
+                onFollowUp={selectedFollowUp ? (text) => followUp(selectedTask, text) : undefined}
                 followUpReason={selectedFollowUp?.reason}
                 reviewError={reviewError?.taskId === selectedTask.id ? reviewError.text : undefined}
                 canStop={auth.canExecute}
