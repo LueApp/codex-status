@@ -1549,30 +1549,120 @@ pre.command {
   color: #668d72;
   font-size: 11px;
 }
-.detail-title-row {
+.detail-title-row,
+.session-title-actions {
   display: flex;
-  gap: 12px;
-  align-items: baseline;
-  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.detail-title-row {
+  margin: 8px 0 12px;
 }
 .detail-title-row h2 {
   min-width: 0;
+  margin: 0;
   overflow-wrap: anywhere;
 }
-.detail-title-row button {
-  color: #50725b;
-  font-size: 13px;
+.rename-trigger {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 9px;
+  border: 1px solid #d8e3dd;
+  border-radius: 6px;
+  background: #fff;
+  color: #45695a;
+  font-size: 12px;
+  font-weight: 550;
+}
+.rename-trigger:hover:enabled,
+.rename-actions button:hover:enabled {
+  background: #eef5f1;
+}
+.session-title-actions:has(.session-rename) {
+  flex: 1;
+}
+.session-title-actions:has(.session-rename) > .session-name {
+  display: none;
+}
+/* Keep the dialog's accessible name while the editor occupies the title row. */
+.detail-title-row:has(.session-rename) > h2 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 .session-rename {
+  width: 100%;
+  max-width: 620px;
+  min-width: 0;
+  container-type: inline-size;
+}
+.session-rename label {
+  display: block;
+  margin-bottom: 6px;
+  color: #465b52;
+  font-size: 12px;
+  font-weight: 600;
+}
+.rename-controls,
+.rename-actions {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
-  max-width: 100%;
 }
-.session-rename input {
+.rename-controls input {
+  flex: 1;
   min-width: 0;
-  max-width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid #a5b9ae;
+  border-radius: 7px;
+  background: #fff;
+  color: #23352f;
+  font-size: 16px;
+}
+.rename-controls input:focus {
+  border-color: var(--teal);
+  outline: 2px solid #c9e3da;
+  outline-offset: 1px;
+}
+.rename-actions button {
+  min-height: 40px;
+  padding: 0 13px;
+  border-radius: 7px;
+  color: #486055;
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.rename-actions .rename-save {
+  background: var(--teal);
+  color: #fff;
+}
+.rename-actions .rename-save:hover:enabled {
+  background: #206651;
+}
+.rename-error {
+  display: block;
+  margin-top: 6px;
+  color: #963e32;
+  font-size: 13px;
+}
+@container (max-width: 440px) {
+  .rename-controls {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .rename-controls input {
+    flex: none;
+  }
+  .rename-actions {
+    justify-content: flex-end;
+  }
 }
 .session-refresh,
 .history-toolbar button {

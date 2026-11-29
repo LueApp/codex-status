@@ -416,6 +416,25 @@ try {
   const details = page.getByRole('dialog');
   await details.getByRole('button', { name: 'Rename', exact: true }).click();
   await expect(details.getByLabel('Session name')).toHaveValue('Overview follow-up task');
+  const renameEditor = details.locator('.session-rename');
+  const nameInput = details.getByLabel('Session name');
+  const longTitle =
+    'Investigate collector reconnects and verify the saved session title after restarting the dashboard';
+  await nameInput.fill(longTitle);
+  await details.locator('.detail-header').screenshot({ path: 'artifacts/rename-desktop.png' });
+  const desktopSize = page.viewportSize()!;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await details.locator('.detail-header').screenshot({ path: 'artifacts/rename-mobile.png' });
+  await expect(nameInput).toBeFocused();
+  expect(await renameEditor.evaluate((form) => form.scrollWidth <= form.clientWidth)).toBe(true);
+  const field = (await nameInput.boundingBox())!;
+  const save = (await details.getByRole('button', { name: 'Save name' }).boundingBox())!;
+  expect(save.y).toBeGreaterThanOrEqual(field.y + field.height);
+  await nameInput.press('Escape');
+  await expect(details.getByRole('button', { name: 'Rename', exact: true })).toBeFocused();
+  await expect(details.getByRole('heading', { name: 'Overview follow-up task' })).toBeVisible();
+  await page.setViewportSize(desktopSize);
+  await details.getByRole('button', { name: 'Rename', exact: true }).click();
   await details.getByLabel('Session name').fill('Review from Overview');
   await details.getByRole('button', { name: 'Save name' }).click();
   await expect(details.getByRole('heading', { name: 'Review from Overview' })).toBeVisible();

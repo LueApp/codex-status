@@ -277,9 +277,18 @@ export function Sessions({
         {page?.sessions.map((s) => (
           <article key={`${s.collectorId}:${s.id}`} className="session-row">
             <div className="session-row-top">
-              <button className="session-name" onClick={() => setSelected(s)}>
-                {s.title}
-              </button>
+              <div className="session-title-actions">
+                <button className="session-name" onClick={() => setSelected(s)}>
+                  {s.title}
+                </button>
+                {page.canRename && (
+                  <RenameSession
+                    disabled={loading}
+                    session={s}
+                    onSaved={() => setRefresh((v) => v + 1)}
+                  />
+                )}
+              </div>
               <span className="badge">
                 {s.archived ? 'Archived' : s.monitoredTaskId ? 'Monitored' : 'Saved'}
               </span>
@@ -298,13 +307,6 @@ export function Sessions({
               </span>
               <span>{s.source}</span>
               <time>Updated {new Date(s.updatedAt).toLocaleString()}</time>
-              {page.canRename && (
-                <RenameSession
-                  disabled={loading}
-                  session={s}
-                  onSaved={() => setRefresh((v) => v + 1)}
-                />
-              )}
               <button onClick={() => setSelected(s)}>View session →</button>
               {onResume && s.collectorId === executionCollectorId && (
                 <button
