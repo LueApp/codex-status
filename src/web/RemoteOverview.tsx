@@ -10,6 +10,7 @@ import {
 } from './remote-account.js';
 import { pollAccount } from './account-polling.js';
 import { ApiProvider } from './ApiContext.js';
+import { EnrollmentButton } from './CoordinationPanel.js';
 import { remoteApiClient, localMachineClient, type ApiClient } from './api-client.js';
 import { directClient } from './transport.js';
 import { localMachineAddresses } from './local-machines.js';
@@ -676,6 +677,14 @@ export function RemoteOverview({
                     {machine.connection === 'local' ? 'Local connection' : 'Remote connection'}
                   </small>
                   <span>{error ? 'Connection not verified' : (machine.error ?? 'Online')}</span>
+                  {section === 'tasks' && machine.auth?.canCoordinate && (
+                    <ApiProvider
+                      key={`${overview!.user.id}:${clientFor(machine).connectionScope()}`}
+                      value={clientFor(machine)}
+                    >
+                      <EnrollmentButton machine={machine.name} />
+                    </ApiProvider>
+                  )}
                   {machine.auth?.canExecute && (
                     <button
                       disabled={!clientFor(machine).isAvailable()}

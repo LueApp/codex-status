@@ -308,4 +308,4 @@ Docker/Compose remain available for an independent central monitoring service be
 
 ## Coordinating existing Codex conversations
 
-On service 0.17.0 or later, open **Machines → Conversation coordination** to enroll existing native threads on one machine. The coordinator can queue assignments and receive worker reports while the browser is closed. The operator guide includes installation, the participant helper commands, the reporting contract and a status-only smoke test. [Conversation coordination](docs/coordination.md)
+Open **Overview → Manage enrollment** to enroll existing Codex threads on one machine. In **All PCs**, choose **Manage enrollment on [PC name]**. The direct dashboard also offers enrollment under **Machines → Conversation coordination**. Coordination requires service 0.17.0 or later. The coordinator can queue assignments and receive worker reports while the browser is closed. The operator guide includes installation, the participant helper commands, the reporting contract and a status-only smoke test. [Conversation coordination](docs/coordination.md)

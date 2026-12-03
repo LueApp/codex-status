@@ -112,6 +112,7 @@ try {
   await isolated.getByRole('button', { name: 'Open PC A', exact: true }).click();
   const badge = isolated.locator('.remote-task:visible .connection').first();
   await expect(badge).toHaveText('Collector online');
+  await expect(isolated.getByRole('button', { name: /Manage enrollment/ })).toHaveCount(0);
   expect(counts[1]).toBe(0);
   const singleReads = counts[0];
   await isolated.getByRole('combobox', { name: 'Workspace', exact: true }).selectOption('all');

@@ -392,6 +392,19 @@
   font-size: 11px;
   margin-right: 24px;
 }
+.page-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 24px 0 auto;
+}
+.page-actions .new-task-button {
+  margin: 0;
+}
+.enrollment-dialog .coordination-panel {
+  border: 0;
+}
 .run-dialog {
   height: auto;
   max-height: 92dvh;
@@ -593,6 +606,12 @@
   }
   .page-heading {
     gap: 12px;
+  }
+  .page-heading:has(.page-actions) {
+    flex-wrap: wrap;
+  }
+  .page-actions {
+    margin: 0;
   }
   .run-form {
     padding: 16px 19px;

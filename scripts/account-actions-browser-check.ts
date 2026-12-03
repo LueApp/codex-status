@@ -163,6 +163,14 @@ try {
   await page.getByLabel('Dashboard password', { exact: true }).fill(a.password);
   await page.getByRole('button', { name: 'Open dashboard', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
+  const enrollment = page.getByRole('dialog', { name: 'Conversation enrollment' });
+  const localEnrollment = page.getByRole('button', { name: 'Manage enrollment', exact: true });
+  await localEnrollment.click();
+  await expect(enrollment).toContainText('Local connection');
+  await expect(enrollment.getByLabel('Coordination role for ' + sessionId)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(enrollment).toHaveCount(0);
+  await expect(localEnrollment).toBeFocused();
   await page.evaluate((address) => {
     const saved = JSON.parse(localStorage.getItem('codex-status-connections') ?? '[]');
     localStorage.setItem(
@@ -518,9 +526,81 @@ try {
       await page.getByRole('button', { name: 'Close run form', exact: true }).click();
     }
   }
+  // Enroll two existing fixture threads on PC B through the phone-sized All PCs overview.
+  const threads = [randomUUID(), randomUUID()];
+  const executionCount = () =>
+    b.pc.store.db.prepare('SELECT count(*) AS n FROM executions').get()!.n;
+  for (const thread of threads) {
+    const id = randomUUID();
+    const response = await post(
+      relay.origin,
+      `/remote/machines/${b.id}/api/executions`,
+      {
+        id,
+        mode: 'resume',
+        sessionId: thread,
+        cwd: b.cwd,
+        prompt: 'Record fixture settings',
+        model: 'fixture-model',
+        sandbox: 'read-only',
+      },
+      cookie,
+    );
+    expect(response.status).toBe(200);
+    await until(
+      () =>
+        b.pc.store.db
+          .prepare("SELECT json_extract(json,'$.status') AS status FROM executions WHERE id=?")
+          .get(id)?.status === 'ended',
+      'Enrollment fixture did not finish',
+    );
+  }
+  const beforeEnrollment = executionCount();
+  const workspace = page.getByRole('combobox', { name: 'Workspace', exact: true });
+  const manageB = page.getByRole('button', { name: 'Manage enrollment on PC B', exact: true });
+  await manageB.click();
+  await expect(enrollment).toContainText('PC B · Remote connection');
+  for (const [i, thread] of threads.entries()) {
+    await enrollment
+      .getByLabel('Coordination role for ' + thread)
+      .selectOption(i ? 'worker' : 'coordinator');
+  }
+  await enrollment.getByRole('checkbox').check();
+  await enrollment.getByRole('button', { name: 'Enroll selected conversations' }).click();
+  await expect(enrollment.getByRole('button', { name: 'Copy session A setup' })).toBeVisible();
+  await enrollment.getByRole('button', { name: 'Pause dispatch' }).click();
+  await expect(enrollment).toContainText('Dispatch paused');
+  await enrollment.getByRole('button', { name: 'Close enrollment' }).click();
+  await page.getByRole('button', { name: 'Manage enrollment on Office PC' }).click();
+  await expect(enrollment).toContainText('Office PC · Local connection');
+  await expect(
+    enrollment.getByRole('button', { name: 'Enroll selected conversations' }),
+  ).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await workspace.selectOption('remote:' + b.id);
+  await manageB.click();
+  await enrollment.getByRole('button', { name: 'Resume dispatch' }).click();
+  await expect(enrollment).toContainText('Dispatch enabled');
+  page.once('dialog', (dialog) => dialog.accept());
+  await enrollment.getByRole('button', { name: 'Revoke group' }).click();
+  await expect(
+    enrollment.getByRole('button', { name: 'Enroll selected conversations' }),
+  ).toBeVisible();
+  await enrollment.getByRole('button', { name: 'Close enrollment' }).click();
+  expect(executionCount()).toBe(beforeEnrollment);
+  expect(
+    calls
+      .filter((call) => call.url.includes('/api/coordination/'))
+      .map((call) => [call.url, call.body.op]),
+  ).toEqual(
+    ['enroll', 'pause', 'resume', 'revoke'].map((op) => [
+      `${relay.origin}/remote/machines/${b.id}/api/coordination/${op === 'enroll' ? 'enroll' : 'manage'}`,
+      op === 'enroll' ? undefined : op,
+    ]),
+  );
   expect(errors).toEqual([]);
   console.log(
-    'Workspace/actions PASS: local/all/individual PC switching, Back/Forward, failed switch rollback, management return, task/session filters and draft retention, PC-specific images, simultaneous live drafts, steering/stopping identical execution IDs, reply/upload/settings routing, offline draft recovery, Done/Reopen, new tasks, saved sessions, and responsive layout. Real local relay/backends; Codex is a fixture.',
+    'Workspace/actions PASS: local/all/individual PC switching and scoped enrollment, Back/Forward, failed switch rollback, management return, task/session filters and draft retention, PC-specific images, simultaneous live drafts, steering/stopping identical execution IDs, reply/upload/settings routing, offline draft recovery, Done/Reopen, new tasks, saved sessions, and responsive layout. Real local relay/backends; Codex is a fixture.',
   );
 } finally {
   clearInterval(collector);

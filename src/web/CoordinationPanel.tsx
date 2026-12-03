@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   coordinatorSetup,
   type GroupView,
@@ -9,7 +10,70 @@ import { useApiClient } from './ApiContext.js';
 import { CopyButton } from './CopyButton.js';
 type Candidate = { thread: string; title: string; profile?: Profile; issue?: string };
 
-export function CoordinationPanel() {
+export function EnrollmentButton({ machine }: { machine?: string }) {
+  const client = useApiClient();
+  const [open, setOpen] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const title = useId();
+  const available = client.isAvailable();
+  useLayoutEffect(() => {
+    if (!open) return;
+    const element = dialog.current!;
+    element.showModal();
+    return () => element.close();
+  }, [open]);
+  function close() {
+    dialog.current?.close();
+    setOpen(false);
+  }
+
+  return (
+    <>
+      <button
+        className={machine ? undefined : 'browse-button'}
+        aria-haspopup="dialog"
+        disabled={!available}
+        onClick={() => setOpen(true)}
+      >
+        {machine ? `Manage enrollment on ${machine}` : 'Manage enrollment'}
+      </button>
+      {open &&
+        createPortal(
+          <dialog
+            ref={dialog}
+            aria-labelledby={title}
+            className="task-dialog run-dialog enrollment-dialog"
+            onCancel={(event) => {
+              event.preventDefault();
+              close();
+            }}
+          >
+            <div className="detail-shell">
+              <header className="detail-header">
+                <div className="detail-top">
+                  <h2 id={title}>Conversation enrollment</h2>
+                  <button className="icon-button" aria-label="Close enrollment" onClick={close}>
+                    ✕
+                  </button>
+                </div>
+                <p>{client.connectionLabel}</p>
+              </header>
+              <div className="detail-body">
+                {available ? (
+                  <CoordinationPanel showHeading={false} />
+                ) : (
+                  <p className="warning">Reconnect to this PC to manage enrollment.</p>
+                )}
+              </div>
+            </div>
+          </dialog>,
+          document.body,
+        )}
+    </>
+  );
+}
+
+export function CoordinationPanel({ showHeading = true }: { showHeading?: boolean }) {
   const { api } = useApiClient();
   const [view, setView] = useState<GroupView | null>(null),
     [candidates, setCandidates] = useState<Candidate[]>([]);
@@ -73,7 +137,7 @@ export function CoordinationPanel() {
   );
   return (
     <article className="info-card coordination-panel">
-      <h2>Conversation coordination</h2>
+      {showHeading && <h2>Conversation coordination</h2>}
       {error && (
         <p className="warning" role="alert">
           {error}

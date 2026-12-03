@@ -1,4 +1,4 @@
-import { CoordinationPanel } from './CoordinationPanel.js';
+import { CoordinationPanel, EnrollmentButton } from './CoordinationPanel.js';
 import React, { Activity, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -679,10 +679,17 @@ function App() {
                             : 'Launch locally. Follow along from anywhere.'}
                     </p>
                   </div>
-                  {auth.canExecute && (
-                    <button className="new-task-button" onClick={() => setLaunch({})}>
-                      + New task
-                    </button>
+                  {(auth.canExecute || (section === 'tasks' && auth.canCoordinate)) && (
+                    <div className="page-actions">
+                      {section === 'tasks' && auth.canCoordinate && (
+                        <EnrollmentButton key={displayClient.connectionScope()} />
+                      )}
+                      {auth.canExecute && (
+                        <button className="new-task-button" onClick={() => setLaunch({})}>
+                          + New task
+                        </button>
+                      )}
+                    </div>
                   )}
                   <div className="date-label">
                     {new Date(now).toLocaleDateString(undefined, {
