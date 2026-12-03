@@ -3092,3 +3092,89 @@ pre.command {
 .enrollment-form > div + div {
   margin-top: 12px;
 }
+
+.coordination-group {
+  grid-column: 1 / -1;
+  min-width: 0;
+  container-type: inline-size;
+  border: 1px solid #ccdcd2;
+  border-radius: 12px;
+  padding: clamp(10px, 2vw, 20px);
+  background: #f1f5f2;
+}
+.coordination-group-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  margin-bottom: 12px;
+}
+.coordination-group-title span,
+.participant-role {
+  font-size: 11px;
+  font-weight: 600;
+  color: #426650;
+}
+.participant-role {
+  text-transform: capitalize;
+}
+.coordination-group-title h3 {
+  margin: 0;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.coordination-group-cards,
+.group-participants {
+  display: grid;
+  gap: 12px;
+  align-items: start;
+  grid-template-columns: minmax(0, 1fr);
+}
+.group-participants[hidden],
+.group-lead[hidden] {
+  display: none;
+}
+@container (min-width: 720px) {
+  .coordination-group-cards:has(.group-lead:not([hidden])):has(.group-participants:not([hidden])) {
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  }
+}
+.group-participants {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+}
+.participant-card {
+  --card-padding-inline: 15px;
+  min-height: auto;
+  padding-top: 12px;
+}
+.participant-card .card-top {
+  height: auto;
+  flex-wrap: wrap;
+}
+.participant-card .card-title {
+  margin: 6px 0;
+  font-size: 15px;
+}
+.participant-card .stage {
+  gap: 0;
+}
+.participant-card .stage .eyebrow {
+  display: none;
+}
+.participant-card .time-remaining {
+  margin: 6px 0 10px;
+}
+.participant-card .card-footer {
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-block: 8px;
+}
+.participant-card .card-actions {
+  flex-wrap: wrap;
+}
+.coordination-group .remote-task-origin {
+  display: flex;
+  flex-wrap: wrap;
+  padding: 3px 2px 6px;
+  font-size: 10px;
+}

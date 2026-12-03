@@ -24,6 +24,7 @@ import {
 import { recoverAuthentication } from './auth-recovery.js';
 import { Landing } from './Landing.js';
 import { RemotePanel } from './RemoteControl.js';
+import { GroupedTasks, withGroupContext } from './GroupedTasks.js';
 import { Icon, duration, TaskCard, TaskDetail } from './TaskViews.js';
 import { RemoteOverview } from './RemoteOverview.js';
 import { accountApi, accountOverviewSelected, selectAccountOverview } from './remote-account.js';
@@ -426,15 +427,22 @@ function App() {
     const path = task.workingDirectory || task.project;
     locationCounts.set(path, (locationCounts.get(path) ?? 0) + 1);
   }
-  const list = viewTasks
-    .filter(
-      (t) =>
-        (!taskLocation || (t.workingDirectory || t.project) === taskLocation) &&
-        `${t.title} ${t.objective} ${t.project} ${t.machine} ${t.workingDirectory ?? ''}`
-          .toLowerCase()
-          .includes(query.toLowerCase()),
-    )
-    .sort(compareTaskAttention);
+  const list = viewTasks.filter(
+    (t) =>
+      (!taskLocation || (t.workingDirectory || t.project) === taskLocation) &&
+      `${t.title} ${t.objective} ${t.project} ${t.machine} ${t.workingDirectory ?? ''}`
+        .toLowerCase()
+        .includes(query.toLowerCase()),
+  );
+  const allCards = tasks
+    .map((task) => ({ task }))
+    .sort((a, b) => compareTaskAttention(a.task, b.task));
+  const matchedTasks = new Set(list);
+  const cards = withGroupContext(
+    allCards,
+    allCards.filter((e) => matchedTasks.has(e.task)),
+    view === 'active' && !query && !taskLocation,
+  );
   const selectedTask =
     tasks.find((t) => t.id === selected) ?? (openedTask?.id === selected ? openedTask : undefined);
   const selectedFollowUp = selectedTask ? followUpAction(selectedTask, auth) : null;
@@ -862,7 +870,7 @@ function App() {
                               : 'All monitored tasks'}
                       </span>
                       <span>
-                        {list.length} {list.length === 1 ? 'task' : 'tasks'} · latest attention
+                        {cards.length} {cards.length === 1 ? 'task' : 'tasks'} · latest attention
                         first
                       </span>
                     </div>
@@ -871,8 +879,10 @@ function App() {
                         Showing up to 500 tasks. Older tasks remain in the database.
                       </p>
                     )}
-                    <div className="task-grid">
-                      {list.map((t) => (
+                    <GroupedTasks
+                      entries={allCards}
+                      visible={new Set(cards)}
+                      render={({ task: t }) => (
                         <TaskCard
                           key={t.id}
                           task={t}
@@ -893,8 +903,8 @@ function App() {
                           onReview={() => void applyReview(t)}
                           reviewBusy={reviewBusy}
                         />
-                      ))}
-                    </div>
+                      )}
+                    />
                     {list.length === 0 && (
                       <div className="empty-state">
                         <span>
@@ -1109,6 +1119,7 @@ function App() {
             {selectedTask && (
               <TaskDetail
                 task={selectedTask}
+                now={now}
                 canCoordinate={auth.canCoordinate && selectedTask.collectorId === auth.collectorId}
                 onRename={
                   auth.canRenameSessions

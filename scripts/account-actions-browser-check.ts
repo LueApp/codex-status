@@ -663,6 +663,26 @@ try {
     timeout: 30000,
   });
   await expect(coordinatorCard.getByRole('button', { name: 'Done', exact: true })).toHaveCount(0);
+  const group = page.locator(`.coordination-group[data-group-id="${firstGroup}"]:visible`);
+  await expect(page.locator('.coordination-group:visible')).toHaveCount(2);
+  await expect(group.locator('[data-participant-role="coordinator"]')).toHaveCount(1);
+  await expect(group.locator('.participant-card[data-participant-role="worker"]')).toHaveCount(1);
+  await expect(group.locator('.participant-card[data-participant-role="integration"]')).toHaveCount(
+    1,
+  );
+  await expect(group.locator('.participant-card .milestones')).toHaveCount(0);
+  await expect(coordinatorCard.locator('.report-timing')).toContainText(
+    'ETA unavailable · 1 queued',
+  );
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    const bounds = await group.boundingBox();
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width + 1);
+    const lead = await group.locator('.group-lead .task-card').boundingBox();
+    const worker = await group.locator('.participant-card').first().boundingBox();
+    expect(worker!.height).toBeLessThan(lead!.height);
+    if (width === 390) expect(worker!.y).toBeGreaterThan(lead!.y);
+  }
   await page.getByRole('button', { name: /^Needs attention/ }).click();
   await expect(coordinatorCard).toBeHidden();
   await page.getByRole('button', { name: /^Active/ }).click();

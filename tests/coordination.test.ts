@@ -220,6 +220,156 @@ async function fixture(capacity: number, count: number) {
   };
 }
 test(
+  'coordinator ETA follows the assigned worker and integration turns, including queued revisions',
+  { timeout: 90000 },
+  async () => {
+    const f = await fixture(2, 3);
+    const spool = new Spool(f.config.execution.spoolPath);
+    const taskId = (thread: string) => spool.threadClaim(thread)!.task;
+    const snapshot = async () => {
+      for (let batch = spool.batch(); batch.length; batch = spool.batch()) {
+        f.server.store.ingest('local', batch);
+        spool.ack(batch.map((e) => e.id));
+      }
+      const res = await f.server.app.inject({ url: '/api/snapshot', headers: f.headers });
+      return res.json<Snapshot>().tasks;
+    };
+    const coordinator = async () => (await snapshot()).find((t) => t.threadId === f.A.thread)!;
+    try {
+      const [a, w, i] = f.ids;
+      await f.manage('pause');
+      spool.enqueue(taskId(w), { kind: 'progress', text: 'Time remaining: 9 hours' });
+      await f.call(f.A, ['submit', w, 'FEATURE', '1'], 'WAIT_FOR_STOP feature');
+      await f.call(f.A, ['submit', i, 'INTEGRATE', '1'], 'WAIT_FOR_STOP integration');
+      const queued = await coordinator();
+      assert.equal(queued.reportTiming?.queued, 2);
+      assert.equal(queued.reportTiming.earliest, 0);
+      const roster = await snapshot();
+      assert.deepEqual(
+        [a, w, i].map((thread) => roster.find((t) => t.threadId === thread)?.coordination),
+        ['coordinator', 'worker', 'integration'].map((role) => ({
+          group: f.view.group,
+          coordinator: a,
+          role,
+        })),
+      );
+      // Fill the dashboard between the coordinator and its older peers. The
+      // first group must still fit within the normal 500-task response.
+      const filler = {
+        ...queued,
+        threadId: null,
+        coordination: undefined,
+        reportTiming: undefined,
+      };
+      const save = f.server.store.db.prepare(
+        'INSERT INTO tasks(id,collector,created,json) VALUES(?,?,?,?)',
+      );
+      for (let n = 0; n < 500; n++) {
+        const id = randomUUID();
+        save.run(
+          id,
+          'history',
+          filler.startedAt,
+          JSON.stringify({
+            ...filler,
+            id,
+            collectorId: 'history',
+            attentionAt: '2090-01-01T00:00:00.000Z',
+          }),
+        );
+      }
+      const leadId = taskId(a);
+      const original = f.server.store.task(leadId)!;
+      const update = f.server.store.db.prepare('UPDATE tasks SET json=? WHERE id=?');
+      update.run(JSON.stringify({ ...original, attentionAt: '2091-01-01T00:00:00.000Z' }), leadId);
+      f.server.store.changed();
+      const truncated = await snapshot();
+      assert.equal(truncated.length, 500);
+      assert.equal(truncated.filter((t) => t.coordination?.group === f.view.group).length, 3);
+      f.server.store.db.prepare("DELETE FROM tasks WHERE collector='history'").run();
+      update.run(JSON.stringify(original), leadId);
+      f.server.store.changed();
+      await f.manage('resume');
+      for (const name of ['FEATURE', 'INTEGRATE']) {
+        await until(() => {
+          const execution = f.event(name)?.execution;
+          return execution && f.rec(String(execution))?.turnStarted;
+        }, name + ' active');
+      }
+      assert.equal(
+        (await coordinator()).reportTiming?.missing,
+        2,
+        'previous turn estimate is cleared',
+      );
+      const stamp = Date.now();
+      const progress = (thread: string, value: string) =>
+        spool.enqueue(
+          taskId(thread),
+          { kind: 'progress', text: 'Time remaining: ' + value },
+          new Date(stamp).toISOString(),
+        );
+      progress(w, 'about 5–10 minutes');
+      progress(i, 'roughly 8–15 minutes, depending on checks');
+      const live = (await coordinator()).reportTiming!;
+      assert.deepEqual(live, {
+        pending: 2,
+        queued: 0,
+        missing: 0,
+        blocked: 0,
+        earliest: stamp + 8 * 60000,
+        latest: stamp + 15 * 60000,
+        firstExpiry: stamp + 10 * 60000,
+      });
+      // Cache invalidation also works on a single task read, outside a snapshot.
+      const detail = await f.server.app.inject({
+        url: '/api/tasks/' + taskId(a),
+        headers: f.headers,
+      });
+      assert.deepEqual(detail.json<Task>().reportTiming, live);
+      await f.manage('pause');
+      assert.deepEqual(
+        (await coordinator()).reportTiming,
+        live,
+        'pause leaves active estimates intact',
+      );
+      await f.call(f.A, ['submit', w, 'FEATURE', '2'], 'queued follow-up');
+      assert.equal((await coordinator()).reportTiming?.queued, 1);
+      await f.call(f.A, ['cancel', 'FEATURE', '2']);
+      progress(w, 'unknown — next checkpoint in 1 min');
+      assert.equal((await coordinator()).reportTiming?.missing, 1);
+      spool.enqueue(taskId(i), { kind: 'input', text: 'Choose a configuration' });
+      const incomplete = (await coordinator()).reportTiming!;
+      assert.equal(incomplete.blocked, 1);
+      assert.equal(incomplete.missing, 1);
+      await f.call(
+        f.W,
+        ['report', 'FEATURE', '1'],
+        JSON.stringify({
+          status: 'result',
+          behavior: 'fixture report',
+          branch: 'none',
+          worktree: 'none',
+          commit: null,
+          tests: 'fixture',
+          evidence: 'fixture',
+          dependencies: 'none',
+          blockers: 'none',
+        }),
+      );
+      const returned = await coordinator();
+      assert.equal(returned.status, 'worker_update_queued');
+      assert.equal(returned.reportTiming?.pending, 1);
+      assert.equal(returned.reportTiming?.missing, 0);
+      await f.manage('revoke');
+      assert.ok((await snapshot()).every((t) => !t.coordination && !t.reportTiming));
+    } finally {
+      await f.close();
+      spool.close();
+    }
+  },
+);
+
+test(
   'upgrade an enrolled service, isolate two groups and publish coordinator waits through the task API',
   { timeout: 90000 },
   async () => {

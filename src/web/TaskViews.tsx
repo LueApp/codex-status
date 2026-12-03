@@ -1,3 +1,4 @@
+import { formatReportTiming } from '../shared/time-remaining.js';
 import { ThreadIdentity } from './ThreadIdentity.js';
 import { EnrollmentButton } from './CoordinationPanel.js';
 import { RenameSession } from './RenameSession.js';
@@ -191,18 +192,23 @@ export function TaskCard({
   const completed = t.milestones?.filter((m) => m.completed) ?? [];
   const remaining = t.milestones?.filter((m) => !m.completed) ?? [];
   const [liveInputOpen, setLiveInputOpen] = useState(false);
+  const compact = !!t.coordination && t.coordination.role !== 'coordinator';
   const canControlRun = !!canStop && hasActiveExecution(t);
   return (
     <article
-      className={`task-card ${t.status === 'needs_input' ? 'attention-card' : ''} ${liveInputOpen ? 'live-input-expanded' : ''}`}
+      data-participant-role={t.coordination?.role}
+      className={`task-card ${compact ? 'participant-card' : ''} ${t.status === 'needs_input' ? 'attention-card' : ''} ${liveInputOpen ? 'live-input-expanded' : ''}`}
       data-task-id={t.id}
     >
       <div className="card-top">
-        <div
-          className={`project-icon ${t.project.length % 3 === 0 ? 'lavender' : t.project.length % 3 === 1 ? 'blue' : ''}`}
-        >
-          <Icon name="terminal" size={19} />
-        </div>
+        {t.coordination && <span className="participant-role">{t.coordination.role}</span>}
+        {!compact && (
+          <div
+            className={`project-icon ${t.project.length % 3 === 0 ? 'lavender' : t.project.length % 3 === 1 ? 'blue' : ''}`}
+          >
+            <Icon name="terminal" size={19} />
+          </div>
+        )}
         <span className="project-name">{t.project}</span>
         {t.demo && <span className="demo-label">DEMO</span>}
         <Badge status={t.status} />
@@ -210,130 +216,152 @@ export function TaskCard({
       <button className="card-title" onClick={onOpen} disabled={openDisabled}>
         {t.title}
       </button>
-      <p className="objective" title={t.objective}>
-        {t.objective}
-      </p>
-      <p className="model-summary" title={settingsSummary(t.modelSettings)}>
-        {settingsSummary(t.modelSettings)}
-      </p>
+      {!compact && (
+        <>
+          <p className="objective" title={t.objective}>
+            {t.objective}
+          </p>
+          <p className="model-summary" title={settingsSummary(t.modelSettings)}>
+            {settingsSummary(t.modelSettings)}
+          </p>
+        </>
+      )}
       <div className="stage">
         <span className="eyebrow">CURRENT STAGE</span>
         <strong title={t.stage}>{t.stage}</strong>
       </div>
-      <div
-        className="time-remaining"
-        title={
-          t.timeRemainingAt
-            ? `Codex reported this at ${new Date(t.timeRemainingAt).toLocaleString()}`
-            : 'Codex has not reported a time assessment for this run'
-        }
-      >
-        <span>TIME REMAINING · CODEX REPORT</span>
-        <strong>{t.timeRemaining ?? 'Not reported yet'}</strong>
-        {t.nextCheckpointIn && (
-          <div
-            className="next-checkpoint"
-            title={
-              t.nextCheckpointAt
-                ? `Codex reported this at ${new Date(t.nextCheckpointAt).toLocaleString()}`
-                : undefined
-            }
-          >
-            <span>NEXT CHECKPOINT IN · CODEX REPORT</span>
-            <strong>{t.nextCheckpointIn}</strong>
-          </div>
-        )}
-      </div>
-      <p className="progress-text" title={t.latestProgress ?? undefined}>
-        <Markdown inline>
-          {t.latestProgress ?? 'Waiting for a meaningful progress update.'}
-        </Markdown>
-      </p>
+      {t.reportTiming ? (
+        <div className="time-remaining report-timing">
+          <span>
+            {t.reportTiming.pending ? 'TIME TO WORKER REPORTS' : 'WORKER REPORT DELIVERY'}
+          </span>
+          <strong>{formatReportTiming(t.reportTiming, now)}</strong>
+        </div>
+      ) : (
+        <div
+          className="time-remaining"
+          title={
+            t.timeRemainingAt
+              ? `Codex reported this at ${new Date(t.timeRemainingAt).toLocaleString()}`
+              : 'Codex has not reported a time assessment for this run'
+          }
+        >
+          <span>TIME REMAINING · CODEX REPORT</span>
+          <strong>{t.timeRemaining ?? 'Not reported yet'}</strong>
+          {!compact && t.nextCheckpointIn && (
+            <div
+              className="next-checkpoint"
+              title={
+                t.nextCheckpointAt
+                  ? `Codex reported this at ${new Date(t.nextCheckpointAt).toLocaleString()}`
+                  : undefined
+              }
+            >
+              <span>NEXT CHECKPOINT IN · CODEX REPORT</span>
+              <strong>{t.nextCheckpointIn}</strong>
+            </div>
+          )}
+        </div>
+      )}
+      {!compact && !t.reportTiming && (
+        <p className="progress-text" title={t.latestProgress ?? undefined}>
+          <Markdown inline>
+            {t.latestProgress ?? 'Waiting for a meaningful progress update.'}
+          </Markdown>
+        </p>
+      )}
       <TaskQuestions
         task={t}
         canControlRun={canControlRun}
         onFollowUp={followUpReason ? undefined : onFollowUp}
       />
-      <div
-        className="milestones"
-        title={
-          t.demo
-            ? 'Example plan from demo data'
-            : t.planSource === 'message'
-              ? 'Milestones reported by Codex through structured progress messages'
-              : 'Milestones are provided by Codex’s native plan'
-        }
-      >
-        {t.milestones ? (
-          <>
-            <span className="milestone-count">
-              <Icon name="check" size={14} />
-              {completed.length} completed <span>·</span> {remaining.length} remaining
-            </span>
-            {completed.length > 0 && (
-              <p title={completed.at(-1)!.text}>Done: {completed.at(-1)!.text}</p>
+      {!compact && (
+        <>
+          <div
+            className="milestones"
+            title={
+              t.demo
+                ? 'Example plan from demo data'
+                : t.planSource === 'message'
+                  ? 'Milestones reported by Codex through structured progress messages'
+                  : 'Milestones are provided by Codex’s native plan'
+            }
+          >
+            {t.milestones ? (
+              <>
+                <span className="milestone-count">
+                  <Icon name="check" size={14} />
+                  {completed.length} completed <span>·</span> {remaining.length} remaining
+                </span>
+                {completed.length > 0 && (
+                  <p title={completed.at(-1)!.text}>Done: {completed.at(-1)!.text}</p>
+                )}
+                <p
+                  title={[
+                    ...completed.map((m) => `Done: ${m.text}`),
+                    ...remaining.map((m) => `Remaining: ${m.text}`),
+                  ].join('\n')}
+                >
+                  {remaining[0]
+                    ? `Next: ${remaining[0].text}`
+                    : 'All provided milestones are marked complete.'}
+                </p>
+              </>
+            ) : (
+              <>
+                <span className="muted">
+                  {t.progressRequested && t.status === 'running'
+                    ? 'Plan requested · waiting for Codex'
+                    : 'Milestones not provided'}
+                </span>
+                <p>
+                  {t.progressRequested && t.status !== 'running'
+                    ? 'Codex did not provide a structured plan.'
+                    : 'No milestone report available.'}
+                </p>
+              </>
             )}
-            <p
-              title={[
-                ...completed.map((m) => `Done: ${m.text}`),
-                ...remaining.map((m) => `Remaining: ${m.text}`),
-              ].join('\n')}
-            >
-              {remaining[0]
-                ? `Next: ${remaining[0].text}`
-                : 'All provided milestones are marked complete.'}
+          </div>
+          <div className={`input-strip ${t.input ? 'requested' : ''}`}>
+            {t.input ? (
+              <>
+                <Icon name="alert" size={15} />
+                <span title={t.input}>{t.input}</span>
+              </>
+            ) : (
+              <>
+                <span className="small-circle" />
+                <span>Input request: not reported</span>
+              </>
+            )}
+          </div>
+          {(t.status === 'completed' || t.validation) && (
+            <p className="result-line" title={t.validation ?? t.outcome ?? ''}>
+              {t.validation
+                ? `Validation: ${t.validation}`
+                : `Outcome: ${t.outcome ?? 'Not provided'}`}
             </p>
-          </>
-        ) : (
-          <>
-            <span className="muted">
-              {t.progressRequested && t.status === 'running'
-                ? 'Plan requested · waiting for Codex'
-                : 'Milestones not provided'}
+          )}
+          <div className="card-meta">
+            <span>
+              <Icon name="machine" size={13} />
+              {machineName ?? t.machine}
             </span>
-            <p>
-              {t.progressRequested && t.status !== 'running'
-                ? 'Codex did not provide a structured plan.'
-                : 'No milestone report available.'}
-            </p>
-          </>
-        )}
-      </div>
-      <div className={`input-strip ${t.input ? 'requested' : ''}`}>
-        {t.input ? (
-          <>
-            <Icon name="alert" size={15} />
-            <span title={t.input}>{t.input}</span>
-          </>
-        ) : (
-          <>
-            <span className="small-circle" />
-            <span>Input request: not reported</span>
-          </>
-        )}
-      </div>
-      {(t.status === 'completed' || t.validation) && (
-        <p className="result-line" title={t.validation ?? t.outcome ?? ''}>
-          {t.validation ? `Validation: ${t.validation}` : `Outcome: ${t.outcome ?? 'Not provided'}`}
-        </p>
+            {t.threadId && (
+              <span title="Cumulative total token usage reported by Codex">
+                Tokens:{' '}
+                {t.sessionTokenUsage == null ? 'Unavailable' : t.sessionTokenUsage.toLocaleString()}
+              </span>
+            )}
+            <span title="Time between launcher start and end; ongoing runs use the current time">
+              <Icon name="clock" size={13} />
+              {duration((t.endedAt ? Date.parse(t.endedAt) : now) - Date.parse(t.startedAt))}{' '}
+              elapsed
+            </span>
+            <span>{duration(now - Date.parse(t.activityAt))} since activity</span>
+          </div>
+        </>
       )}
-      <div className="card-meta">
-        <span>
-          <Icon name="machine" size={13} />
-          {machineName ?? t.machine}
-        </span>
-        {t.threadId && (
-          <span title="Cumulative total token usage reported by Codex">
-            Tokens:{' '}
-            {t.sessionTokenUsage == null ? 'Unavailable' : t.sessionTokenUsage.toLocaleString()}
-          </span>
-        )}
-        <span title="Time between launcher start and end; ongoing runs use the current time">
-          <Icon name="clock" size={13} />
-          {duration((t.endedAt ? Date.parse(t.endedAt) : now) - Date.parse(t.startedAt))} elapsed
-        </span>
-        <span>{duration(now - Date.parse(t.activityAt))} since activity</span>
-      </div>
       <footer className="card-footer">
         <Connection
           task={t}
@@ -523,6 +551,7 @@ function EventContent({ e }: { e: TaskEvent }) {
 }
 export function TaskDetail({
   task,
+  now,
   canCoordinate,
   close,
   onRename,
@@ -536,6 +565,7 @@ export function TaskDetail({
   canPasteFilePaths,
 }: {
   task: Task;
+  now: number;
   canCoordinate?: boolean;
   close: () => void;
   onRename?: (name: string) => void;
@@ -744,14 +774,27 @@ export function TaskDetail({
               Working directory: <code>{task.workingDirectory ?? 'Not provided'}</code>
             </p>
             <dl>
-              <dt>Time remaining (Codex report)</dt>
-              <dd>
-                {task.timeRemaining ?? 'Not reported for this run'}
-                {task.timeRemainingAt && (
-                  <small> · reported {new Date(task.timeRemainingAt).toLocaleString()}</small>
-                )}
-              </dd>
-              {task.nextCheckpointIn && (
+              {task.reportTiming ? (
+                <>
+                  <dt>
+                    {task.reportTiming.pending
+                      ? 'Time to worker reports'
+                      : 'Worker report delivery'}
+                  </dt>
+                  <dd>{formatReportTiming(task.reportTiming, now)}</dd>
+                </>
+              ) : (
+                <>
+                  <dt>Time remaining (Codex report)</dt>
+                  <dd>
+                    {task.timeRemaining ?? 'Not reported for this run'}
+                    {task.timeRemainingAt && (
+                      <small> · reported {new Date(task.timeRemainingAt).toLocaleString()}</small>
+                    )}
+                  </dd>
+                </>
+              )}
+              {!task.reportTiming && task.nextCheckpointIn && (
                 <>
                   <dt>Next checkpoint in (Codex report)</dt>
                   <dd>

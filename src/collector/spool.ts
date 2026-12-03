@@ -161,6 +161,15 @@ export class Spool {
     const owner = this.db.prepare('SELECT pid,identity FROM run_owners WHERE task=?').get(taskId);
     return !!owner && launcherIdentity(Number(owner.pid)) === owner.identity;
   }
+  taskIdsForThreads(threads: string[]) {
+    if (!threads.length) return new Map<string, string>();
+    const rows = this.db
+      .prepare(
+        `SELECT thread,task FROM run_threads WHERE thread IN (${threads.map(() => '?').join(',')})`,
+      )
+      .all(...threads) as { thread: string; task: string }[];
+    return new Map(rows.map(({ thread, task }) => [thread, task]));
+  }
   threadClaim(threadId: string) {
     const row = this.db
       .prepare('SELECT r.* FROM run_threads t JOIN runs r ON r.id=t.task WHERE t.thread=?')

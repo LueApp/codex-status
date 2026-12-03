@@ -1,3 +1,5 @@
+import type { Participant } from './coordination.js';
+import type { ReportTiming } from './time-remaining.js';
 import { messageQuestionSchema, type MessageQuestion, type QuestionControl } from './questions.js';
 import { z } from 'zod';
 import { runSettingsSchema, type RunSettings } from './models.js';
@@ -103,6 +105,8 @@ export function isCoordinationWait(status: Status) {
   return status === 'waiting_for_workers' || status === 'worker_update_queued';
 }
 export interface Task {
+  coordination?: { group: string; coordinator: string; role: Participant['role'] };
+  reportTiming?: ReportTiming;
   questionControl?: QuestionControl;
   replyQuestion?: MessageQuestion;
   stopControl?: { id: string; stopping: boolean };

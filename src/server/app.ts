@@ -124,7 +124,11 @@ export async function buildApp(config: AppConfig) {
   const displayTask = (task: Parameters<typeof sessions.displayTask>[0]) => displayTasks([task])[0];
   const snapshot = () => {
     const value = store.snapshot(timeout);
-    return { ...value, tasks: displayTasks(value.tasks) };
+    const tasks =
+      value.tasksTruncated && coordination
+        ? coordination.includeOverviewPeers(value.tasks)
+        : value.tasks;
+    return { ...value, tasks: displayTasks(tasks) };
   };
   let lastRevision = store.revision();
   const revisionTimer = setInterval(() => {

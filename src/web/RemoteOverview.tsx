@@ -14,6 +14,7 @@ import { EnrollmentButton } from './CoordinationPanel.js';
 import { remoteApiClient, localMachineClient, type ApiClient } from './api-client.js';
 import { directClient } from './transport.js';
 import { localMachineAddresses } from './local-machines.js';
+import { GroupedTasks, withGroupContext } from './GroupedTasks.js';
 import { Icon, TaskCard, TaskDetail } from './TaskViews.js';
 import { RunForm, taskResumeTarget, type ResumeTarget } from './RunForm.js';
 import { Sessions } from './Sessions.js';
@@ -311,6 +312,7 @@ export function RemoteOverview({
           !machine.receivedAt ||
           Date.now() - machine.receivedAt > snapshot.heartbeatTimeoutMs;
         return {
+          scope: machine.id,
           machine,
           task,
           collector,
@@ -360,10 +362,10 @@ export function RemoteOverview({
     const path = task.workingDirectory || task.project;
     locationCounts.set(path, (locationCounts.get(path) ?? 0) + 1);
   }
-  const visible = viewEntries.filter(
+  const matches = viewEntries.filter(
     ({ task }) => !taskLocation || (task.workingDirectory || task.project) === taskLocation,
   );
-  const visibleKeys = new Set(visible.map(({ machine, task }) => `${machine.id}:${task.id}`));
+  const visible = withGroupContext(entries, matches, view === 'active' && !query && !taskLocation);
   const selectedMachine = machines.find(
     (machine) => machine.id === selected?.machineId && machine.snapshot,
   );
@@ -765,46 +767,44 @@ export function RemoteOverview({
                   Each PC shows up to 500 tasks. Open that PC’s Sessions page for older history.
                 </p>
               )}
-              <div className="task-grid">
-                {allEntries.map(({ machine, task, collector, now, stale, observedAt, timeout }) => (
-                  <Activity
+              <GroupedTasks
+                entries={allEntries}
+                retainHidden
+                visible={new Set(visible)}
+                render={({ machine, task, collector, now, stale, observedAt, timeout }) => (
+                  <div
+                    className="remote-task"
                     key={`${machine.id}:${task.id}`}
-                    mode={visibleKeys.has(`${machine.id}:${task.id}`) ? 'visible' : 'hidden'}
+                    data-machine-id={machine.id}
                   >
-                    <div
-                      className="remote-task"
-                      key={`${machine.id}:${task.id}`}
-                      data-machine-id={machine.id}
-                    >
-                      <div className="remote-task-origin">
-                        <strong>{machine.name}</strong>
-                        <span>{machine.connection === 'local' ? 'Local' : 'Remote'}</span>
-                        {(error || machine.error) && (
-                          <span>
-                            {machine.error ?? 'Connection interrupted'} · Last received{' '}
-                            {machine.receivedAt
-                              ? new Date(machine.receivedAt).toLocaleTimeString()
-                              : 'unknown'}
-                          </span>
-                        )}
-                      </div>
-                      <ApiProvider value={clientFor(machine)}>
-                        <TaskCard
-                          task={{ ...task, machine: machine.name }}
-                          collector={collector}
-                          stale={stale}
-                          observedAt={observedAt}
-                          now={now}
-                          timeout={timeout}
-                          openDisabled={!clientFor(machine).isAvailable()}
-                          onOpen={() => void openTask(machine, task.id)}
-                          {...controls(machine, task)}
-                        />
-                      </ApiProvider>
+                    <div className="remote-task-origin">
+                      <strong>{machine.name}</strong>
+                      <span>{machine.connection === 'local' ? 'Local' : 'Remote'}</span>
+                      {(error || machine.error) && (
+                        <span>
+                          {machine.error ?? 'Connection interrupted'} · Last received{' '}
+                          {machine.receivedAt
+                            ? new Date(machine.receivedAt).toLocaleTimeString()
+                            : 'unknown'}
+                        </span>
+                      )}
                     </div>
-                  </Activity>
-                ))}
-              </div>
+                    <ApiProvider value={clientFor(machine)}>
+                      <TaskCard
+                        task={{ ...task, machine: machine.name }}
+                        collector={collector}
+                        stale={stale}
+                        observedAt={observedAt}
+                        now={now}
+                        timeout={timeout}
+                        openDisabled={!clientFor(machine).isAvailable()}
+                        onOpen={() => void openTask(machine, task.id)}
+                        {...controls(machine, task)}
+                      />
+                    </ApiProvider>
+                  </div>
+                )}
+              />
               {overview && visible.length === 0 && (
                 <div className="empty-state">
                   <h2>No matching monitored sessions</h2>
@@ -880,6 +880,11 @@ export function RemoteOverview({
         >
           <TaskDetail
             task={{ ...selectedTask, machine: selectedMachine.name }}
+            now={
+              Date.parse(selectedMachine.snapshot!.now) +
+              Date.now() -
+              (selectedMachine.receivedAt ?? Date.now())
+            }
             canCoordinate={
               selectedMachine.auth?.canCoordinate &&
               selectedTask.collectorId === selectedMachine.auth.collectorId

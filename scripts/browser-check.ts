@@ -892,6 +892,47 @@ try {
     'Unavailable',
   ]);
   await page.getByRole('button', { name: 'Close session', exact: true }).click();
+  // Display projection fixture. The coordination service tests supply these fields
+  // from actual monitored assignments; this view has no execution service enabled.
+  const groupId = randomUUID();
+  const due = Date.now();
+  const groupIds = [previewId, blockedId, 'd0000000-0000-4000-8000-000000000004'];
+  for (const [index, id] of groupIds.entries()) {
+    const task = store.task(id)!;
+    task.coordination = {
+      group: groupId,
+      coordinator: nativeThread,
+      role: (['coordinator', 'worker', 'integration'] as const)[index],
+    };
+    if (index === 0) {
+      task.status = 'waiting_for_workers';
+      task.timeRemaining = 'complete';
+      task.reportTiming = {
+        pending: 1,
+        queued: 0,
+        blocked: 0,
+        missing: 0,
+        earliest: due + 5 * 60000,
+        latest: due + 10 * 60000,
+        firstExpiry: due + 10 * 60000,
+      };
+    } else if (index === 2) task.status = 'completed';
+    store.db.prepare('UPDATE tasks SET json=? WHERE id=?').run(JSON.stringify(task), id);
+  }
+  store.changed();
+  await page.getByRole('button', { name: /^Overview/ }).click();
+  await page.getByRole('button', { name: /^Active/ }).click();
+  const group = page.locator(`.coordination-group[data-group-id="${groupId}"]`);
+  await expect(group.locator('.participant-card')).toHaveCount(2);
+  await expect(group.locator('[data-participant-role="integration"] .badge')).toHaveText(
+    'Completed',
+  );
+  await expect(group.locator('.report-timing')).toHaveText('TIME TO WORKER REPORTSAbout 5–10 min');
+  await group.locator('.group-lead').getByRole('button', { name: 'View details' }).click();
+  await expect(page.getByRole('dialog').getByText('About 5–10 min', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Close details' }).click();
+  await page.getByRole('button', { name: /^Finished/ }).click();
+  await expect(group.locator('.task-card')).toHaveCount(1);
   await context.setOffline(true);
   await expect(page.getByRole('status')).toContainText('Reconnecting', { timeout: 20000 });
   await context.setOffline(false);

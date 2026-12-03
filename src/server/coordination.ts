@@ -25,6 +25,7 @@ import {
   type Participant,
   type Profile,
 } from '../shared/coordination.js';
+import { reportDuration, type ReportTiming } from '../shared/time-remaining.js';
 import type { Task } from '../shared/events.js';
 import { Executions, ExecutionCapacityError, ExecutionSessionConflictError } from './execution.js';
 import type { Store } from './store.js';
@@ -49,6 +50,7 @@ type Group = {
   paused: number;
 };
 type Member = Participant & { gid: string; profile: string };
+type OverviewMember = NonNullable<Task['coordination']> & { thread: string; paused: number };
 type Message = MessageInfo & { gid: string; key: string; launch: string | null };
 class Deferred extends Error {}
 const helperPath = (spool: string, group: string, thread: string) =>
@@ -165,10 +167,12 @@ export class Coordination {
         .get(thread)?.id as string | undefined) || this.localRun(thread)?.uncertain
     );
   }
-  private localRun(thread: string) {
+  private localSpool() {
     if (!existsSync(this.config.spoolPath)) return null;
-    this.spool ??= new Spool(this.config.spoolPath);
-    return this.spool.threadClaim(thread);
+    return (this.spool ??= new Spool(this.config.spoolPath));
+  }
+  private localRun(thread: string) {
+    return this.localSpool()?.threadClaim(thread);
   }
   private profile(thread: string): Profile {
     const row = this.db
@@ -355,6 +359,7 @@ export class Coordination {
       }
       throw e;
     }
+    this.store.changed();
     return this.view({ group: gid });
   }
   private clearPointer(gid: string, thread: string) {
@@ -399,58 +404,184 @@ export class Coordination {
     this.store.changed();
     return this.view({ group: id });
   }
-  displayTasks(tasks: Task[]): Task[] {
-    const candidates = tasks.filter(
-      (t) =>
-        t.status === 'review' &&
-        t.endedAt &&
-        !t.demo &&
-        !t.replyQuestion &&
-        !t.questionControl &&
-        t.threadId &&
-        t.collectorId === this.config.collectorId &&
-        t.machine === this.config.machine,
+  private localTask(task: Task) {
+    return (
+      !task.demo &&
+      task.collectorId === this.config.collectorId &&
+      task.machine === this.config.machine
     );
-    if (!candidates.length) return tasks;
-    const threads = new Set(candidates.map((t) => t.threadId));
-    // A worker claim settles the wait for that revision. Its queued return is distinct
-    // until the service delivers it to A; coordinator acceptance is a separate decision.
-    const rows = this.db
+  }
+  private overviewMembers(tasks: Task[], includePeers = false) {
+    const threads = tasks.flatMap((t) => (t.threadId && this.localTask(t) ? [t.threadId] : []));
+    const byId = new Map<string, OverviewMember>();
+    if (!threads.length) return byId;
+    const inThreads = `thread IN (${threads.map(() => '?').join(',')})`;
+    const filter = includePeers
+      ? `m.gid IN (SELECT gid FROM coord_members WHERE hash IS NOT NULL AND ${inThreads})`
+      : `m.${inThreads}`;
+    const members = this.db
       .prepare(
-        `SELECT g.coordinator,g.paused,
-      max(m.kind IN ('report','outcome')) AS hasReturn
-      FROM coord_groups g JOIN coord_messages m ON m.gid=g.id
-      LEFT JOIN executions e ON m.kind<>'assignment' AND e.id=m.execution
-      LEFT JOIN tasks wake ON wake.id=json_extract(e.json,'$.taskId')
-      WHERE g.active=1 AND g.machine=? AND g.collector=? AND g.service=?
-      AND m.state IN ('queued','starting','running') AND (
-        (m.kind='assignment' AND m.accepted=0 AND NOT EXISTS
-          (SELECT 1 FROM coord_messages r WHERE r.gid=m.gid AND r.task=m.task AND r.revision=m.revision AND r.kind='report'))
-        OR (m.kind IN ('report','outcome') AND (e.id IS NULL OR
-          (json_extract(e.json,'$.status') IN ('starting','running') AND
-           (json_extract(wake.json,'$.endedAt') IS NULL OR
-            coalesce(json_extract(wake.json,'$.runStartedAt'),'') < json_extract(e.json,'$.createdAt'))))))
-      GROUP BY g.id`,
+        `SELECT m.thread,m.role,g.id AS "group",g.coordinator,g.paused
+       FROM coord_members m JOIN coord_groups g ON g.id=m.gid
+       WHERE g.active=1 AND g.machine=? AND g.collector=? AND g.service=? AND ${filter}`,
       )
-      .all(this.config.machine, this.config.collectorId, this.config.backendUrl);
-    const candidatesById = new Map(candidates.map((task) => [task.id, task]));
-    const updates = new Map<string, Task>();
-    for (const row of rows) {
-      const thread = String(row.coordinator);
-      if (!threads.has(thread)) continue;
-      const claim = this.localRun(thread);
-      const task = claim && candidatesById.get(claim.task);
-      if (task?.threadId !== thread) continue;
-      updates.set(task.id, {
-        ...task,
-        status: row.hasReturn ? 'worker_update_queued' : 'waiting_for_workers',
-        stage:
-          (row.hasReturn
-            ? 'Worker update awaiting coordinator turn'
-            : 'Waiting for worker reports') + (row.paused ? ' · dispatch paused' : ''),
-      });
+      .all(
+        this.config.machine,
+        this.config.collectorId,
+        this.config.backendUrl,
+        ...threads,
+      ) as OverviewMember[];
+    if (!members.length) return byId;
+    const ids = this.localSpool()?.taskIdsForThreads(members.map((m) => m.thread));
+    for (const m of members) {
+      const id = ids?.get(m.thread);
+      if (id) byId.set(id, m);
     }
-    return tasks.map((task) => updates.get(task.id) ?? task);
+    return byId;
+  }
+  // A busy coordinator can bring an older, quiet peer into the bounded overview.
+  // Allocate slots to the whole group at its first member's attention rank.
+  includeOverviewPeers(tasks: Task[]) {
+    const members = this.overviewMembers(tasks, true);
+    if (!members.size) return tasks;
+    const rosters = new Map<string, string[]>();
+    for (const [id, member] of members) {
+      const ids = rosters.get(member.group) ?? [];
+      ids.push(id);
+      rosters.set(member.group, ids);
+    }
+    const original = new Map(tasks.map((t) => [t.id, t]));
+    const result: Task[] = [];
+    for (const task of tasks) {
+      if (result.length === tasks.length) break;
+      const member = members.get(task.id);
+      if (!member || !this.localTask(task) || task.threadId !== member.thread) {
+        result.push(task);
+        continue;
+      }
+      const ids = rosters.get(member.group);
+      if (!ids) continue;
+      rosters.delete(member.group);
+      const peers = ids
+        .map((id) => original.get(id) ?? this.store.task(id))
+        .filter(
+          (t): t is Task => !!t && this.localTask(t) && t.threadId === members.get(t.id)?.thread,
+        );
+      if (peers.length + result.length <= tasks.length) result.push(...peers);
+    }
+    return result;
+  }
+  displayTasks(tasks: Task[]): Task[] {
+    const byId = this.overviewMembers(tasks);
+    if (!byId.size) return tasks;
+    return tasks.map((task) => {
+      const member = byId.get(task.id);
+      if (!member || !this.localTask(task) || member.thread !== task.threadId) return task;
+      const { group, coordinator, role } = member;
+      const result = { ...task, coordination: { group, coordinator, role } };
+      if (
+        role !== 'coordinator' ||
+        task.status !== 'review' ||
+        !task.endedAt ||
+        task.replyQuestion ||
+        task.questionControl
+      )
+        return result;
+      const { timing, hasReturn } = this.pendingReports(group);
+      if (!timing.pending && !hasReturn) return result;
+      const stage = hasReturn
+        ? 'Worker update awaiting coordinator turn'
+        : `${timing.pending} assignment${timing.pending === 1 ? '' : 's'} awaiting a report`;
+      return {
+        ...result,
+        status: hasReturn ? 'worker_update_queued' : 'waiting_for_workers',
+        stage: stage + (member.paused ? ' · dispatch paused' : ''),
+        reportTiming: timing,
+      };
+    });
+  }
+  private pendingReports(group: string) {
+    // A queued follow-up shares a native thread with the active turn. Only its
+    // own dispatched execution may supply an estimate for that revision.
+    const assignments = this.db
+      .prepare(
+        `SELECT m.recipient,e.json AS execution,count(*) AS count
+       FROM coord_messages m LEFT JOIN executions e ON e.id=m.execution
+       WHERE m.gid=? AND m.kind='assignment' AND m.accepted=0 AND m.state IN ('queued','starting','running')
+       AND NOT EXISTS (SELECT 1 FROM coord_messages r WHERE r.gid=m.gid AND r.task=m.task
+         AND r.revision=m.revision AND r.kind='report')
+       GROUP BY m.recipient,e.id`,
+      )
+      .all(group) as { recipient: string; execution: string | null; count: number }[];
+    const hasReturn = !!this.db
+      .prepare(
+        `SELECT 1 FROM coord_messages m LEFT JOIN executions e ON e.id=m.execution
+       LEFT JOIN tasks wake ON wake.id=json_extract(e.json,'$.taskId')
+       WHERE m.gid=? AND m.kind IN ('report','outcome') AND m.state IN ('queued','starting','running')
+       AND (e.id IS NULL OR (json_extract(e.json,'$.status') IN ('starting','running') AND
+         (json_extract(wake.json,'$.endedAt') IS NULL OR
+         coalesce(json_extract(wake.json,'$.runStartedAt'),'') < json_extract(e.json,'$.createdAt'))))
+       LIMIT 1`,
+      )
+      .get(group);
+    const timing: ReportTiming = {
+      pending: 0,
+      queued: 0,
+      blocked: 0,
+      missing: 0,
+      earliest: 0,
+      latest: 0,
+      firstExpiry: 0,
+    };
+    for (const row of assignments) {
+      timing.pending += row.count;
+      if (!row.execution) {
+        timing.queued += row.count;
+        continue;
+      }
+      const run: ExecutionRecord = JSON.parse(row.execution);
+      const task = run.taskId && this.store.task(run.taskId);
+      if (
+        !task ||
+        run.status !== 'running' ||
+        !run.turnStarted ||
+        run.sessionId !== row.recipient ||
+        task.threadId !== row.recipient ||
+        !this.localTask(task) ||
+        !task.runStartedAt ||
+        task.runStartedAt < run.createdAt ||
+        task.endedAt
+      ) {
+        timing.missing++;
+        continue;
+      }
+      if (
+        task.status === 'needs_input' ||
+        task.replyQuestion ||
+        this.runs.taskControls(task.id)?.questionControl?.blocking
+      ) {
+        timing.blocked++;
+        continue;
+      }
+      const duration = task.timeRemaining && reportDuration(task.timeRemaining);
+      if (
+        !duration ||
+        task.status !== 'running' ||
+        !task.timeRemainingAt ||
+        task.timeRemainingAt < task.runStartedAt
+      ) {
+        timing.missing++;
+        continue;
+      }
+      const reportedAt = Date.parse(task.timeRemainingAt);
+      const end = reportedAt + duration.high;
+      // Concurrent reports arrive by the slowest worker. Once even one window
+      // expires without a report, its old upper bound can no longer be trusted.
+      timing.earliest = Math.max(timing.earliest, reportedAt + duration.low);
+      timing.latest = Math.max(timing.latest, end);
+      timing.firstExpiry = Math.min(timing.firstExpiry || end, end);
+    }
+    return { timing, hasReturn };
   }
   private history(g: Group, actor?: Member, reports = false, before = Number.MAX_SAFE_INTEGER) {
     const worker = actor?.role !== 'coordinator' && actor?.thread;
