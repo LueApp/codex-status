@@ -3,7 +3,7 @@ import { hostname } from 'node:os';
 import { basename, resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Spool } from './spool.js';
+import { SessionOwned, Spool } from './spool.js';
 import { Delivery } from './delivery.js';
 import { configuredRedactor, sanitize } from './redact.js';
 import { resumeMetadata } from './exec-runner.js';
@@ -213,7 +213,11 @@ async function main() {
         ? await resumeMetadata(
             positionals[0],
             resolve(process.env.SPOOL_PATH ?? './data/collector.sqlite'),
-          )
+          ).catch(() => {
+            throw new DirectoryError(
+              'Cannot resolve the exact saved Codex thread on this machine. Check its native ID and original directory.',
+            );
+          })
         : null;
     const cwd = await workingDirectory(values.cwd ?? session?.cwd ?? process.cwd(), true);
     await runActive({
@@ -245,6 +249,10 @@ async function main() {
   }
 }
 main().catch((error) => {
+  if (error instanceof SessionOwned && process.env.CODEX_STATUS_ASSIGNED_GROUP) {
+    process.exitCode = 75;
+    return;
+  }
   if (error instanceof DirectoryError) {
     console.error(error.message);
     process.exitCode = 1;

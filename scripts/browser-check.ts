@@ -40,6 +40,10 @@ store.ingest('demo-studio', [
     },
   },
 ]);
+const nativeThread = randomUUID();
+store.db
+  .prepare("UPDATE tasks SET json=json_set(json,'$.threadId',?) WHERE id=?")
+  .run(nativeThread, previewId);
 const blockedId = 'd0000000-0000-4000-8000-000000000002';
 store.ingest('demo-studio', [
   {
@@ -317,6 +321,11 @@ try {
   await expect(blockedCard.locator('.next-checkpoint')).toContainText(
     '1–2 minutes after your choice',
   );
+  await blockedCard.getByRole('button', { name: 'View details' }).click();
+  await expect(page.getByText('Not available yet', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Copy Codex thread ID' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Copy coordinator reference' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Close details' }).click();
   const id = 'd0000000-0000-4000-8000-000000000001';
   const startSeq = store.task(id)!.lastSeq;
   const output =
@@ -348,6 +357,15 @@ try {
   expect(after?.height).toBe(initial?.height);
   await card.getByRole('button', { name: 'View details' }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
+  await page.getByRole('button', { name: 'Copy Codex thread ID' }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(nativeThread);
+  await page.getByRole('button', { name: 'Copy coordinator reference' }).click();
+  expect(JSON.parse(await page.evaluate(() => navigator.clipboard.readText()))).toMatchObject({
+    threadId: nativeThread,
+    machine: 'studio-mac',
+    collector: 'demo-studio',
+    cwd: '/work/overview-location-fixture',
+  });
   await expect(page.getByRole('dialog')).toContainText('Time remaining (Codex report)');
   await expect(page.getByRole('dialog')).toContainText('15–25 minutes');
   await expect(page.getByRole('dialog')).toContainText('Next checkpoint in (Codex report)');
@@ -664,6 +682,8 @@ try {
   await expect(page.locator('.session-row')).toHaveCount(1);
   await page.getByRole('button', { name: 'View session →', exact: true }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
+  await page.getByRole('button', { name: 'Copy Codex thread ID' }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(metricsSessionId);
   const information = page.getByRole('region', { name: 'Session information', exact: true });
   await expect(information).toBeVisible();
   await expect(information.locator('.session-metric-cards')).toContainText('125,000');

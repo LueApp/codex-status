@@ -1,0 +1,57 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { agentCommand, enrollmentSchema } from '../shared/coordination.js';
+import { Coordination, CoordinationError } from './coordination.js';
+
+export function coordinationRoutes(
+  app: FastifyInstance,
+  service: Coordination,
+  operator: (req: FastifyRequest) => Promise<boolean>,
+) {
+  app.post('/api/coordination/agent', { bodyLimit: 64000 }, async (req) => {
+    if (req.headers.origin || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.ip))
+      throw new CoordinationError('The participant helper requires a local connection.', 403);
+    const match = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? '');
+    return service.command(match?.[1] ?? '', () => {
+      const parsed = agentCommand.safeParse(req.body);
+      if (parsed.success) return parsed.data;
+      if (parsed.error.issues.some((i) => i.path[0] === 'to'))
+        throw new CoordinationError('Provide the recipient’s native Codex thread UUID.', 400);
+      const fields = parsed.error.issues
+        .map((i) => i.path.join('.'))
+        .filter(Boolean)
+        .join(', ');
+      throw new CoordinationError(
+        'Invalid coordination request' +
+          (fields ? ' fields: ' + fields : '') +
+          '. Use the helper help command.',
+        400,
+      );
+    });
+  });
+  const check = async (req: FastifyRequest) => {
+    if (!(await operator(req))) throw new CoordinationError('Operator access required.', 403);
+  };
+  app.get('/api/coordination', { preHandler: check }, async () => service.view());
+  app.get('/api/coordination/candidates', { preHandler: check }, async (req) =>
+    service.candidates(
+      z.object({ search: z.string().max(200).default('') }).parse(req.query).search,
+    ),
+  );
+  app.post('/api/coordination/enroll', { preHandler: check }, async (req) =>
+    service.enroll(enrollmentSchema.parse(req.body)),
+  );
+  app.post('/api/coordination/manage', { preHandler: check }, async (req) => {
+    const body = z
+      .strictObject({
+        group: z.uuid(),
+        op: z.enum(['pause', 'resume', 'revoke', 'release']),
+        execution: z
+          .string()
+          .regex(/^(spool:)?[a-f0-9-]{36}$/i)
+          .optional(),
+      })
+      .parse(req.body);
+    return service.manage(body.group, body.op, body.execution);
+  });
+}

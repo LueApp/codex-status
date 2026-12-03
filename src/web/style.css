@@ -3073,3 +3073,7 @@ pre.command {
 .codex-questions button {
   justify-self: start;
 }
+
+.thread-identity, .coordination-panel { overflow-wrap: anywhere; }
+.coordination-panel label, .coordination-panel small { display: block; margin: .5em 0; }
+.coordination-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24em; overflow: auto; }

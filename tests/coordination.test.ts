@@ -1,0 +1,574 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  copyFileSync,
+  chmodSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { spawn } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
+import { buildApp } from '../src/server/app.js';
+import type { GroupView, MemberInfo, Participant } from '../src/shared/coordination.js';
+import type { ExecutionRecord } from '../src/shared/execution.js';
+import { Spool } from '../src/collector/spool.js';
+
+async function until<T>(check: () => T | undefined | null | false, label: string) {
+  for (let n = 0; n < 250; n++) {
+    const result = check();
+    if (result) return result;
+    await delay(65);
+  }
+  assert.fail('Timed out: ' + label);
+}
+function invoke(helper: string, args: string[], stdin = '', cwd = tmpdir()) {
+  return new Promise<any>((res, rej) => {
+    const child = spawn(helper, args, { cwd, stdio: 'pipe' });
+    let output = '',
+      err = '';
+    child.stdout.on('data', (b) => (output += b));
+    child.stderr.on('data', (b) => (err += b));
+    child.on('error', rej);
+    child.on('close', (code) => {
+      if (code !== 0) rej(Error(err.trim()));
+      else {
+        try {
+          res(JSON.parse(output));
+        } catch (e) {
+          rej(e);
+        }
+      }
+    });
+    child.stdin.end(stdin);
+  });
+}
+async function fixture(capacity: number, count: number) {
+  const dir = mkdtempSync(join(tmpdir(), 'coordination-')),
+    bin = join(dir, 'bin');
+  mkdirSync(bin);
+  copyFileSync('tests/fixtures/fake-codex.cjs', join(bin, 'codex'));
+  chmodSync(join(bin, 'codex'), 0o700);
+  const overrides = {
+    PATH: bin + ':' + process.env.PATH,
+    CODEX_STATUS_FIXTURE_CWD: dir,
+    CODEX_STATUS_FIXTURE_COORD_ROOT: dir,
+    CODEX_STATUS_FIXTURE_RPC_LOG: join(dir, 'calls'),
+  };
+  const prior = Object.fromEntries(Object.keys(overrides).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, overrides);
+  const token = randomUUID(),
+    password = randomUUID();
+  const config = {
+    mode: 'local' as const,
+    dbPath: join(dir, 'service.sqlite'),
+    viewerPassword: password,
+    sessionSecret: randomUUID(),
+    collectors: { local: token },
+    execution: {
+      enabled: true,
+      collectorId: 'local',
+      collectorToken: token,
+      spoolPath: join(dir, 'spool.sqlite'),
+      machine: 'fixture',
+      backendUrl: 'http://127.0.0.1:1',
+      maxConcurrentRuns: capacity,
+    },
+  };
+  let server = await buildApp(config);
+  const port = await server.app.listen({ host: '127.0.0.1', port: 0 });
+  config.execution.backendUrl = port;
+  const login = await server.app.inject({
+    method: 'POST',
+    url: '/api/login',
+    payload: { password },
+  });
+  const headers = { authorization: 'Bearer ' + login.json().session };
+  const post = (url: string, payload: object, auth = headers) =>
+    server.app.inject({ method: 'POST', url, headers: auth, payload });
+  const ids = Array.from({ length: count }, () => randomUUID());
+  const cwd = (id: string) => join(dir, id);
+  const rec = (id: string) => {
+    const row = server.store.db.prepare('SELECT json FROM executions WHERE id=?').get(id);
+    return row && (JSON.parse(String(row.json)) as ExecutionRecord);
+  };
+  const launch = async (thread: string, prompt: string) => {
+    const id = randomUUID();
+    const res = await post('/api/executions', {
+      id,
+      mode: 'resume',
+      sessionId: thread,
+      cwd: cwd(thread),
+      prompt,
+      model: 'fixture-model',
+      reasoningEffort: 'high',
+      serviceTier: 'fast',
+      bypass: false,
+      sandbox: 'read-only',
+      skipGitRepoCheck: true,
+    });
+    assert.equal(res.statusCode, 200, res.body);
+    return id;
+  };
+  const ended = (id: string) =>
+    until(() => {
+      const r = rec(id);
+      return r && !['starting', 'running'].includes(r.status) && r;
+    }, 'exit ' + id);
+  for (const id of ids) {
+    mkdirSync(cwd(id));
+    assert.equal((await ended(await launch(id, 'Initial ordinary turn'))).status, 'ended');
+  }
+  const participants = ids.map((thread, i) => ({
+    thread,
+    role: i === 0 ? 'coordinator' : i === 1 ? 'worker' : 'integration',
+  }));
+  const catalog = await server.app.inject({ url: '/api/coordination/candidates', headers });
+  assert.equal(catalog.statusCode, 200, catalog.body);
+  assert.deepEqual(
+    catalog
+      .json()
+      .candidates.map((c: Participant) => c.thread)
+      .sort(),
+    [...ids].sort(),
+  );
+  const beforeEnrollment = server.store.db.prepare('SELECT count(*) n FROM executions').get()!.n;
+  const enrollment = await post('/api/coordination/enroll', { participants, exclusive: true });
+  assert.equal(enrollment.statusCode, 200, enrollment.body);
+  assert.equal(
+    server.store.db.prepare('SELECT count(*) n FROM executions').get()!.n,
+    beforeEnrollment,
+    'enrollment did not launch work',
+  );
+  const view = enrollment.json<GroupView>();
+  assert.ok(view.group);
+  const member = (id: string) => view.participants.find((p) => p.thread === id)!;
+  const call = (m: MemberInfo, args: string[], stdin = '') => invoke(m.helper, args, stdin);
+  const A = member(ids[0]),
+    W = member(ids[1]);
+  const events = () => server.store.db.prepare('SELECT * FROM coord_messages ORDER BY seq').all();
+  const event = (task: string, rev = 1, kind = 'assignment') =>
+    events().find((m) => m.task === task && m.revision === rev && m.kind === kind);
+  const manage = async (op: string, execution?: string) => {
+    const res = await post('/api/coordination/manage', { group: view.group, op, execution });
+    assert.equal(res.statusCode, 200, res.body);
+    return res.json<GroupView>();
+  };
+  const control = async (id: string) =>
+    until(() => {
+      const row = rec(id);
+      return row?.status === 'running' && row;
+    }, 'active turn ' + id);
+  const stop = async (id: string) => {
+    assert.equal((await post('/api/executions/' + id + '/stop', {})).statusCode, 200);
+    await ended(id);
+  };
+  return {
+    dir,
+    port,
+    config,
+    ids,
+    launch,
+    rec,
+    ended,
+    A,
+    W,
+    member,
+    call,
+    events,
+    event,
+    manage,
+    post,
+    control,
+    stop,
+    headers,
+    view,
+    get server() {
+      return server;
+    },
+    restart: async () => {
+      await server.app.close();
+      server = await buildApp(config);
+      await server.app.listen({ host: '127.0.0.1', port: Number(new URL(port).port) });
+    },
+    close: async () => {
+      await manage('pause').catch(() => {});
+      const rows = server.store.db
+        .prepare(
+          "SELECT id FROM executions WHERE json_extract(json,'$.status') IN ('starting','running')",
+        )
+        .all();
+      for (const row of rows) {
+        const id = String(row.id);
+        await control(id).catch(() => {});
+        if (rec(id)?.status === 'running') await stop(id);
+      }
+      await server.app.close();
+      for (const [k, v] of Object.entries(prior)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+test(
+  'one slot: real helper receipts and worker claims wake the same A without a browser',
+  { timeout: 60000 },
+  async () => {
+    const f = await fixture(1, 2);
+    try {
+      const cap = JSON.parse(readFileSync(join(f.A.helper, '../access.json'), 'utf8'));
+      assert.equal(statSync(join(f.A.helper, '../access.json')).mode & 0o777, 0o600);
+      assert.ok(!JSON.stringify(f.view).includes(cap.token));
+      const limited = { authorization: 'Bearer ' + cap.token };
+      assert.equal((await f.post('/api/executions', {}, limited)).statusCode, 401);
+      for (const auth of [
+        { authorization: '' },
+        f.headers,
+        { authorization: 'Bearer ' + f.config.execution.collectorToken },
+      ])
+        assert.equal(
+          (await f.post('/api/coordination/agent', { op: 'inspect' }, auth)).statusCode,
+          401,
+        );
+      await assert.rejects(
+        f.call(f.W, ['submit', f.A.thread, 'BAD', '1'], 'test'),
+        /Coordinator access/,
+      );
+      await assert.rejects(
+        f.call(f.A, ['submit', randomUUID(), 'BAD', '1'], 'test'),
+        /not enrolled/,
+      );
+      assert.equal(
+        (await f.post('/api/coordination/agent', { op: 'inspect', sender: f.W.thread }, limited))
+          .statusCode,
+        400,
+      );
+      await f.ended(await f.launch(f.A.thread, 'FIXTURE_DISPATCH ' + f.W.thread));
+      const complete = await until(
+        () => f.event('ONE', 1, 'report')?.state === 'ended' && f.event('ONE'),
+        'worker and coordinator finish',
+      );
+      assert.equal(complete.state, 'ended');
+      assert.equal(complete.accepted, 0);
+      const report = f.event('ONE', 1, 'report')!;
+      assert.equal(report.sender, f.W.thread);
+      assert.equal(report.recipient, f.A.thread);
+      assert.equal(JSON.parse(String(report.payload)).status, 'ready');
+      const input = JSON.parse(String(complete.launch));
+      assert.deepEqual(
+        [
+          input.sessionId,
+          input.mode,
+          input.cwd,
+          input.bypass,
+          input.sandbox,
+          input.reasoningEffort,
+          input.serviceTier,
+          input.model,
+        ],
+        [
+          f.W.thread,
+          'resume',
+          f.W.profile.cwd,
+          false,
+          'read-only',
+          'high',
+          'fast',
+          'fixture-model',
+        ],
+      );
+      assert.equal((await f.call(f.A, ['accept', 'ONE', '1'])).accepted, 1);
+      const retry = await f.call(f.A, ['submit', f.W.thread, 'ONE', '1'], 'FIXTURE_REPORT');
+      assert.equal(retry.seq, complete.seq);
+      const retryReport = await f.call(f.W, ['report', 'ONE', '1'], String(report.payload));
+      assert.equal(retryReport.seq, report.seq);
+      assert.equal((await f.call(f.A, ['reports'])).messages.length, 1);
+      assert.equal((await f.call(f.A, ['reports', String(report.seq)])).messages.length, 0);
+      const calls = readFileSync(join(f.dir, 'calls'), 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((l) => JSON.parse(l));
+      assert.ok(!calls.some((c) => c.method === 'thread/start'));
+      assert.ok(
+        calls
+          .filter((c) => c.method === 'thread/resume')
+          .every((c) => f.ids.includes(c.params.threadId)),
+      );
+      assert.ok(
+        calls.some(
+          (c) =>
+            c.method === 'turn/start' &&
+            c.params.threadId === f.A.thread &&
+            c.params.input[0].text.includes('Fixture work'),
+        ),
+      );
+      assert.ok(!JSON.stringify(calls).includes(cap.token));
+      await delay(1600);
+      assert.equal(f.events().length, 2, 'coordinator completion did not route a reply');
+      await f.manage('revoke');
+      assert.equal(
+        (await f.post('/api/coordination/agent', { op: 'inspect' }, limited)).statusCode,
+        401,
+      );
+    } finally {
+      await f.close();
+    }
+  },
+);
+
+test(
+  'busy recipients, independent capacity, FIFO, explicit steering, pause, stale revisions and missing reports',
+  { timeout: 65000 },
+  async () => {
+    const f = await fixture(3, 3);
+    try {
+      const I = f.member(f.ids[2]);
+      const aRun = await f.launch(f.A.thread, 'WAIT_FOR_STOP A'),
+        wRun = await f.launch(f.W.thread, 'WAIT_FOR_STOP W');
+      await f.control(wRun);
+      await f.control(aRun);
+      await f.manage('pause');
+      for (const rev of ['1', '2'])
+        await f.call(f.A, ['submit', f.W.thread, 'FIFO', rev], 'WAIT_FOR_STOP ' + rev);
+      await f.call(f.A, ['submit', I.thread, 'OTHER', '1'], 'FIXTURE_REPORT_FAIL');
+      await f.call(f.A, ['submit', I.thread, 'CANCEL', '1'], 'obsolete');
+      assert.equal((await f.call(f.A, ['cancel', 'CANCEL', '1'])).state, 'cancelled');
+      await delay(1000);
+      assert.equal(f.event('OTHER')?.execution, null);
+      await f.manage('resume');
+      await until(
+        () => f.event('OTHER')?.state === 'failed',
+        'other worker failed after its report',
+      );
+      assert.equal(JSON.parse(String(f.event('OTHER', 1, 'outcome')?.payload)).report, 'received');
+      assert.equal(f.event('OTHER', 1, 'report')?.state, 'queued', 'A still busy');
+      assert.equal(f.event('FIFO')?.execution, null);
+      const turn = (await f.call(f.A, ['inspect'])).participants.find(
+        (p: MemberInfo) => p.thread === f.W.thread,
+      ).control;
+      const steer = ['steer', f.W.thread, wRun, turn.turn, randomUUID()];
+      assert.equal((await f.call(f.A, steer, 'intentional correction')).state, 'acknowledged');
+      assert.equal((await f.call(f.A, steer, 'intentional correction')).state, 'acknowledged');
+      await assert.rejects(
+        f.call(f.A, ['steer', f.W.thread, wRun, randomUUID(), randomUUID()], 'stale'),
+        /no longer current/,
+      );
+      await f.stop(wRun);
+      const first = await until(
+        () => f.event('FIFO')?.state === 'running' && f.event('FIFO'),
+        'first queued run',
+      );
+      assert.equal(f.event('FIFO', 2)?.execution, null);
+      await assert.rejects(f.call(f.A, ['cancel', 'FIFO', '1']), /undispatched/);
+      const ready = {
+        status: 'ready',
+        behavior: 'Old revision',
+        branch: 'none',
+        worktree: 'none',
+        commit: null,
+        tests: 'none',
+        evidence: 'none',
+        dependencies: 'none',
+        blockers: 'none',
+      };
+      await assert.rejects(
+        f.call(I, ['report', 'FIFO', '1'], JSON.stringify(ready)),
+        /another participant/,
+      );
+      assert.equal(
+        (await f.call(f.W, ['report', 'FIFO', '1'], JSON.stringify(ready))).superseded,
+        true,
+      );
+      await assert.rejects(f.call(f.A, ['accept', 'FIFO', '1']), /current revision/);
+      await f.stop(String(first.execution));
+      const second = await until(
+        () => f.event('FIFO', 2)?.state === 'running' && f.event('FIFO', 2),
+        'second queued run',
+      );
+      assert.equal(f.event('FIFO')?.state, 'stopped');
+      assert.notEqual(first.execution, second.execution);
+      await f.stop(String(second.execution));
+      await f.call(f.A, ['submit', I.thread, 'MISSING', '1'], 'A run without a report');
+      await until(() => f.event('MISSING', 1, 'outcome'), 'missing report notice');
+      assert.deepEqual(
+        [
+          f.event('MISSING')?.state,
+          JSON.parse(String(f.event('MISSING', 1, 'outcome')?.payload)).report,
+        ],
+        ['ended', 'missing'],
+      );
+      await f.stop(aRun);
+      await until(
+        () =>
+          f
+            .events()
+            .filter((m) => m.recipient === f.A.thread)
+            .every((m) => m.state === 'ended'),
+        'A drains return events',
+      );
+      const returns = f.events().filter((m) => m.recipient === f.A.thread);
+      assert.ok(new Set(returns.map((m) => m.execution)).size < returns.length, 'batched returns');
+      const rpc = readFileSync(join(f.dir, 'calls'), 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l));
+      assert.deepEqual(
+        rpc.filter((c) => c.method === 'turn/steer').map((c) => c.params.expectedTurnId),
+        [turn.turn],
+      );
+    } finally {
+      await f.close();
+    }
+  },
+);
+
+test(
+  'restart reconciles persisted intents, holds unknown work and deduplicates terminal notices',
+  { timeout: 60000 },
+  async () => {
+    const f = await fixture(2, 2);
+    try {
+      await f.manage('pause');
+      await f.call(f.A, ['submit', f.W.thread, 'CRASH', '1'], 'Interrupted work');
+      await f.call(f.A, ['submit', f.W.thread, 'NEXT', '1'], 'Prepared but undispatched work');
+      const ids = [randomUUID(), randomUUID()];
+      const inputs = ['CRASH', 'NEXT'].map((task, i) =>
+        JSON.stringify({
+          ...f.W.profile,
+          mode: 'resume',
+          sessionId: f.W.thread,
+          id: ids[i],
+          prompt: 'Exact persisted input for ' + task,
+        }),
+      );
+      for (let i = 0; i < 2; i++)
+        f.server.store.db
+          .prepare('UPDATE coord_messages SET execution=?,launch=? WHERE seq=?')
+          .run(ids[i], inputs[i], f.event(i ? 'NEXT' : 'CRASH')!.seq);
+      f.server.store.db.prepare('INSERT INTO executions VALUES(?,?,?)').run(
+        ids[0],
+        createHash('sha256').update(inputs[0]).digest('hex'),
+        JSON.stringify({
+          id: ids[0],
+          mode: 'resume',
+          sessionId: f.W.thread,
+          status: 'running',
+          taskId: null,
+          createdAt: new Date().toISOString(),
+          exitCode: null,
+          turnStarted: true,
+        }),
+      );
+      await f.restart();
+      await until(
+        () => f.event('CRASH')?.state === 'unknown',
+        'uncertain launch held across restart',
+      );
+      assert.equal((await f.call(f.A, ['inspect'])).paused, true);
+      await f.manage('resume');
+      await until(
+        () => f.event('CRASH', 1, 'outcome')?.state === 'ended',
+        'A receives unknown notice',
+      );
+      assert.equal(f.event('NEXT')?.state, 'queued');
+      assert.equal(f.rec(ids[1]), undefined);
+      assert.equal(f.event('CRASH')?.execution, ids[0]);
+      await f.restart();
+      assert.equal(f.events().filter((m) => m.kind === 'outcome' && m.task === 'CRASH').length, 1);
+      await f.manage('release', ids[0]);
+      await until(() => f.event('NEXT')?.state === 'ended', 'safe persisted reservation retried');
+      assert.equal(f.event('NEXT')?.launch, inputs[1]);
+      assert.equal(f.event('NEXT')?.execution, ids[1]);
+      assert.equal(f.rec(ids[0])?.status, 'unknown');
+      const calls = readFileSync(join(f.dir, 'calls'), 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l));
+      assert.equal(
+        calls.filter(
+          (c) =>
+            c.method === 'turn/start' &&
+            c.params.input[0].text.includes('Exact persisted input for CRASH'),
+        ).length,
+        0,
+      );
+      assert.equal(
+        calls.filter(
+          (c) =>
+            c.method === 'turn/start' &&
+            c.params.input[0].text.includes('Exact persisted input for NEXT'),
+        ).length,
+        1,
+      );
+    } finally {
+      await f.close();
+    }
+  },
+);
+
+test(
+  'standalone collector ownership and a failing sandbox probe withhold work',
+  { timeout: 55000 },
+  async () => {
+    const f = await fixture(2, 2);
+    const spool = new Spool(f.config.execution.spoolPath);
+    try {
+      const claim = spool.threadClaim(f.W.thread)!;
+      // An ordinary independently launched collector has a live spool claim, with no execution control.
+      spool.attach(f.W.thread, {
+        kind: 'created',
+        title: 'standalone',
+        machine: 'fixture',
+        project: 'fixture',
+        objective: 'fixture',
+        demo: false,
+      });
+      await f.call(f.A, ['submit', f.W.thread, 'CHECK', '1'], 'This must never become a turn');
+      await delay(1700);
+      assert.equal(f.event('CHECK')?.execution, null);
+      writeFileSync(join(f.dir, 'deny-probe'), '');
+      spool.finish(claim.task);
+      await until(
+        () => f.event('CHECK')?.state === 'needs-setup',
+        'permission check blocked dispatch',
+      );
+      const result = f.event('CHECK')!;
+      assert.match(String(result.detail), /selected Codex permissions/);
+      assert.equal(f.rec(String(result.execution))?.turnStarted, false);
+      assert.ok(f.event('CHECK', 1, 'outcome'));
+      assert.equal(f.event('CHECK', 1, 'report'), undefined);
+      await until(
+        () => f.event('CHECK', 1, 'outcome')?.state === 'needs-setup',
+        'A delivery also held',
+      );
+      const calls = readFileSync(join(f.dir, 'calls'), 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l));
+      assert.ok(
+        calls
+          .filter((c) => c.method === 'command/exec')
+          .every((c) => c.params.sandboxPolicy.type === 'readOnly'),
+      );
+      assert.ok(
+        !calls.some(
+          (c) =>
+            c.method === 'turn/start' &&
+            c.params.input[0].text.includes('This must never become a turn'),
+        ),
+      );
+      assert.equal(f.events().length, 2, 'failed wake did not create another wake');
+    } finally {
+      spool.close();
+      await f.close();
+    }
+  },
+);

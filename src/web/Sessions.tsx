@@ -1,3 +1,4 @@
+import { ThreadIdentity } from './ThreadIdentity.js';
 import { RenameSession } from './RenameSession.js';
 import { useEffect, useRef, useState } from 'react';
 import { ConversationHistory } from './ConversationHistory.js';
@@ -58,12 +59,16 @@ function SessionHistory({
           <span className="badge">
             {session.archived ? 'Archived' : 'Saved'} · {session.source}
           </span>
-          <p>
-            {session.project} · {session.id}
-          </p>
+          <p>{session.project}</p>
         </header>
         <div className="detail-body">
           <section className="detail-summary">
+            <ThreadIdentity
+              threadId={session.id}
+              machine={session.machine}
+              collector={session.collectorId}
+              cwd={session.cwd ?? session.modelSettings?.workingDirectory}
+            />
             <SessionInformation
               session={{ ...session, machine: machineName ?? session.machine }}
               metrics={page?.metrics === undefined ? session.metrics : page.metrics}

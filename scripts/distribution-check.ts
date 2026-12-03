@@ -11,7 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, isAbsolute } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { parseEnv } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -96,7 +96,12 @@ try {
   assert.equal(config.PAIRING_PATH, join(dir, 'data', 'pairing.json'));
   service = spawn(process.execPath, [join(dir, 'app', 'dist', 'server', 'main.js')], {
     cwd: join(dir, 'app'),
-    env: { PATH: join(dir, 'bin') + ':' + process.env.PATH, HOME: dir, ...config },
+    env: {
+      PATH: join(dir, 'bin') + ':' + process.env.PATH,
+      HOME: dir,
+      CODEX_STATUS_FIXTURE_CWD: dir,
+      ...config,
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let serviceOutput = '';
@@ -130,8 +135,52 @@ try {
   assert.ok(auth.authenticated);
   assert.ok(auth.canExecute);
   assert.equal(auth.canPasteFilePaths, process.platform === 'linux');
+  const base = 'http://127.0.0.1:' + port;
+  const api = async (path: string, body?: object) => {
+    const res = await fetch(base + path, {
+      headers: { authorization: 'Bearer ' + session, 'content-type': 'application/json' },
+      method: body ? 'POST' : 'GET',
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  const participants = [
+    { thread: randomUUID(), role: 'coordinator' },
+    { thread: randomUUID(), role: 'worker' },
+  ];
+  for (const { thread } of participants) {
+    const id = randomUUID();
+    await api('/api/executions', {
+      id,
+      mode: 'resume',
+      sessionId: thread,
+      cwd: dir,
+      prompt: 'Packaged fixture',
+      model: 'fixture-model',
+      skipGitRepoCheck: true,
+      sandbox: 'read-only',
+    });
+    let state;
+    for (let i = 0; i < 100; i++) {
+      state = (await api('/api/executions')).executions.find(
+        (r: { id: string }) => r.id === id,
+      )?.status;
+      if (!['starting', 'running'].includes(state)) break;
+      await delay(100);
+    }
+    assert.equal(state, 'ended');
+  }
+  const group = await api('/api/coordination/enroll', { participants, exclusive: true });
+  const helper = group.participants[0].helper;
+  const diagnostic = spawnSync(helper, ['inspect'], { cwd: dir, encoding: 'utf8', timeout: 10000 });
+  assert.equal(diagnostic.status, 0, diagnostic.stderr);
+  assert.equal(JSON.parse(diagnostic.stdout).coordinator, participants[0].thread);
+  assert.ok(
+    (await (await fetch(base + '/coordination.md')).text()).includes('Worker onboarding text'),
+  );
   console.log(
-    'Distribution PASS: installer/runtime hashes, web2local size limit, literal systemd environment paths, isolated-prefix installation, and authenticated production runtime without dev dependencies. No user services were installed.',
+    'Distribution PASS: installer/runtime hashes, web2local size limit, literal systemd environment paths, isolated-prefix installation, authenticated production runtime, native enrollment and installed helper inspection from outside the app directory. No user services were installed.',
   );
 } finally {
   service?.kill('SIGTERM');

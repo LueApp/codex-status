@@ -12,6 +12,8 @@ export function allowedRemoteRequest(method: string, path: string) {
   if (method === 'GET') {
     if (
       [
+        '/api/coordination',
+        '/api/coordination/candidates',
         '/api/auth',
         '/api/health',
         '/api/snapshot',
@@ -35,6 +37,8 @@ export function allowedRemoteRequest(method: string, path: string) {
       /^\/api\/executions\/[a-f0-9-]{36}\/(?:steer|answer)$/.test(pathname) ||
       /^\/api\/tasks\/[a-f0-9-]{36}\/review$/.test(pathname) ||
       [
+        '/api/coordination/enroll',
+        '/api/coordination/manage',
         '/api/uploads',
         '/api/executions',
         '/api/execution-options',

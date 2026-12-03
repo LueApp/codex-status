@@ -1,3 +1,5 @@
+import { Coordination, CoordinationError } from './coordination.js';
+import { coordinationRoutes } from './coordination-routes.js';
 import Fastify from 'fastify';
 import staticPlugin from '@fastify/static';
 import { existsSync } from 'node:fs';
@@ -92,6 +94,8 @@ export async function buildApp(config: AppConfig) {
         broadcast();
       })
     : null;
+  const coordination = executions?.config.enabled ? new Coordination(store, executions) : null;
+  if (coordination) coordinationRoutes(app, coordination, auth.operator);
   const timeout = config.heartbeatTimeoutMs ?? 35000;
   const clients = new Set<ServerResponse>();
   let notifyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -188,6 +192,7 @@ export async function buildApp(config: AppConfig) {
       (req as typeof req & { collectorId: string }).collectorId = id;
       return;
     }
+    if (path === '/api/coordination/agent' && req.method === 'POST') return; // Capability authenticated in its sole handler.
     if (path === '/api/login' || path === '/api/pair') return;
     if (path.startsWith('/api/') && path !== '/api/logout') {
       const renewed = await auth.renew(req);
@@ -210,15 +215,18 @@ export async function buildApp(config: AppConfig) {
   app.setErrorHandler((error, _req, reply) => {
     reply
       .code(
-        error instanceof z.ZodError ||
-          error instanceof UploadError ||
-          error instanceof DirectoryError ||
-          error instanceof RemoteError
-          ? 400
-          : 500,
+        error instanceof CoordinationError
+          ? error.status
+          : error instanceof z.ZodError ||
+              error instanceof UploadError ||
+              error instanceof DirectoryError ||
+              error instanceof RemoteError
+            ? 400
+            : 500,
       )
       .send({
         error:
+          error instanceof CoordinationError ||
           error instanceof UploadError ||
           error instanceof DirectoryError ||
           error instanceof RemoteError
@@ -253,6 +261,7 @@ export async function buildApp(config: AppConfig) {
       localClipboardRequest(req) &&
       (await auth.operator(req)),
     canSkipGitRepoCheck: !!config.execution?.enabled && (await auth.operator(req)),
+    canCoordinate: !!coordination && (await auth.operator(req)),
     canRememberRunSettings: !!config.execution?.enabled && (await auth.operator(req)),
     canRenameSessions: await auth.operator(req),
     canReviewTasks: !!config.execution && (await auth.operator(req)),
@@ -760,6 +769,7 @@ export async function buildApp(config: AppConfig) {
     clearInterval(revisionTimer);
     clearInterval(historyCleanup);
     if (notifyTimer) clearTimeout(notifyTimer);
+    await coordination?.close();
     executions?.detach();
     store.close();
   });

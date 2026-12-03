@@ -305,3 +305,7 @@ npm run test:exec-resume
 Tests cover processing, duplicate delivery, recovery, authentication, pairing, CORS/Host boundaries, operator execution, idempotent launch, session/history pagination, text-only logs, mobile layout, bridge denial/success contracts, and packaged runtime boot. Real exec tests create/resume an isolated session and verify the bypass flag against a read-only configuration. Native web2local approval/deployment and production Cloudflare routing remain deployment checks. Details: [verification record](docs/verification.md).
 
 Docker/Compose remain available for an independent central monitoring service beside Nextcloud. No Nextcloud installation is modified. The Node service and collector also run directly; Docker is not needed for the public website or Linux installer. See the deployment guide for the optional architecture, backup and Nextcloud link settings.
+
+## Coordinating existing Codex conversations
+
+On service 0.17.0 or later, open **Machines → Conversation coordination** to enroll existing native threads on one machine. The coordinator can queue assignments and receive worker reports while the browser is closed. The operator guide includes installation, the participant helper commands, the reporting contract and a status-only smoke test. [Conversation coordination](docs/coordination.md)

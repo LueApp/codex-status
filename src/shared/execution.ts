@@ -50,6 +50,9 @@ export interface ExecutionRecord {
   stopRequested?: boolean;
   sessionId?: string;
   runSettings?: RunSettings;
+  cwd?: string;
+  model?: string;
+  reasoningEffort?: string;
 }
 export function isGitRepositoryError(text: string) {
   return /not inside a trusted directory/i.test(text) && /--skip-git-repo-check/.test(text);

@@ -1,6 +1,8 @@
+import { checkHelper, enrolledHelper } from './coordination-helper.js';
+import { shellWord } from '../shared/coordination.js';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { basename } from 'node:path';
+import { basename, dirname } from 'node:path';
 import { RunQuestions } from './run-questions.js';
 import { messageQuestionSchema, questionAnswer } from '../shared/questions.js';
 import { ActiveSessionRpc, codexEnvironment } from './app-server.js';
@@ -317,7 +319,12 @@ export async function runActive(options: {
   let sawPlan = false;
   rpc.onNotification = (method, params) => {
     if (method === 'serverRequest/resolved') questions.resolved(params.requestId, params.threadId);
-    if (params.thread?.id && !threadId) {
+    if (
+      method === 'thread/started' &&
+      params.thread?.id &&
+      !threadId &&
+      (!sessionId || params.thread.id === sessionId)
+    ) {
       threadId = String(params.thread.id);
       if (process.send && process.connected)
         process.send({ type: 'session', taskId, id: threadId }, () => {});
@@ -357,6 +364,7 @@ export async function runActive(options: {
     ) {
       questions.clear();
       turnId = null;
+      if (process.connected) process.send?.({ type: 'turn-closed', taskId }, () => {});
       resolveTurn?.(params.turn);
     }
     for (const event of appServerEvent(
@@ -397,12 +405,20 @@ export async function runActive(options: {
   const control = (message: unknown) => {
     if (!message || typeof message !== 'object') return;
     const m = message as any;
-    if (m.type === 'steer' && typeof m.prompt === 'string' && threadId && turnId) {
+    if (m.type === 'steer' && typeof m.prompt === 'string') {
+      if (!threadId || !turnId || (m.expectedTurnId && m.expectedTurnId !== turnId)) {
+        process.send?.({ type: 'steer-error', taskId, steerId: m.steerId }, () => {});
+        return;
+      }
       void rpc
-        .request('turn/steer', { threadId, expectedTurnId: turnId, input: [textInput(m.prompt)] })
+        .request('turn/steer', {
+          threadId,
+          expectedTurnId: m.expectedTurnId ?? turnId,
+          input: [textInput(m.prompt)],
+        })
         .then(
-          () => process.send?.({ type: 'steered', taskId }, () => {}),
-          () => process.send?.({ type: 'steer-error', taskId }, () => {}),
+          () => process.send?.({ type: 'steered', taskId, steerId: m.steerId }, () => {}),
+          () => process.send?.({ type: 'steer-error', taskId, steerId: m.steerId }, () => {}),
         );
     }
     if (m.type === 'answer') {
@@ -458,6 +474,8 @@ export async function runActive(options: {
     threadId = thread.thread?.id;
     if (typeof threadId !== 'string' || !threadId)
       throw new Error('Codex App Server did not return a session ID');
+    if (sessionId && threadId !== sessionId)
+      throw new Error('Codex resumed a different native thread. Turn was withheld.');
     if (typeof thread.model === 'string' || typeof thread.reasoningEffort === 'string') {
       modelSettings.observed = {
         model: typeof thread.model === 'string' ? thread.model : null,
@@ -472,13 +490,38 @@ export async function runActive(options: {
       emit({ kind: 'settings', settings: modelSettings });
     }
     if (process.send && process.connected)
-      process.send({ type: 'session', taskId, id: threadId }, () => {});
+      process.send(
+        {
+          type: 'session',
+          taskId,
+          id: threadId,
+          model: settings.model ?? thread.model,
+          reasoningEffort: settings.effort ?? thread.reasoningEffort,
+        },
+        () => {},
+      );
     spool.rememberDirectory(threadId, cwd);
     emit({ kind: 'thread', threadId });
     const imageInputs = flags.flatMap((f, i) =>
       f === '--image' && flags[i + 1] ? [{ type: 'localImage', path: flags[i + 1] }] : [],
     );
-    const prompt = monitoredPrompt(options.prompt, requestProgress, planRunId);
+    let userInput = options.prompt;
+    const helper = sessionId ? enrolledHelper(spool.path, sessionId) : null;
+    const assigned = process.env.CODEX_STATUS_ASSIGNED_GROUP;
+    if (assigned && (!helper || basename(dirname(helper)) !== assigned))
+      throw new Error('Coordination needs setup. Participant enrollment changed before dispatch.');
+    if (helper) {
+      const issue = await checkHelper(rpc, helper, cwd, thread);
+      if (issue && assigned) throw new Error(issue);
+      if (issue) emit({ kind: 'notice', attention: true, text: issue });
+      userInput +=
+        '\n\n' +
+        (issue ??
+          'Local coordination helper: ' +
+            shellWord(helper) +
+            ' inspect (read only), or help for the reporting contract.');
+    }
+    const prompt = monitoredPrompt(userInput, requestProgress, planRunId);
     let result: any;
     for (let retry = 0; ; retry++) {
       const completed = new Promise<any>((resolve) => {
@@ -501,7 +544,8 @@ export async function runActive(options: {
       result = await completed;
       if (disconnected) throw new Error(disconnected);
       resolveTurn = undefined;
-      if (result?.status !== 'failed' || stopRequested || retry >= maxTurnRetries) break;
+      if (result?.status !== 'failed' || stopRequested || assigned || retry >= maxTurnRetries)
+        break;
       const message = result.error?.message;
       if (
         typeof message === 'string' &&
@@ -523,6 +567,11 @@ export async function runActive(options: {
     }
     await stopPromise;
     const failed = result?.status === 'failed';
+    if (failed && assigned)
+      process.stderr.write(
+        redact(String(result.error?.message || 'Codex reported a failed turn.')).slice(0, 4000) +
+          '\n',
+      );
     emit({
       kind: 'turn-ended',
       failed,

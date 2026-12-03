@@ -1,7 +1,7 @@
 import { fork, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Store } from './store.js';
 import {
   runSettingsSchema,
@@ -50,7 +50,7 @@ export class Executions {
       record: ExecutionRecord;
       turnId?: string;
       questions: Map<string, { prompt: QuestionPrompt; finish?: (accepted: boolean) => void }>;
-      steering: boolean;
+      steering?: string;
       steerResolve?: () => void;
       steerReject?: (error: Error) => void;
     }
@@ -111,11 +111,24 @@ export class Executions {
     this.save(entry.record);
     this.changed();
   }
-  async steer(id: string, prompt: string) {
+  liveTurn(session: string) {
+    const entry = [...this.controls.values()].find(
+      (e) => e.record.sessionId === session && e.turnId && !e.record.stopRequested,
+    );
+    return entry?.turnId ? { execution: entry.record.id, turn: entry.turnId } : undefined;
+  }
+  async steer(id: string, prompt: string, expectedTurnId?: string) {
     const entry = this.controls.get(id);
-    if (!entry || !entry.turnId || entry.steering || entry.record.stopRequested)
+    if (
+      !entry ||
+      !entry.turnId ||
+      (expectedTurnId && entry.turnId !== expectedTurnId) ||
+      entry.steering ||
+      entry.record.stopRequested
+    )
       throw new Error('This run cannot accept live input right now');
-    entry.steering = true;
+    const steerId = randomUUID();
+    entry.steering = steerId;
     try {
       await new Promise<void>((resolve, reject) => {
         const timeout = setTimeout(
@@ -130,15 +143,18 @@ export class Executions {
           clearTimeout(timeout);
           reject(error);
         };
-        entry.child.send({ type: 'steer', prompt }, (error) => {
-          if (error) {
-            clearTimeout(timeout);
-            reject(error);
-          }
-        });
+        entry.child.send(
+          { type: 'steer', steerId, prompt, expectedTurnId: expectedTurnId ?? entry.turnId },
+          (error) => {
+            if (error) {
+              clearTimeout(timeout);
+              reject(error);
+            }
+          },
+        );
       });
     } finally {
-      entry.steering = false;
+      delete entry.steering;
       delete entry.steerResolve;
       delete entry.steerReject;
     }
@@ -207,7 +223,7 @@ export class Executions {
     const parsed = runSettingsSchema.safeParse(row && JSON.parse(row.json as string).runSettings);
     return parsed.success ? parsed.data : null;
   }
-  async launch(input: ExecutionRequest) {
+  async launch(input: ExecutionRequest, coordination?: { group: string; guard: () => void }) {
     if (!this.config.enabled) throw new Error('Execution is disabled on this service');
     const digest = createHash('sha256').update(JSON.stringify(input)).digest('hex');
     const existing = this.store.db
@@ -243,6 +259,7 @@ export class Executions {
     this.checkSession(input);
     if (this.children.size >= this.maxConcurrentRuns)
       throw new ExecutionCapacityError(this.maxConcurrentRuns);
+    coordination?.guard();
     const attachments = saveAttachments(this.config.spoolPath, input.attachments);
     if (input.uploadIds?.length) {
       const uploaded = new Uploads(this.store, this.config.spoolPath).references(input.uploadIds);
@@ -260,6 +277,9 @@ export class Executions {
       createdAt: new Date().toISOString(),
       exitCode: null,
       turnStarted: false,
+      cwd,
+      model: input.model,
+      reasoningEffort: input.reasoningEffort,
       runSettings: {
         bypass: input.bypass,
         skipGitRepoCheck: input.skipGitRepoCheck ?? false,
@@ -292,6 +312,7 @@ export class Executions {
     const compiled = existsSync(js);
     const env = {
       ...process.env,
+      CODEX_STATUS_ASSIGNED_GROUP: coordination?.group ?? '',
       COLLECTOR_ID: this.config.collectorId,
       COLLECTOR_TOKEN: this.config.collectorToken,
       SPOOL_PATH: this.config.spoolPath,
@@ -337,7 +358,7 @@ export class Executions {
         'type' in message &&
         message.type === 'stoppable'
       ) {
-        this.controls.set(record.id, { child, record, steering: false, questions: new Map() });
+        this.controls.set(record.id, { child, record, questions: new Map() });
         this.changed();
       }
       if (
@@ -348,6 +369,7 @@ export class Executions {
         'type' in message
       ) {
         const control = this.controls.get(record.id);
+        if (control && message.type === 'turn-closed') delete control.turnId;
         if (control && message.type === 'question' && 'prompt' in message) {
           const prompt = message.prompt as QuestionPrompt;
           control.questions.set(prompt.token, { prompt });
@@ -375,23 +397,23 @@ export class Executions {
         (!input.sessionId || input.sessionId === message.id)
       ) {
         record.sessionId = message.id;
+        if ('model' in message && typeof message.model === 'string') record.model = message.model;
+        if ('reasoningEffort' in message && typeof message.reasoningEffort === 'string')
+          record.reasoningEffort = message.reasoningEffort;
         this.save(record);
       }
       if (
         message &&
         typeof message === 'object' &&
         'type' in message &&
-        message.type === 'steered'
+        (message.type === 'steered' || message.type === 'steer-error') &&
+        'steerId' in message
       ) {
-        this.controls.get(record.id)?.steerResolve?.();
-      }
-      if (
-        message &&
-        typeof message === 'object' &&
-        'type' in message &&
-        message.type === 'steer-error'
-      ) {
-        this.controls.get(record.id)?.steerReject?.(new Error('Codex could not accept live input'));
+        const control = this.controls.get(record.id);
+        if (control?.steering && control.steering === message.steerId) {
+          if (message.type === 'steered') control.steerResolve?.();
+          else control.steerReject?.(new Error('Codex could not accept live input'));
+        }
       }
       if (
         message &&
@@ -440,6 +462,13 @@ export class Executions {
       for (const q of this.controls.get(record.id)?.questions.values() ?? []) q.finish?.(false);
       this.controls.delete(record.id);
       this.changed();
+      if (coordination && code === 75 && !record.taskId && !record.turnStarted) {
+        // The collector lost its atomic attach race before creating any task or starting a turn.
+        this.store.db
+          .prepare('DELETE FROM executions WHERE id=? AND digest=?')
+          .run(record.id, digest);
+        return;
+      }
       record.exitCode = code;
       record.status = stopped ? 'stopped' : code === 0 ? 'ended' : 'failed';
       if (code !== 0 && !stopped)

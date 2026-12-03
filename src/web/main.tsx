@@ -1,3 +1,4 @@
+import { CoordinationPanel } from './CoordinationPanel.js';
 import React, { Activity, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -953,6 +954,9 @@ function App() {
                 </Activity>
                 {section === 'machines' ? (
                   <div className="machine-grid">
+                    {auth.canCoordinate && (
+                      <CoordinationPanel key={displayClient.connectionScope()} />
+                    )}
                     {auth.canManageRemote && (
                       <RemotePanel supported={!!auth.canPairAccounts} onChanged={checkAuth} />
                     )}

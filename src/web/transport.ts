@@ -248,6 +248,7 @@ export interface AuthState {
   canAttachFiles?: boolean;
   canUploadFiles?: boolean;
   canPasteFilePaths?: boolean;
+  canCoordinate?: boolean;
   canRememberRunSettings?: boolean;
   canRenameSessions?: boolean;
   canReviewTasks?: boolean;

@@ -15,6 +15,7 @@ if (args[0] === 'app-server') {
   let selectedServiceTier;
   let resumed = false;
   let activeTurn = null;
+  let coordinationHelper;
   let activePrompt = '';
   let finishTimer;
   let keepAlive;
@@ -157,6 +158,30 @@ if (args[0] === 'app-server') {
           params: { thread: { id: threadId, cwd, name: 'Fixture task' } },
         });
         break;
+      case 'command/exec': {
+        const [helper, op] = params.command;
+        const root = process.env.CODEX_STATUS_FIXTURE_COORD_ROOT;
+        if (
+          !root ||
+          !helper.startsWith(root + '/spool.sqlite.coordination/') ||
+          !helper.endsWith('/coordinate') ||
+          op !== 'probe'
+        ) {
+          respond(request, { exitCode: 1, stdout: '' });
+          break;
+        }
+        coordinationHelper = helper;
+        const probe = require('node:child_process').spawnSync(helper, ['probe'], {
+          cwd: params.cwd,
+          encoding: 'utf8',
+          timeout: 6500,
+        });
+        respond(request, {
+          exitCode: fs.existsSync(join(root, 'deny-probe')) ? 1 : probe.status,
+          stdout: probe.stdout,
+        });
+        break;
+      }
       case 'thread/resume':
         if (
           process.env.CODEX_STATUS_FIXTURE_REQUIRE_EXCLUDE_TURNS &&
@@ -173,6 +198,14 @@ if (args[0] === 'app-server') {
         resumed = true;
         respond(request, {
           thread: { id: threadId, cwd, name: 'Fixture saved session', turns: [] },
+          sandbox: {
+            type:
+              sandbox === 'danger-full-access'
+                ? 'dangerFullAccess'
+                : sandbox === 'read-only'
+                  ? 'readOnly'
+                  : 'workspaceWrite',
+          },
           model: params.model ?? 'fixture-model',
           reasoningEffort: null,
           ...(selectedServiceTier !== undefined ? { serviceTier: selectedServiceTier } : {}),
@@ -193,6 +226,50 @@ if (args[0] === 'app-server') {
           method: 'turn/started',
           params: { threadId, turn: { id: activeTurn, status: 'inProgress' } },
         });
+        if (coordinationHelper && prompt.startsWith('FIXTURE_DISPATCH ')) {
+          const recipient = prompt.split(/\s+/)[1];
+          const receipt = require('node:child_process').spawnSync(
+            coordinationHelper,
+            ['submit', recipient, 'ONE', '1'],
+            { cwd, input: 'FIXTURE_REPORT', encoding: 'utf8' },
+          );
+          if (receipt.status !== 0) throw Error('Fixture failed to submit');
+        }
+        if (coordinationHelper && prompt.startsWith('FIXTURE_REPORT')) {
+          const assignment = JSON.parse(/^Coordination assignment (.+)$/m.exec(prompt)[1]);
+          const report = {
+            status: 'ready',
+            behavior: 'Fixture work',
+            branch: 'none',
+            worktree: cwd,
+            commit: null,
+            tests: 'fixture test',
+            evidence: 'fixture output',
+            dependencies: 'none',
+            blockers: 'none',
+          };
+          const receipt = require('node:child_process').spawnSync(
+            coordinationHelper,
+            ['report', assignment.task, String(assignment.revision)],
+            { cwd, input: JSON.stringify(report), encoding: 'utf8' },
+          );
+          if (receipt.status !== 0) throw Error('Fixture failed to report');
+          if (prompt.startsWith('FIXTURE_REPORT_FAIL')) {
+            send({
+              method: 'turn/completed',
+              params: {
+                threadId,
+                turn: {
+                  id: activeTurn,
+                  status: 'failed',
+                  error: { message: 'fixture failure after reporting' },
+                },
+              },
+            });
+            activeTurn = null;
+            break;
+          }
+        }
         if (prompt.startsWith('ASYNC_CHOICE')) {
           const text = 'Time remaining: about 1 minute.\nWhich fruit?\n- Apple\n- Pear';
           const item = {

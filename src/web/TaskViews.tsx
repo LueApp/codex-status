@@ -1,3 +1,4 @@
+import { ThreadIdentity } from './ThreadIdentity.js';
 import { RenameSession } from './RenameSession.js';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -930,6 +931,12 @@ export function TaskDetail({
               )}
             </div>
           )}
+          <ThreadIdentity
+            threadId={task.threadId}
+            machine={task.machine}
+            collector={task.collectorId}
+            cwd={task.workingDirectory ?? task.modelSettings?.observed?.workingDirectory}
+          />
           <p className="detail-footnote">
             Task ID <code>{task.id}</code>
             <br />

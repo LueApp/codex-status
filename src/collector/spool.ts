@@ -4,12 +4,13 @@ import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { eventSchema, type EventData, type TaskEvent } from '../shared/events.js';
 import { launcherIdentity } from './launcher-identity.js';
+export class SessionOwned extends Error {}
 export class ReviewConflict extends Error {}
 
 export class Spool {
   db: DatabaseSync;
   constructor(
-    path: string,
+    readonly path: string,
     readonly maxEvents = 10000,
     readonly maxBytes = 32 * 1024 * 1024,
   ) {
@@ -21,6 +22,7 @@ export class Spool {
       CREATE TABLE IF NOT EXISTS queue (n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, task TEXT NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, bytes INTEGER NOT NULL, json TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS queue_task ON queue(task,seq);
       CREATE TABLE IF NOT EXISTS run_threads (thread TEXT PRIMARY KEY, task TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS uncertain_runs(task TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS run_owners (task TEXT PRIMARY KEY, pid INTEGER NOT NULL, identity TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS thread_directories (thread TEXT PRIMARY KEY, cwd TEXT NOT NULL, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS task_reviews (request TEXT PRIMARY KEY, task TEXT NOT NULL, action TEXT NOT NULL, expected_seq INTEGER NOT NULL, event TEXT NOT NULL);
@@ -159,6 +161,25 @@ export class Spool {
     const owner = this.db.prepare('SELECT pid,identity FROM run_owners WHERE task=?').get(taskId);
     return !!owner && launcherIdentity(Number(owner.pid)) === owner.identity;
   }
+  threadClaim(threadId: string) {
+    const row = this.db
+      .prepare('SELECT r.* FROM run_threads t JOIN runs r ON r.id=t.task WHERE t.thread=?')
+      .get(threadId);
+    return row
+      ? {
+          task: String(row.id),
+          uncertain: this.db.prepare('SELECT task FROM uncertain_runs WHERE task=?').get(row.id)
+            ? 'spool:' + row.id
+            : undefined,
+          busy: this.hasLiveOwner(String(row.id)) || Number(row.active) === 1,
+        }
+      : null;
+  }
+  clearUncertain(threadId: string) {
+    const claim = this.threadClaim(threadId);
+    if (!claim || claim.busy || !claim.uncertain) return false;
+    return !!this.db.prepare('DELETE FROM uncertain_runs WHERE task=?').run(claim.task).changes;
+  }
   attach(threadId: string, data: Extract<EventData, { kind: 'created' }>) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -172,7 +193,7 @@ export class Spool {
         (this.hasLiveOwner(existing.id as string) ||
           (Number(existing.active) === 1 && Number(existing.lease) > Date.now() - 45000))
       )
-        throw new Error('Session is already monitored by another local launcher');
+        throw new SessionOwned('Session is already monitored by another local launcher');
       let id: string;
       if (existing) {
         id = existing.id as string;
@@ -231,6 +252,7 @@ export class Spool {
           text: 'Launcher heartbeat lost. Codex may still be running; execution state is unknown. No task was resumed or restarted.',
         });
         this.enqueue(id, { kind: 'run-ended', exitCode: null, interrupted: true });
+        this.db.prepare('INSERT OR IGNORE INTO uncertain_runs VALUES(?)').run(id);
       }
       this.db.exec('COMMIT');
     } catch (error) {
