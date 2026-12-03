@@ -218,6 +218,87 @@ async function fixture(capacity: number, count: number) {
     },
   };
 }
+test('start with a coordinator and extend that same group across retries and restarts', async () => {
+  const f = await fixture(1, 3);
+  try {
+    await f.manage('revoke');
+    const participants: Participant[] = f.ids.map((thread, i) => ({
+      thread,
+      role: (['coordinator', 'worker', 'integration'] as const)[i],
+    }));
+    const enroll = (members: typeof participants, group?: string) =>
+      f.post('/api/coordination/enroll', { group, participants: members, exclusive: true });
+    const count = () => f.server.store.db.prepare('SELECT COUNT(*) AS n FROM executions').get()!.n;
+    const before = count();
+    const first = await enroll([participants[0]]);
+    assert.equal(first.statusCode, 200, first.body);
+    const solo = first.json<GroupView>(),
+      group = solo.group!;
+    assert.ok(group);
+    assert.equal(solo.participants.length, 1);
+    const a = solo.participants[0],
+      accessFile = join(a.helper, '../access.json');
+    const capability = readFileSync(accessFile, 'utf8');
+    await assert.rejects(f.call(a, ['submit', f.ids[1], 'LATER', '1'], 'wait'), /not enrolled/);
+    await f.restart();
+    assert.equal((await f.call(a, ['inspect'])).group, group);
+    const limited = await f.post(
+      '/api/coordination/enroll',
+      { group, participants: [participants[1]], exclusive: true },
+      { authorization: 'Bearer ' + JSON.parse(capability).token },
+    );
+    assert.ok([401, 403].includes(limited.statusCode));
+    assert.equal((await enroll([participants[1]], f.view.group!)).statusCode, 409);
+    assert.equal((await enroll([participants[0]], group)).statusCode, 400);
+    assert.equal((await enroll([{ thread: a.thread, role: 'worker' }], group)).statusCode, 409);
+    const tooMany = Array.from({ length: 32 }, (): Participant => ({
+      thread: randomUUID(),
+      role: 'worker',
+    }));
+    assert.match((await enroll(tooMany, group)).body, /32 participants/);
+    assert.equal(
+      (await enroll([participants[1], { thread: randomUUID(), role: 'worker' }], group)).statusCode,
+      409,
+    );
+    assert.equal((await f.call(a, ['inspect'])).participants.length, 1);
+    assert.equal(
+      (await f.post('/api/coordination/manage', { group, op: 'pause' })).statusCode,
+      200,
+    );
+    const retries = await Promise.all([
+      enroll([participants[1]], group),
+      enroll([participants[1]], group),
+    ]);
+    for (const r of retries) {
+      assert.equal(r.statusCode, 200, r.body);
+      assert.equal(r.json<GroupView>().participants.length, 2);
+    }
+    const worker = retries[0].json<GroupView>().participants[1];
+    const workerAccess = readFileSync(join(worker.helper, '../access.json'), 'utf8');
+    const queued = await f.call(a, ['submit', worker.thread, 'LATER', '1'], 'wait');
+    const extended = await enroll(participants.slice(1), group);
+    assert.equal(extended.statusCode, 200, extended.body);
+    const final = extended.json<GroupView>();
+    assert.equal(final.group, group);
+    assert.equal(final.coordinator, a.thread);
+    assert.equal(final.paused, true);
+    assert.equal(final.messages[0].seq, queued.seq);
+    assert.equal(final.messages[0].state, 'queued');
+    assert.deepEqual(
+      final.participants.map(({ thread, role }) => ({ thread, role })),
+      participants,
+    );
+    assert.equal(readFileSync(accessFile, 'utf8'), capability);
+    assert.equal(readFileSync(join(worker.helper, '../access.json'), 'utf8'), workerAccess);
+    assert.equal((await f.call(worker, ['inspect'])).participants.length, 1);
+    assert.equal(count(), before);
+    await f.restart();
+    assert.equal((await f.call(a, ['inspect'])).participants.length, 3);
+  } finally {
+    await f.close();
+  }
+});
+
 test(
   'one slot: real helper receipts and worker claims wake the same A without a browser',
   { timeout: 60000 },

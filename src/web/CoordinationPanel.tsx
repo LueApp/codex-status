@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   coordinatorSetup,
+  maxParticipants,
   type GroupView,
   type Participant,
   type Profile,
@@ -10,7 +11,15 @@ import { useApiClient } from './ApiContext.js';
 import { CopyButton } from './CopyButton.js';
 type Candidate = { thread: string; title: string; profile?: Profile; issue?: string };
 
-export function EnrollmentButton({ machine }: { machine?: string }) {
+type OpenSession = { thread: string; title: string };
+
+export function EnrollmentButton({
+  machine,
+  session,
+}: {
+  machine?: string;
+  session?: OpenSession;
+}) {
   const client = useApiClient();
   const [open, setOpen] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -35,7 +44,11 @@ export function EnrollmentButton({ machine }: { machine?: string }) {
         disabled={!available}
         onClick={() => setOpen(true)}
       >
-        {machine ? `Manage enrollment on ${machine}` : 'Manage enrollment'}
+        {session
+          ? 'Configure enrollment'
+          : machine
+            ? `Manage enrollment on ${machine}`
+            : 'Manage enrollment'}
       </button>
       {open &&
         createPortal(
@@ -45,6 +58,7 @@ export function EnrollmentButton({ machine }: { machine?: string }) {
             className="task-dialog run-dialog enrollment-dialog"
             onCancel={(event) => {
               event.preventDefault();
+              event.stopPropagation();
               close();
             }}
           >
@@ -56,11 +70,18 @@ export function EnrollmentButton({ machine }: { machine?: string }) {
                     ✕
                   </button>
                 </div>
-                <p>{client.connectionLabel}</p>
+                <p>
+                  {session && (
+                    <>
+                      <strong>{session.title}</strong> ·{' '}
+                    </>
+                  )}
+                  {client.connectionLabel}
+                </p>
               </header>
               <div className="detail-body">
                 {available ? (
-                  <CoordinationPanel showHeading={false} />
+                  <CoordinationPanel showHeading={false} session={session} />
                 ) : (
                   <p className="warning">Reconnect to this PC to manage enrollment.</p>
                 )}
@@ -73,55 +94,236 @@ export function EnrollmentButton({ machine }: { machine?: string }) {
   );
 }
 
-export function CoordinationPanel({ showHeading = true }: { showHeading?: boolean }) {
+// A slow poll must not overwrite a newer enrollment or group-management receipt.
+function useCoordinationRead<T>(path: string) {
   const { api } = useApiClient();
-  const [view, setView] = useState<GroupView | null>(null),
-    [candidates, setCandidates] = useState<Candidate[]>([]);
-  const [search, setSearch] = useState(''),
-    [more, setMore] = useState(false);
-  const [roles, setRoles] = useState<Record<string, Participant['role'] | ''>>({}),
-    [exclusive, setExclusive] = useState(false);
-  const [error, setError] = useState(''),
-    [busy, setBusy] = useState(false);
-  const refresh = useCallback(
-    async (signal: AbortSignal) => {
-      const next = await api<GroupView>('/api/coordination', { signal });
-      if (!signal.aborted) setView(next);
-      if (!next.group) {
-        const result = await api<{ candidates: Candidate[]; more: boolean }>(
-          '/api/coordination/candidates?search=' + encodeURIComponent(search),
-          { signal },
-        );
-        if (!signal.aborted) {
-          setCandidates(result.candidates);
-          setMore(result.more);
-        }
-      }
-    },
-    [api, search],
-  );
+  const [data, setData] = useState<T>();
+  const [error, setError] = useState('');
+  const generation = useRef(0);
   useEffect(() => {
     const abort = new AbortController();
-    const load = () =>
-      refresh(abort.signal).catch((e) => {
-        if (!abort.signal.aborted) setError(e.message);
-      });
+    let timer: ReturnType<typeof setTimeout>;
+    async function load() {
+      const before = generation.current;
+      try {
+        const next = await api<T>(path, { signal: abort.signal });
+        if (!abort.signal.aborted && before === generation.current) {
+          setData(next);
+          setError('');
+        }
+      } catch (cause) {
+        if (!abort.signal.aborted && before === generation.current)
+          setError((cause as Error).message);
+      } finally {
+        if (!abort.signal.aborted) timer = setTimeout(load, 4500);
+      }
+    }
     void load();
-    const timer = setInterval(load, 4500);
     return () => {
       abort.abort();
-      clearInterval(timer);
+      clearTimeout(timer);
     };
-  }, [refresh]);
-  async function send(path: string, body: unknown) {
+  }, [api, path]);
+  function replace(next: T) {
+    generation.current++;
+    setData(next);
+    setError('');
+  }
+  return { data, error, replace };
+}
+
+function EnrollmentForm({
+  view,
+  session,
+  onEnrolled,
+}: {
+  view: GroupView;
+  session?: OpenSession;
+  onEnrolled: (next: GroupView) => void;
+}) {
+  const { api } = useApiClient();
+  const [search, setSearch] = useState('');
+  const query = new URLSearchParams(session ? { thread: session.thread } : { search });
+  const { data: page, error: loadError } = useCoordinationRead<{
+    candidates: Candidate[];
+    more: boolean;
+  }>('/api/coordination/candidates?' + query);
+  const [roles, setRoles] = useState<Record<string, Participant['role'] | ''>>(() =>
+    session ? { [session.thread]: view.group ? 'worker' : 'coordinator' } : {},
+  );
+  const [exclusive, setExclusive] = useState(false);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const enrolled = new Set(view.participants.map((p) => p.thread));
+  const candidates = page?.candidates.filter(
+    (p) => !enrolled.has(p.thread) && (!session || p.thread === session.thread),
+  );
+  const participants = Object.entries(roles).flatMap(([thread, role]) =>
+    role && !enrolled.has(thread) ? [{ thread, role }] : [],
+  );
+  const validRoles =
+    !!view.group ||
+    (participants.filter((p) => p.role === 'coordinator').length === 1 &&
+      (view.supportsMemberAddition || participants.length >= 2));
+  const allowed =
+    validRoles &&
+    participants.length > 0 &&
+    participants.length + enrolled.size <= maxParticipants &&
+    (!session || candidates?.some((p) => !!p.profile && !p.issue));
+  async function submit() {
+    setBusy(true);
+    setError('');
+    try {
+      const next = await api<GroupView>('/api/coordination/enroll', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ group: view.group ?? undefined, exclusive, participants }),
+      });
+      onEnrolled(next);
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="enrollment-form">
+      <p>
+        {view.group ? (
+          <>
+            Add a worker or integration session to coordinator <code>{view.coordinator}</code>.
+          </>
+        ) : session ? (
+          'Set this session as coordinator. You can add feature sessions later.'
+        ) : view.supportsMemberAddition ? (
+          'Choose one coordinator. Add workers or an integration session now or later.'
+        ) : (
+          'Choose one coordinator and at least one worker or integration session.'
+        )}
+      </p>
+      {!session && (
+        <label>
+          Find a conversation{' '}
+          <input
+            type="search"
+            value={search}
+            maxLength={200}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Name or Codex thread ID"
+          />
+        </label>
+      )}
+      {loadError && (
+        <p className="warning" role="alert">
+          {loadError}
+        </p>
+      )}
+      {!page && !loadError && <p>Loading conversations…</p>}
+      {page?.more && !session && (
+        <p>Showing the first 50 matches. Refine your search to see more.</p>
+      )}
+      {candidates?.length === 0 && (
+        <p>
+          {session
+            ? 'Needs setup. Resume this session from the dashboard on its original machine and let the collector synchronize.'
+            : 'No unenrolled conversations match.'}
+        </p>
+      )}
+      {candidates?.map((c) => (
+        <div key={c.thread}>
+          <strong>{c.title}</strong> <code>{c.thread}</code>
+          {c.issue ? (
+            <small>{c.issue}</small>
+          ) : (
+            <small>
+              {c.profile?.cwd} · {c.profile?.model} ·{' '}
+              {c.profile?.bypass ? 'full access' : c.profile?.sandbox}
+              {c.profile?.reasoningEffort && ' · ' + c.profile.reasoningEffort + ' reasoning'}
+              {c.profile?.serviceTier && ' · ' + c.profile.serviceTier + ' tier'}
+              {c.profile?.skipGitRepoCheck && ' · Git directory check skipped'}
+            </small>
+          )}
+          {(!session || view.group) && (
+            <select
+              disabled={!!c.issue || busy}
+              aria-label={'Coordination role for ' + c.thread}
+              value={roles[c.thread] ?? ''}
+              onChange={(e) =>
+                setRoles({ ...roles, [c.thread]: e.target.value as Participant['role'] | '' })
+              }
+            >
+              {!session && <option value="">Unenrolled</option>}
+              {!view.group && <option value="coordinator">Coordinator</option>}
+              <option value="worker">Worker</option>
+              <option value="integration">Integration</option>
+            </select>
+          )}
+        </div>
+      ))}
+      {!session && participants.length > 0 && (
+        <p>Selected: {participants.map((p) => p.role + ' ' + p.thread).join(' · ')}</p>
+      )}
+      <label>
+        <input
+          type="checkbox"
+          checked={exclusive}
+          onChange={(e) => setExclusive(e.target.checked)}
+        />{' '}
+        I have closed independent Codex terminals on these threads and will use this service or its
+        collector for their runs.
+      </label>
+      {error && (
+        <p className="warning" role="alert">
+          {error}
+        </p>
+      )}
+      <button
+        className="browse-button"
+        disabled={busy || !exclusive || !allowed || !!loadError}
+        onClick={() => void submit()}
+      >
+        {session
+          ? view.group
+            ? 'Add this session'
+            : 'Set as coordinator'
+          : view.group
+            ? 'Add selected conversations'
+            : 'Enroll selected conversations'}
+      </button>
+    </div>
+  );
+}
+
+export function CoordinationPanel({
+  showHeading = true,
+  session,
+}: {
+  showHeading?: boolean;
+  session?: OpenSession;
+}) {
+  const { api } = useApiClient();
+  const {
+    data: view,
+    error: readError,
+    replace,
+  } = useCoordinationRead<GroupView>('/api/coordination');
+  const [addingTo, setAddingTo] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  function updated(next: GroupView) {
+    replace(next);
+    setError('');
+    setAddingTo(null);
+  }
+  async function manage(op: string, execution?: string) {
     setError('');
     setBusy(true);
     try {
-      setView(
-        await api<GroupView>('/api/coordination/' + path, {
+      updated(
+        await api<GroupView>('/api/coordination/manage', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
+          body: JSON.stringify({ op, group: view?.group, execution }),
         }),
       );
     } catch (e) {
@@ -130,98 +332,65 @@ export function CoordinationPanel({ showHeading = true }: { showHeading?: boolea
       setBusy(false);
     }
   }
-  const manage = (op: string, execution?: string) =>
-    send('manage', { op, group: view?.group, execution });
-  const participants = Object.entries(roles).flatMap(([thread, role]) =>
-    role ? [{ thread, role }] : [],
-  );
+  const member = session && view?.participants.find((p) => p.thread === session.thread);
   return (
     <article className="info-card coordination-panel">
       {showHeading && <h2>Conversation coordination</h2>}
-      {error && (
+      {(error || readError) && (
         <p className="warning" role="alert">
-          {error}
+          {error || readError}
         </p>
       )}
       {view?.issue && <p role="alert">{view.issue}</p>}
       {!view ? (
         <p>Loading group…</p>
+      ) : session && !view.supportsMemberAddition ? (
+        <p>
+          Update this service to 0.18.0 or later to configure enrollment from an opened session.
+        </p>
       ) : !view.group ? (
-        <>
-          <p>
-            Select one coordinator and at least one worker or integration conversation. Threads need
-            a recorded dashboard run with known settings on this machine.
-          </p>
-          <label>
-            Find a conversation{' '}
-            <input
-              type="search"
-              value={search}
-              maxLength={200}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Name or Codex thread ID"
-            />
-          </label>
-          {more && <p>Showing the first 50 matches. Refine your search to see more.</p>}
-          {candidates.map((c) => (
-            <label key={c.thread}>
-              {c.title} <code>{c.thread}</code>
-              {c.issue ? (
-                <small>{c.issue}</small>
-              ) : (
-                <small>
-                  {c.profile?.cwd} · {c.profile?.model} ·{' '}
-                  {c.profile?.bypass ? 'full access' : c.profile?.sandbox}
-                  {c.profile?.reasoningEffort && ' · ' + c.profile.reasoningEffort + ' reasoning'}
-                  {c.profile?.serviceTier && ' · ' + c.profile.serviceTier + ' tier'}
-                  {c.profile?.skipGitRepoCheck && ' · Git directory check skipped'}
-                </small>
-              )}
-              <select
-                disabled={!!c.issue || busy}
-                aria-label={'Coordination role for ' + c.thread}
-                value={roles[c.thread] ?? ''}
-                onChange={(e) =>
-                  setRoles({ ...roles, [c.thread]: e.target.value as Participant['role'] | '' })
-                }
-              >
-                <option value="">Unenrolled</option>
-                <option value="coordinator">Coordinator</option>
-                <option value="worker">Worker</option>
-                <option value="integration">Integration</option>
-              </select>
-            </label>
-          ))}
-          {participants.length > 0 && (
-            <p>Selected: {participants.map((p) => p.role + ' ' + p.thread).join(' · ')}</p>
-          )}
-          <label>
-            <input
-              type="checkbox"
-              checked={exclusive}
-              onChange={(e) => setExclusive(e.target.checked)}
-            />{' '}
-            I have closed independent Codex terminals on these threads and will use this service or
-            its collector for their runs.
-          </label>
-          <button
-            disabled={
-              busy ||
-              !exclusive ||
-              participants.length < 2 ||
-              participants.filter((p) => p.role === 'coordinator').length !== 1
-            }
-            onClick={() => void send('enroll', { exclusive, participants })}
-          >
-            Enroll selected conversations
-          </button>
-        </>
+        <EnrollmentForm
+          key={session?.thread ?? 'new'}
+          view={view}
+          session={session}
+          onEnrolled={updated}
+        />
       ) : (
         <>
           <p>
             Group <code>{view.group}</code> · {view.machine} · Dispatch{' '}
             {view.issue ? 'held' : view.paused ? 'paused' : 'enabled'}
           </p>
+          {member && (
+            <p>
+              This session is enrolled as <strong>{member.role}</strong>.
+            </p>
+          )}
+          {view.supportsMemberAddition &&
+            !view.issue &&
+            (view.participants.length >= maxParticipants ? (
+              <p>The group has reached its {maxParticipants}-participant limit.</p>
+            ) : session && !member ? (
+              <EnrollmentForm
+                key={view.group + session.thread}
+                view={view}
+                session={session}
+                onEnrolled={updated}
+              />
+            ) : (
+              <>
+                <button
+                  className="browse-button"
+                  aria-expanded={addingTo === view.group}
+                  onClick={() => setAddingTo(addingTo === view.group ? null : view.group)}
+                >
+                  {addingTo === view.group ? 'Close participant selection' : 'Add conversations'}
+                </button>
+                {addingTo === view.group && (
+                  <EnrollmentForm key={view.group} view={view} onEnrolled={updated} />
+                )}
+              </>
+            ))}
           <p>
             Pausing preserves queued work. Running turns continue and can be stopped in their task
             details.

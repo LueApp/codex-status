@@ -33,11 +33,12 @@ export function coordinationRoutes(
     if (!(await operator(req))) throw new CoordinationError('Operator access required.', 403);
   };
   app.get('/api/coordination', { preHandler: check }, async () => service.view());
-  app.get('/api/coordination/candidates', { preHandler: check }, async (req) =>
-    service.candidates(
-      z.object({ search: z.string().max(200).default('') }).parse(req.query).search,
-    ),
-  );
+  app.get('/api/coordination/candidates', { preHandler: check }, async (req) => {
+    const { search, thread } = z
+      .object({ search: z.string().max(200).default(''), thread: z.uuid().optional() })
+      .parse(req.query);
+    return service.candidates(search, thread);
+  });
   app.post('/api/coordination/enroll', { preHandler: check }, async (req) =>
     service.enroll(enrollmentSchema.parse(req.body)),
   );

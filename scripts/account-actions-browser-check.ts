@@ -526,8 +526,8 @@ try {
       await page.getByRole('button', { name: 'Close run form', exact: true }).click();
     }
   }
-  // Enroll two existing fixture threads on PC B through the phone-sized All PCs overview.
-  const threads = [randomUUID(), randomUUID()];
+  // Stage enrollment on PC B from the opened conversations in the phone layout.
+  const threads = [randomUUID(), randomUUID(), randomUUID()];
   const executionCount = () =>
     b.pc.store.db.prepare('SELECT count(*) AS n FROM executions').get()!.n;
   for (const thread of threads) {
@@ -558,19 +558,69 @@ try {
   const beforeEnrollment = executionCount();
   const workspace = page.getByRole('combobox', { name: 'Workspace', exact: true });
   const manageB = page.getByRole('button', { name: 'Manage enrollment on PC B', exact: true });
-  await manageB.click();
+  new SessionStore(b.pc.store).ingest(
+    'local',
+    randomUUID(),
+    [
+      {
+        id: threads[0],
+        title: 'Enrollment coordinator fixture',
+        preview: 'Existing saved thread',
+        project: b.cwd,
+        cwd: b.cwd,
+        machine: 'PC B',
+        source: 'exec',
+        archived: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    ],
+    false,
+  );
+  await page.getByRole('button', { name: 'Sessions', exact: true }).click();
+  const bSessions = page
+    .locator('.account-sessions:visible')
+    .filter({ has: page.getByRole('heading', { name: 'PC B', exact: true }) });
+  await bSessions.getByLabel('Search sessions', { exact: true }).fill(threads[0]);
+  await bSessions
+    .locator('.session-row')
+    .filter({ hasText: 'Existing saved thread' })
+    .getByRole('button', { name: 'View session →', exact: true })
+    .click();
+  const configure = page.getByRole('button', { name: 'Configure enrollment', exact: true });
+  await configure.click();
   await expect(enrollment).toContainText('PC B · Remote connection');
-  for (const [i, thread] of threads.entries()) {
-    await enrollment
-      .getByLabel('Coordination role for ' + thread)
-      .selectOption(i ? 'worker' : 'coordinator');
-  }
+  await expect(enrollment).toContainText(threads[0]);
+  await expect(enrollment).not.toContainText(threads[1]);
+  await expect(enrollment.getByRole('button', { name: 'Set as coordinator' })).toBeDisabled();
   await enrollment.getByRole('checkbox').check();
-  await enrollment.getByRole('button', { name: 'Enroll selected conversations' }).click();
-  await expect(enrollment.getByRole('button', { name: 'Copy session A setup' })).toBeVisible();
+  await enrollment.getByRole('button', { name: 'Set as coordinator' }).click();
+  await expect(enrollment).toContainText('This session is enrolled as coordinator');
   await enrollment.getByRole('button', { name: 'Pause dispatch' }).click();
   await expect(enrollment).toContainText('Dispatch paused');
+  await enrollment.getByRole('button', { name: 'Add conversations' }).click();
+  await enrollment.getByLabel('Coordination role for ' + threads[2]).selectOption('integration');
+  await enrollment.getByRole('checkbox').check();
+  await enrollment.getByRole('button', { name: 'Add selected conversations' }).click();
+  await expect(enrollment.getByText('integration', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(configure).toBeFocused();
+  await page.getByRole('button', { name: 'Close session' }).click();
+  await page.getByRole('button', { name: /^Overview/ }).click();
+  const feature = b.pc.store.snapshot(35000).tasks.find((task) => task.threadId === threads[1])!;
+  const featureCard = page.locator(
+    `.remote-task[data-machine-id="${b.id}"]:visible [data-task-id="${feature.id}"]`,
+  );
+  await featureCard.getByRole('button', { name: 'View details', exact: true }).click();
+  await configure.click();
+  await expect(enrollment.getByLabel('Coordination role for ' + threads[1])).toHaveValue('worker');
+  await enrollment.getByRole('checkbox').check();
+  await enrollment.getByRole('button', { name: 'Add this session' }).click();
+  await expect(enrollment).toContainText('This session is enrolled as worker');
+  await expect(enrollment).toContainText('Dispatch paused');
   await enrollment.getByRole('button', { name: 'Close enrollment' }).click();
+  await expect(configure).toBeFocused();
+  await page.getByRole('button', { name: 'Close details' }).click();
   await page.getByRole('button', { name: 'Manage enrollment on Office PC' }).click();
   await expect(enrollment).toContainText('Office PC · Local connection');
   await expect(
@@ -593,11 +643,22 @@ try {
       .filter((call) => call.url.includes('/api/coordination/'))
       .map((call) => [call.url, call.body.op]),
   ).toEqual(
-    ['enroll', 'pause', 'resume', 'revoke'].map((op) => [
+    ['enroll', 'pause', 'enroll', 'enroll', 'resume', 'revoke'].map((op) => [
       `${relay.origin}/remote/machines/${b.id}/api/coordination/${op === 'enroll' ? 'enroll' : 'manage'}`,
       op === 'enroll' ? undefined : op,
     ]),
   );
+  const enrollments = calls
+    .filter((c) => c.url.endsWith('/api/coordination/enroll'))
+    .map((c) => c.body);
+  expect(enrollments.map((body) => body.participants)).toEqual([
+    [{ thread: threads[0], role: 'coordinator' }],
+    [{ thread: threads[2], role: 'integration' }],
+    [{ thread: threads[1], role: 'worker' }],
+  ]);
+  expect(enrollments[0].group).toBeUndefined();
+  expect(enrollments[1].group).toBeTruthy();
+  expect(enrollments[2].group).toBe(enrollments[1].group);
   expect(errors).toEqual([]);
   console.log(
     'Workspace/actions PASS: local/all/individual PC switching and scoped enrollment, Back/Forward, failed switch rollback, management return, task/session filters and draft retention, PC-specific images, simultaneous live drafts, steering/stopping identical execution IDs, reply/upload/settings routing, offline draft recovery, Done/Reopen, new tasks, saved sessions, and responsive layout. Real local relay/backends; Codex is a fixture.',

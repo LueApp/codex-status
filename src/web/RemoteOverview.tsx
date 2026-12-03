@@ -832,6 +832,7 @@ export function RemoteOverview({
                   {machine.snapshot && clientFor(machine).isAvailable() ? (
                     <ApiProvider value={clientFor(machine)}>
                       <Sessions
+                        canCoordinate={machine.auth?.canCoordinate}
                         collectors={machine.snapshot.collectors.map((collector) => ({
                           ...collector,
                           machine: machine.name,
@@ -879,6 +880,10 @@ export function RemoteOverview({
         >
           <TaskDetail
             task={{ ...selectedTask, machine: selectedMachine.name }}
+            canCoordinate={
+              selectedMachine.auth?.canCoordinate &&
+              selectedTask.collectorId === selectedMachine.auth.collectorId
+            }
             close={() => setSelected(null)}
             onRename={
               selectedMachine.auth?.canRenameSessions && clientFor(selectedMachine).isAvailable()

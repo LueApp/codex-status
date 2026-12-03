@@ -4,14 +4,16 @@ import { runSettingsSchema } from './execution.js';
 
 export const participantRole = z.enum(['coordinator', 'worker', 'integration']);
 export const participantSchema = z.strictObject({ thread: z.uuid(), role: participantRole });
+export const maxParticipants = 32;
 export const enrollmentSchema = z
   .strictObject({
-    participants: z.array(participantSchema).min(2).max(32),
+    group: z.uuid().optional(),
+    participants: z.array(participantSchema).min(1).max(maxParticipants),
     exclusive: z.literal(true),
   })
   .refine(
-    ({ participants: p }) =>
-      p.filter((x) => x.role === 'coordinator').length === 1 &&
+    ({ group, participants: p }) =>
+      p.filter((x) => x.role === 'coordinator').length === (group ? 0 : 1) &&
       new Set(p.map((x) => x.thread)).size === p.length,
   );
 export const profileSchema = runSettingsSchema.extend({
@@ -85,6 +87,7 @@ export interface MessageInfo {
   accepted: number;
 }
 export interface GroupView {
+  supportsMemberAddition?: boolean;
   group: string | null;
   coordinator: string | null;
   machine: string;

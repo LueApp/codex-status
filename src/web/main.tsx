@@ -935,6 +935,7 @@ function App() {
                 <Activity mode={section === 'sessions' ? 'visible' : 'hidden'}>
                   <Sessions
                     collectors={collectors}
+                    canCoordinate={auth.canCoordinate}
                     executionCollectorId={auth.canExecute ? auth.collectorId : undefined}
                     activeTaskIds={tasks
                       .filter(
@@ -1108,6 +1109,7 @@ function App() {
             {selectedTask && (
               <TaskDetail
                 task={selectedTask}
+                canCoordinate={auth.canCoordinate && selectedTask.collectorId === auth.collectorId}
                 onRename={
                   auth.canRenameSessions
                     ? (name) => {

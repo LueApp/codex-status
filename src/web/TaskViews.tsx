@@ -1,4 +1,5 @@
 import { ThreadIdentity } from './ThreadIdentity.js';
+import { EnrollmentButton } from './CoordinationPanel.js';
 import { RenameSession } from './RenameSession.js';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -520,6 +521,7 @@ function EventContent({ e }: { e: TaskEvent }) {
 }
 export function TaskDetail({
   task,
+  canCoordinate,
   close,
   onRename,
   onFollowUp,
@@ -532,6 +534,7 @@ export function TaskDetail({
   canPasteFilePaths,
 }: {
   task: Task;
+  canCoordinate?: boolean;
   close: () => void;
   onRename?: (name: string) => void;
   onFollowUp?: (text?: string) => void;
@@ -543,7 +546,7 @@ export function TaskDetail({
   canStop?: boolean;
   canPasteFilePaths?: boolean;
 }) {
-  const { api, isAvailable, connectionLabel, machineName } = useApiClient();
+  const { api, isAvailable, connectionLabel, connectionScope, machineName } = useApiClient();
   const dialog = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState('timeline');
   const [before, setBefore] = useState<number | null>(null);
@@ -650,6 +653,12 @@ export function TaskDetail({
           </div>
           {connectionLabel && <p className="connection-route">{connectionLabel}</p>}
           <Badge status={task.status} />
+          {canCoordinate && task.threadId && !task.demo && (
+            <EnrollmentButton
+              key={connectionScope() + task.threadId}
+              session={{ thread: task.threadId, title: task.title }}
+            />
+          )}
           {canControlRun && task.stopControl && (
             <StopButton key={`stop-${task.stopControl.id}`} control={task.stopControl} />
           )}

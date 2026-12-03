@@ -3077,3 +3077,10 @@ pre.command {
 .thread-identity, .coordination-panel { overflow-wrap: anywhere; }
 .coordination-panel label, .coordination-panel small { display: block; margin: .5em 0; }
 .coordination-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24em; overflow: auto; }
+
+.detail-header .badge + .browse-button {
+  margin-inline-start: 8px;
+}
+.enrollment-form > div + div {
+  margin-top: 12px;
+}

@@ -1,4 +1,5 @@
 import { ThreadIdentity } from './ThreadIdentity.js';
+import { EnrollmentButton } from './CoordinationPanel.js';
 import { RenameSession } from './RenameSession.js';
 import { useEffect, useRef, useState } from 'react';
 import { ConversationHistory } from './ConversationHistory.js';
@@ -16,16 +17,18 @@ import {
 
 function SessionHistory({
   session,
+  canCoordinate,
   onClose,
   onTask,
   onResume,
 }: {
   session: SessionRow;
+  canCoordinate?: boolean;
   onClose: () => void;
   onTask: (id: string) => void;
   onResume?: () => void;
 }) {
-  const { connectionLabel, machineName } = useApiClient();
+  const { connectionLabel, connectionScope, machineName } = useApiClient();
   const dialog = useRef<HTMLDialogElement>(null);
   const [page, setPage] = useState<HistoryPage | null>(null);
   const [error, setError] = useState('');
@@ -59,6 +62,12 @@ function SessionHistory({
           <span className="badge">
             {session.archived ? 'Archived' : 'Saved'} · {session.source}
           </span>
+          {canCoordinate && (
+            <EnrollmentButton
+              key={connectionScope() + session.id}
+              session={{ thread: session.id, title: session.title }}
+            />
+          )}
           <p>{session.project}</p>
         </header>
         <div className="detail-body">
@@ -139,12 +148,14 @@ function tokenUsage(total: number | null | undefined) {
 }
 export function Sessions({
   collectors,
+  canCoordinate,
   onTask,
   onResume,
   executionCollectorId,
   activeTaskIds = [],
 }: {
   collectors: Collector[];
+  canCoordinate?: boolean;
   onTask: (id: string) => void;
   onResume?: (session: SessionRow) => void;
   executionCollectorId?: string;
@@ -358,6 +369,7 @@ export function Sessions({
       {selected && (
         <SessionHistory
           session={selected}
+          canCoordinate={canCoordinate && selected.collectorId === executionCollectorId}
           onClose={() => setSelected(null)}
           onTask={onTask}
           onResume={

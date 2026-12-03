@@ -15,6 +15,7 @@ import {
 } from '../shared/execution.js';
 import {
   enrollmentSchema,
+  maxParticipants,
   profileSchema,
   shellWord,
   type AgentCommand,
@@ -203,7 +204,7 @@ export class Coordination {
       );
     return result.data;
   }
-  candidates(search: string) {
+  candidates(search: string, exactThread?: string) {
     const rows = this.db
       .prepare(
         `WITH candidates AS (
@@ -211,10 +212,17 @@ export class Coordination {
       UNION ALL SELECT json_extract(json,'$.threadId'),json_extract(json,'$.title'),created FROM tasks WHERE collector=? AND json_extract(json,'$.demo')=0
       UNION ALL SELECT json_extract(json,'$.sessionId'),NULL,json_extract(json,'$.createdAt') FROM executions
     ) SELECT thread,coalesce(n.name,max(title),thread) title FROM candidates c
-      LEFT JOIN session_names n ON n.collector=? AND n.id=c.thread WHERE thread IS NOT NULL
+      LEFT JOIN session_names n ON n.collector=? AND n.id=c.thread WHERE thread IS NOT NULL AND (? IS NULL OR c.thread=?)
       GROUP BY thread HAVING instr(lower(thread||' '||coalesce(n.name,max(title),'')),lower(?))>0 ORDER BY max(seen) DESC LIMIT 51`,
       )
-      .all(this.config.collectorId, this.config.collectorId, this.config.collectorId, search);
+      .all(
+        this.config.collectorId,
+        this.config.collectorId,
+        this.config.collectorId,
+        exactThread ?? null,
+        exactThread ?? null,
+        search,
+      );
     return {
       more: rows.length > 50,
       candidates: rows.slice(0, 50).map((row) => {
@@ -236,14 +244,31 @@ export class Coordination {
       }),
     };
   }
+  private newMembers(group: string | undefined, participants: Participant[]) {
+    const active = this.group();
+    if (active?.id !== group)
+      throw new CoordinationError('The selected group has changed. Review its current enrollment.');
+    if (!active) return participants;
+    if (!this.owned(active))
+      throw new CoordinationError('Open the group on its original service and collector.');
+    const current = this.members(active);
+    const additions = participants.filter(({ thread, role }) => {
+      const member = current.find((m) => m.thread === thread);
+      if (member && member.role !== role)
+        throw new CoordinationError('This session is already enrolled as ' + member.role + '.');
+      return !member;
+    });
+    if (current.length + additions.length > maxParticipants)
+      throw new CoordinationError(
+        `A coordination group supports up to ${maxParticipants} participants.`,
+      );
+    return additions;
+  }
   async enroll(input: z.infer<typeof enrollmentSchema>) {
-    const { participants } = enrollmentSchema.parse(input);
-    if (this.group())
-      throw new CoordinationError('Revoke the existing group before enrolling another.');
-    const gid = randomUUID(),
-      coordinator = participants.find((p) => p.role === 'coordinator')!.thread;
+    const { group, participants } = input;
+    const gid = group ?? randomUUID();
     const profiles = new Map<string, Profile>();
-    for (const { thread } of participants) {
+    for (const { thread } of this.newMembers(group, participants)) {
       const profile = this.profile(thread);
       try {
         await resumeMetadata(thread, this.config.spoolPath);
@@ -259,23 +284,27 @@ export class Coordination {
     const written: string[] = [];
     try {
       this.transaction(() => {
-        if (this.group()) throw new CoordinationError('Another group was enrolled.');
-        this.db
-          .prepare(
-            'INSERT INTO coord_groups(id,coordinator,machine,collector,service) VALUES(?,?,?,?,?)',
-          )
-          .run(
-            gid,
-            coordinator,
-            this.config.machine,
-            this.config.collectorId,
-            this.config.backendUrl,
-          );
-        for (const { thread, role } of participants) {
+        // Metadata reads yield. Check the expected group, membership and limit again under the write lock.
+        const additions = this.newMembers(group, participants);
+        if (!group)
+          this.db
+            .prepare(
+              'INSERT INTO coord_groups(id,coordinator,machine,collector,service) VALUES(?,?,?,?,?)',
+            )
+            .run(
+              gid,
+              participants.find((p) => p.role === 'coordinator')!.thread,
+              this.config.machine,
+              this.config.collectorId,
+              this.config.backendUrl,
+            );
+        for (const { thread, role } of additions) {
           const dir = memberDirectory(this.config.spoolPath, thread),
             runtime = join(dir, gid);
+          // An interrupted addition can leave files for a member whose transaction never committed.
+          rmSync(runtime, { recursive: true, force: true });
           mkdirSync(runtime, { recursive: true, mode: 0o700 });
-          written.push(runtime);
+          written.push(thread);
           const token = randomBytes(32).toString('base64url'),
             cap = join(runtime, 'access.json');
           writeFileSync(cap, JSON.stringify({ service: this.config.backendUrl, token }), {
@@ -304,8 +333,13 @@ export class Coordination {
         }
       });
     } catch (e) {
-      for (const p of participants) this.clearPointer(gid, p.thread);
-      for (const dir of written) rmSync(dir, { recursive: true, force: true });
+      for (const thread of written) {
+        this.clearPointer(gid, thread);
+        rmSync(join(memberDirectory(this.config.spoolPath, thread), gid), {
+          recursive: true,
+          force: true,
+        });
+      }
       throw e;
     }
     return this.view();
@@ -386,6 +420,7 @@ export class Coordination {
           }))
       : [];
     return {
+      supportsMemberAddition: true,
       group: g?.id ?? null,
       coordinator: g?.coordinator ?? null,
       machine: this.config.machine,
