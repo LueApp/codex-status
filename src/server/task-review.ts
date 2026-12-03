@@ -1,3 +1,4 @@
+import { isCoordinationWait, type Task } from '../shared/events.js';
 import { existsSync } from 'node:fs';
 import { z } from 'zod';
 import { Spool, ReviewConflict } from '../collector/spool.js';
@@ -15,16 +16,22 @@ export function reviewTask(
   config: ExecutionConfig,
   taskId: string,
   input: z.infer<typeof reviewRequest>,
+  displayTask: (task: Task) => Task = (task) => task,
 ) {
   const task = store.task(taskId);
   if (!task || task.collectorId !== config.collectorId || task.demo)
     throw new ReviewConflict('Connect to the original machine to review this task.');
   if (!existsSync(config.spoolPath))
     throw new ReviewConflict('The local collector is unavailable. Start it and try again.');
+  const waiting = isCoordinationWait(displayTask(task).status);
   const spool = new Spool(config.spoolPath);
   try {
     const event = spool.reviewTask({ ...input, taskId }, () => {
       const latest = store.task(taskId)!;
+      if (waiting)
+        throw new ReviewConflict(
+          'The coordinator still has pending worker assignments or returns.',
+        );
       if (latest.lastSeq !== input.expectedSeq)
         throw new ReviewConflict('This task changed. Refresh and try again.');
       if (

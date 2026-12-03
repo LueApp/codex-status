@@ -124,3 +124,21 @@ test('a resumed run ending between snapshots alerts even when both snapshots sho
   );
   assert.deepEqual(tracker.update(snapshot([cleanup], 3)), []);
 });
+
+test('coordinator waits stay quiet until a subsequent coordinator turn ends', () => {
+  const tracker = new TaskNotificationTracker();
+  const active = task();
+  tracker.update(snapshot([active]));
+  for (const [index, status] of (
+    ['waiting_for_workers', 'worker_update_queued'] as const
+  ).entries()) {
+    assert.deepEqual(
+      tracker.update(snapshot([{ ...active, status, endedAt: now }], index + 2)),
+      [],
+    );
+  }
+  const resumed = { ...active, runStartedAt: '2026-10-05T08:05:00.000Z' };
+  tracker.update(snapshot([resumed], 4));
+  const ended = { ...resumed, status: 'review' as const, endedAt: '2026-10-05T08:06:00.000Z' };
+  assert.deepEqual(tracker.update(snapshot([ended], 5)), [ended]);
+});

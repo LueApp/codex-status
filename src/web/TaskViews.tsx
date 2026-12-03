@@ -26,6 +26,8 @@ const labels: Record<Status, string> = {
   running: 'In progress',
   needs_input: 'Input requested',
   review: 'Review outcome',
+  waiting_for_workers: 'Waiting for workers',
+  worker_update_queued: 'Worker update queued',
   failed: 'Failed',
   interrupted: 'Monitoring interrupted',
   stopped: 'Stopped',

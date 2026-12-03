@@ -90,7 +90,18 @@ export const eventSchema = z.object({
 export type EventData = z.infer<typeof eventDataSchema>;
 export type TaskEvent = z.infer<typeof eventSchema>;
 export type Status =
-  'running' | 'needs_input' | 'review' | 'failed' | 'interrupted' | 'stopped' | 'completed';
+  | 'running'
+  | 'needs_input'
+  | 'review'
+  | 'waiting_for_workers'
+  | 'worker_update_queued'
+  | 'failed'
+  | 'interrupted'
+  | 'stopped'
+  | 'completed';
+export function isCoordinationWait(status: Status) {
+  return status === 'waiting_for_workers' || status === 'worker_update_queued';
+}
 export interface Task {
   questionControl?: QuestionControl;
   replyQuestion?: MessageQuestion;

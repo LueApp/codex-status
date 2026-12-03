@@ -18,6 +18,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { buildApp } from '../src/server/app.js';
 import type { GroupView, MemberInfo, Participant } from '../src/shared/coordination.js';
 import type { ExecutionRecord } from '../src/shared/execution.js';
+import type { Snapshot, Task } from '../src/shared/events.js';
 import { Spool } from '../src/collector/spool.js';
 
 async function until<T>(check: () => T | undefined | null | false, label: string) {
@@ -218,6 +219,194 @@ async function fixture(capacity: number, count: number) {
     },
   };
 }
+test(
+  'upgrade an enrolled service, isolate two groups and publish coordinator waits through the task API',
+  { timeout: 90000 },
+  async () => {
+    const f = await fixture(1, 2);
+    const spool = new Spool(f.config.execution.spoolPath);
+    const sync = () => {
+      for (let batch = spool.batch(); batch.length; batch = spool.batch()) {
+        f.server.store.ingest('local', batch);
+        spool.ack(batch.map((e) => e.id));
+      }
+    };
+    const get = async <T>(url: string) => {
+      const res = await f.server.app.inject({ url, headers: f.headers });
+      assert.equal(res.statusCode, 200, res.body);
+      return res.json<T>();
+    };
+    const task = (thread: string) => get<Task>('/api/tasks/' + spool.threadClaim(thread)!.task);
+    const snapshot = (token = '') =>
+      get<Snapshot>('/api/snapshot' + (token ? '?tasksSince=' + token : ''));
+    const enroll = (participants: Participant[], group?: string) =>
+      f.post('/api/coordination/enroll', { group, participants, exclusive: true });
+    try {
+      sync();
+      await f.manage('pause');
+      assert.equal((await task(f.A.thread)).status, 'review');
+      const baseline = await snapshot();
+      assert.equal((await snapshot(baseline.taskToken)).tasks, undefined);
+      await f.call(f.A, ['submit', f.W.thread, 'SHARED', '1'], 'FIXTURE_REPORT');
+      assert.equal((await task(f.A.thread)).status, 'waiting_for_workers');
+      assert.equal((await task(f.W.thread)).status, 'review');
+      let delta = await snapshot(baseline.taskToken);
+      const aTask = delta.tasks.find((t) => t.threadId === f.A.thread)!;
+      assert.equal(aTask.status, 'waiting_for_workers');
+      assert.match(aTask.stage, /paused/);
+      assert.equal(
+        (
+          await f.post('/api/tasks/' + aTask.id + '/review', {
+            id: randomUUID(),
+            expectedSeq: aTask.lastSeq,
+            action: 'done',
+          })
+        ).statusCode,
+        409,
+      );
+      f.server.store.db.exec(
+        'DROP INDEX coord_active_member; CREATE UNIQUE INDEX coord_active ON coord_groups(active) WHERE active=1;',
+      );
+      await f.restart();
+      assert.equal((await f.call(f.A, ['inspect'])).paused, true);
+      assert.equal((await task(f.A.thread)).status, 'waiting_for_workers');
+      const names = [randomUUID(), randomUUID(), randomUUID()];
+      for (const id of names) {
+        mkdirSync(join(f.dir, id));
+        await f.ended(await f.launch(id, 'Prepare second group'));
+      }
+      sync();
+      const people: Participant[] = names.slice(0, 2).map((thread, i) => ({
+        thread,
+        role: i ? 'worker' : 'coordinator',
+      }));
+      const res = await enroll(people);
+      assert.equal(res.statusCode, 200, res.body);
+      const second = res.json<GroupView>(),
+        [a, w] = second.participants;
+      assert.notEqual(second.group, f.view.group);
+      const choices = await get<{ candidates: { thread: string }[] }>(
+        '/api/coordination/candidates?available=1',
+      );
+      assert.deepEqual(
+        choices.candidates.map((c) => c.thread),
+        [names[2]],
+      );
+      const attempts = await Promise.all(
+        [f.view.group!, second.group!].map((group) =>
+          enroll([{ thread: names[2], role: 'integration' }], group),
+        ),
+      );
+      assert.deepEqual(attempts.map((r) => r.statusCode).sort(), [200, 409]);
+      const winner = attempts.find((r) => r.statusCode === 200)!.json<GroupView>();
+      const integration = winner.participants.find((p) => p.thread === names[2])!;
+      assert.equal((await f.call(integration, ['inspect'])).group, winner.group);
+      assert.equal((await get<GroupView>('/api/coordination')).group, null);
+      assert.equal(
+        (await get<GroupView>('/api/coordination?thread=' + w.thread)).group,
+        second.group,
+      );
+      assert.equal(
+        (await get<GroupView>('/api/coordination?group=' + f.view.group)).group,
+        f.view.group,
+      );
+      assert.equal((await get<GroupView>('/api/coordination?group=new')).groups?.length, 2);
+      assert.equal(
+        (await enroll([{ thread: f.W.thread, role: 'worker' }], second.group!)).statusCode,
+        409,
+      );
+      assert.equal((await enroll([{ thread: f.A.thread, role: 'coordinator' }])).statusCode, 409);
+      assert.equal((await f.call(a, ['inspect'])).groups, undefined);
+      await assert.rejects(
+        f.call(a, ['submit', f.W.thread, 'FOREIGN', '1'], 'test'),
+        /not enrolled/,
+      );
+      await f.call(a, ['submit', w.thread, 'SHARED', '1'], 'WAIT_FOR_STOP');
+      const worker = await until(
+        () =>
+          f
+            .events()
+            .find(
+              (m) =>
+                m.gid === second.group &&
+                m.kind === 'assignment' &&
+                m.execution &&
+                f.rec(String(m.execution))?.turnStarted,
+            ),
+        'second worker running',
+      );
+      assert.equal((await task(a.thread)).status, 'waiting_for_workers');
+      assert.equal((await f.call(f.A, ['inspect'])).messages[0].state, 'queued');
+      await f.post('/api/coordination/manage', { group: second.group, op: 'pause' });
+      await f.call(
+        w,
+        ['report', 'SHARED', '1'],
+        JSON.stringify({
+          status: 'result',
+          behavior: 'Checked',
+          branch: 'none',
+          worktree: 'none',
+          commit: null,
+          tests: 'fixture',
+          evidence: 'fixture',
+          dependencies: 'none',
+          blockers: 'none',
+        }),
+      );
+      assert.equal((await task(a.thread)).status, 'worker_update_queued');
+      assert.equal((await task(f.A.thread)).status, 'waiting_for_workers');
+      assert.equal((await f.call(f.A, ['reports'])).messages.length, 0);
+      await f.manage('resume');
+      assert.equal(
+        f.events().find((m) => m.gid === f.view.group && m.kind === 'assignment')?.state,
+        'queued',
+      );
+      await f.stop(String(worker.execution));
+      await until(
+        () =>
+          f
+            .events()
+            .some((m) => m.gid === f.view.group && m.kind === 'report' && m.state === 'ended'),
+        'first coordinator receives its own report',
+      );
+      sync();
+      assert.equal((await task(f.A.thread)).status, 'review');
+      assert.equal((await task(a.thread)).status, 'worker_update_queued');
+      await f.restart();
+      assert.equal((await f.call(w, ['inspect'])).group, second.group);
+      await f.post('/api/coordination/manage', { group: second.group, op: 'resume' });
+      await until(
+        () =>
+          f
+            .events()
+            .some((m) => m.gid === second.group && m.kind === 'outcome' && m.state === 'ended'),
+        'second coordinator receives failure and report',
+      );
+      sync();
+      assert.equal((await task(a.thread)).status, 'review');
+      assert.ok(
+        (await f.call(f.A, ['reports'])).messages.every(
+          (m: { recipient: string }) => m.recipient === f.A.thread,
+        ),
+      );
+      await f.post('/api/coordination/manage', { group: second.group, op: 'revoke' });
+      assert.equal((await f.call(f.A, ['inspect'])).group, f.view.group);
+      assert.equal((await get<GroupView>('/api/coordination')).groups?.length, 1);
+      await f.manage('pause');
+      await f.call(f.A, ['submit', f.W.thread, 'CANCEL', '1'], 'wait');
+      delta = await snapshot();
+      await f.call(f.A, ['cancel', 'CANCEL', '1']);
+      assert.equal(
+        (await snapshot(delta.taskToken)).tasks.find((t) => t.id === aTask.id)?.status,
+        'review',
+      );
+    } finally {
+      spool.close();
+      await f.close();
+    }
+  },
+);
+
 test('start with a coordinator and extend that same group across retries and restarts', async () => {
   const f = await fixture(1, 3);
   try {

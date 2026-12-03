@@ -32,12 +32,25 @@ export function coordinationRoutes(
   const check = async (req: FastifyRequest) => {
     if (!(await operator(req))) throw new CoordinationError('Operator access required.', 403);
   };
-  app.get('/api/coordination', { preHandler: check }, async () => service.view());
+  app.get('/api/coordination', { preHandler: check }, async (req) =>
+    service.view(
+      z
+        .object({
+          group: z.union([z.uuid(), z.literal('new')]).optional(),
+          thread: z.uuid().optional(),
+        })
+        .parse(req.query),
+    ),
+  );
   app.get('/api/coordination/candidates', { preHandler: check }, async (req) => {
-    const { search, thread } = z
-      .object({ search: z.string().max(200).default(''), thread: z.uuid().optional() })
+    const { search, thread, available } = z
+      .object({
+        search: z.string().max(200).default(''),
+        thread: z.uuid().optional(),
+        available: z.literal('1').optional(),
+      })
       .parse(req.query);
-    return service.candidates(search, thread);
+    return service.candidates(search, thread, !!available);
   });
   app.post('/api/coordination/enroll', { preHandler: check }, async (req) =>
     service.enroll(enrollmentSchema.parse(req.body)),

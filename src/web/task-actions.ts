@@ -1,10 +1,18 @@
-import type { Task } from '../shared/events.js';
+import { isCoordinationWait, type Task } from '../shared/events.js';
 
 export function isOpenTask(task: Task) {
-  return ['running', 'needs_input', 'review', 'stopped'].includes(task.status);
+  return (
+    isCoordinationWait(task.status) ||
+    ['running', 'needs_input', 'review', 'stopped'].includes(task.status)
+  );
 }
 export function reviewAction(task: Task, auth: { canReviewTasks?: boolean; collectorId?: string }) {
-  if (!auth.canReviewTasks || task.demo || ['failed', 'interrupted'].includes(task.status))
+  if (
+    !auth.canReviewTasks ||
+    task.demo ||
+    isCoordinationWait(task.status) ||
+    ['failed', 'interrupted'].includes(task.status)
+  )
     return null;
   const action = task.status === 'completed' ? ('reopen' as const) : ('done' as const);
   const label = action === 'done' ? 'Done' : 'Reopen';

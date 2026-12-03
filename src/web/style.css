@@ -510,6 +510,11 @@ p {
   background: #edf6f1;
   color: #5c9c7b;
 }
+.badge.waiting_for_workers,
+.badge.worker_update_queued {
+  background: #eaf2f7;
+  color: #39627b;
+}
 .badge.needs_input {
   background: #fbf3e4;
   color: #bb9856;
@@ -3080,6 +3085,9 @@ pre.command {
 
 .detail-header .badge + .browse-button {
   margin-inline-start: 8px;
+}
+.coordination-panel select {
+  max-width: 100%;
 }
 .enrollment-form > div + div {
   margin-top: 12px;

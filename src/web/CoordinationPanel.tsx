@@ -97,7 +97,7 @@ export function EnrollmentButton({
 // A slow poll must not overwrite a newer enrollment or group-management receipt.
 function useCoordinationRead<T>(path: string) {
   const { api } = useApiClient();
-  const [data, setData] = useState<T>();
+  const [result, setResult] = useState<{ path: string; data: T }>();
   const [error, setError] = useState('');
   const generation = useRef(0);
   useEffect(() => {
@@ -108,7 +108,7 @@ function useCoordinationRead<T>(path: string) {
       try {
         const next = await api<T>(path, { signal: abort.signal });
         if (!abort.signal.aborted && before === generation.current) {
-          setData(next);
+          setResult({ path, data: next });
           setError('');
         }
       } catch (cause) {
@@ -126,10 +126,10 @@ function useCoordinationRead<T>(path: string) {
   }, [api, path]);
   function replace(next: T) {
     generation.current++;
-    setData(next);
+    setResult({ path, data: next });
     setError('');
   }
-  return { data, error, replace };
+  return { data: result?.path === path ? result.data : undefined, error, replace };
 }
 
 function EnrollmentForm({
@@ -144,6 +144,7 @@ function EnrollmentForm({
   const { api } = useApiClient();
   const [search, setSearch] = useState('');
   const query = new URLSearchParams(session ? { thread: session.thread } : { search });
+  if (view.groups) query.set('available', '1');
   const { data: page, error: loadError } = useCoordinationRead<{
     candidates: Candidate[];
     more: boolean;
@@ -302,18 +303,33 @@ export function CoordinationPanel({
   session?: OpenSession;
 }) {
   const { api } = useApiClient();
+  const [selection, setSelection] = useState('');
+  const query = new URLSearchParams();
+  if (selection) query.set('group', selection);
+  if (session) query.set('thread', session.thread);
   const {
     data: view,
     error: readError,
     replace,
-  } = useCoordinationRead<GroupView>('/api/coordination');
+  } = useCoordinationRead<GroupView>(
+    query.size ? '/api/coordination?' + query : '/api/coordination',
+  );
+  const currentSelection = useRef(selection);
+  currentSelection.current = selection;
+  useEffect(() => {
+    // Keep this group selected when another operator adds or retires a group.
+    if (!selection && view?.group && view.groups) setSelection(view.group);
+  }, [selection, view?.group, view?.groups]);
   const [addingTo, setAddingTo] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   function updated(next: GroupView) {
+    if (currentSelection.current !== selection) return;
     replace(next);
     setError('');
     setAddingTo(null);
+    if (next.groups)
+      setSelection((previous) => (previous === selection ? (next.group ?? 'new') : previous));
   }
   async function manage(op: string, execution?: string) {
     setError('');
@@ -342,12 +358,42 @@ export function CoordinationPanel({
         </p>
       )}
       {view?.issue && <p role="alert">{view.issue}</p>}
+      {view?.group && !view.groups && view.supportsMemberAddition && (
+        <p>Update this service to 0.19.0 or later to create additional groups.</p>
+      )}
+      {!!view?.groups?.length && !member && (
+        <label>
+          Coordination group{' '}
+          <select
+            aria-label="Coordination group"
+            disabled={busy}
+            value={view.group ?? (selection === 'new' ? 'new' : '')}
+            onChange={(event) => {
+              setSelection(event.target.value);
+              setAddingTo(null);
+              setError('');
+            }}
+          >
+            <option value="" disabled>
+              Choose a group
+            </option>
+            <option value="new">Create a new group</option>
+            {view.groups.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.title === g.coordinator ? g.coordinator : g.title + ' · ' + g.coordinator}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {!view ? (
         <p>Loading group…</p>
       ) : session && !view.supportsMemberAddition ? (
         <p>
           Update this service to 0.18.0 or later to configure enrollment from an opened session.
         </p>
+      ) : !view.group && !!view.groups?.length && selection !== 'new' ? (
+        <p>Choose the coordinator to join or create a new group with its own coordinator.</p>
       ) : !view.group ? (
         <EnrollmentForm
           key={session?.thread ?? 'new'}

@@ -117,11 +117,14 @@ export async function buildApp(config: AppConfig) {
       }),
     };
   };
-  const displayTask = (task: Parameters<typeof sessions.displayTask>[0]) =>
-    taskControls(sessions.displayTask(task));
+  const displayTasks = (tasks: Parameters<typeof sessions.displayTasks>[0]) => {
+    const displayed = sessions.displayTasks(tasks).map(taskControls);
+    return coordination?.displayTasks(displayed) ?? displayed;
+  };
+  const displayTask = (task: Parameters<typeof sessions.displayTask>[0]) => displayTasks([task])[0];
   const snapshot = () => {
     const value = store.snapshot(timeout);
-    return { ...value, tasks: sessions.displayTasks(value.tasks).map(taskControls) };
+    return { ...value, tasks: displayTasks(value.tasks) };
   };
   let lastRevision = store.revision();
   const revisionTimer = setInterval(() => {
@@ -555,9 +558,15 @@ export async function buildApp(config: AppConfig) {
         .code(403)
         .send({ error: 'Connect to the original machine to review this task.' });
     try {
-      const reviewed = reviewTask(store, config.execution, id, reviewRequest.parse(req.body));
+      const reviewed = reviewTask(
+        store,
+        config.execution,
+        id,
+        reviewRequest.parse(req.body),
+        displayTask,
+      );
       broadcast();
-      return { task: sessions.displayTask(reviewed), revision: store.revision() };
+      return { task: displayTask(reviewed), revision: store.revision() };
     } catch (error) {
       if (error instanceof ReviewConflict) return reply.code(409).send({ error: error.message });
       throw error;

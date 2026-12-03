@@ -3,7 +3,9 @@ import { mkdtempSync, mkdirSync, copyFileSync, chmodSync, writeFileSync, rmSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import type { GroupView } from '../src/shared/coordination.js';
+import { execFile, execFileSync } from 'node:child_process';
 import { buildApp, type AppConfig } from '../src/server/app.js';
 import { Spool } from '../src/collector/spool.js';
 import { SessionStore } from '../src/server/sessions.js';
@@ -527,7 +529,7 @@ try {
     }
   }
   // Stage enrollment on PC B from the opened conversations in the phone layout.
-  const threads = [randomUUID(), randomUUID(), randomUUID()];
+  const threads = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
   const executionCount = () =>
     b.pc.store.db.prepare('SELECT count(*) AS n FROM executions').get()!.n;
   for (const thread of threads) {
@@ -613,6 +615,12 @@ try {
   );
   await featureCard.getByRole('button', { name: 'View details', exact: true }).click();
   await configure.click();
+  const chooseGroup = enrollment.getByRole('combobox', { name: 'Coordination group' });
+  const firstGroup = await chooseGroup
+    .locator('option')
+    .filter({ hasText: threads[0] })
+    .getAttribute('value');
+  await chooseGroup.selectOption(firstGroup!);
   await expect(enrollment.getByLabel('Coordination role for ' + threads[1])).toHaveValue('worker');
   await enrollment.getByRole('checkbox').check();
   await enrollment.getByRole('button', { name: 'Add this session' }).click();
@@ -621,6 +629,50 @@ try {
   await enrollment.getByRole('button', { name: 'Close enrollment' }).click();
   await expect(configure).toBeFocused();
   await page.getByRole('button', { name: 'Close details' }).click();
+  const otherTask = b.pc.store.snapshot(35000).tasks.find((task) => task.threadId === threads[3])!;
+  await page
+    .locator(`.remote-task[data-machine-id="${b.id}"]:visible [data-task-id="${otherTask.id}"]`)
+    .getByRole('button', { name: 'View details', exact: true })
+    .click();
+  await configure.click();
+  await chooseGroup.selectOption('new');
+  await enrollment.getByRole('checkbox').check();
+  await enrollment.getByRole('button', { name: 'Set as coordinator' }).click();
+  await expect(enrollment).toContainText('This session is enrolled as coordinator');
+  await expect(enrollment).not.toContainText(threads[0]);
+  await enrollment.getByRole('button', { name: 'Close enrollment' }).click();
+  await page.getByRole('button', { name: 'Close details' }).click();
+  const groupView = (await (
+    await read(
+      relay.origin,
+      `/remote/machines/${b.id}/api/coordination?group=${firstGroup}`,
+      cookie,
+    )
+  ).json()) as GroupView;
+  const helper = groupView.participants.find((p) => p.role === 'coordinator')!.helper;
+  const submit = promisify(execFile)(helper, ['submit', threads[1], 'WAITING', '1']);
+  submit.child.stdin!.end('Wait in this paused fixture group');
+  await submit;
+  const coordinatorTask = b.pc.store
+    .snapshot(35000)
+    .tasks.find((task) => task.threadId === threads[0])!;
+  const coordinatorCard = page.locator(
+    `.remote-task[data-machine-id="${b.id}"]:visible [data-task-id="${coordinatorTask.id}"]`,
+  );
+  await expect(coordinatorCard.locator('.badge')).toHaveText('Waiting for workers', {
+    timeout: 30000,
+  });
+  await expect(coordinatorCard.getByRole('button', { name: 'Done', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: /^Needs attention/ }).click();
+  await expect(coordinatorCard).toBeHidden();
+  await page.getByRole('button', { name: /^Active/ }).click();
+  await coordinatorCard.getByRole('button', { name: 'View details' }).click();
+  await expect(
+    page.getByRole('dialog').getByText('Waiting for workers', { exact: true }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Close details' }).click();
+  await promisify(execFile)(helper, ['cancel', 'WAITING', '1']);
+  await expect(coordinatorCard.locator('.badge')).toHaveText('Review outcome', { timeout: 30000 });
   await page.getByRole('button', { name: 'Manage enrollment on Office PC' }).click();
   await expect(enrollment).toContainText('Office PC · Local connection');
   await expect(
@@ -629,6 +681,7 @@ try {
   await page.keyboard.press('Escape');
   await workspace.selectOption('remote:' + b.id);
   await manageB.click();
+  await chooseGroup.selectOption(firstGroup!);
   await enrollment.getByRole('button', { name: 'Resume dispatch' }).click();
   await expect(enrollment).toContainText('Dispatch enabled');
   page.once('dialog', (dialog) => dialog.accept());
@@ -643,7 +696,7 @@ try {
       .filter((call) => call.url.includes('/api/coordination/'))
       .map((call) => [call.url, call.body.op]),
   ).toEqual(
-    ['enroll', 'pause', 'enroll', 'enroll', 'resume', 'revoke'].map((op) => [
+    ['enroll', 'pause', 'enroll', 'enroll', 'enroll', 'resume', 'revoke'].map((op) => [
       `${relay.origin}/remote/machines/${b.id}/api/coordination/${op === 'enroll' ? 'enroll' : 'manage'}`,
       op === 'enroll' ? undefined : op,
     ]),
@@ -655,6 +708,7 @@ try {
     [{ thread: threads[0], role: 'coordinator' }],
     [{ thread: threads[2], role: 'integration' }],
     [{ thread: threads[1], role: 'worker' }],
+    [{ thread: threads[3], role: 'coordinator' }],
   ]);
   expect(enrollments[0].group).toBeUndefined();
   expect(enrollments[1].group).toBeTruthy();

@@ -87,6 +87,7 @@ export interface MessageInfo {
   accepted: number;
 }
 export interface GroupView {
+  groups?: { id: string; coordinator: string; title: string }[];
   supportsMemberAddition?: boolean;
   group: string | null;
   coordinator: string | null;
