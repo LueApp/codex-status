@@ -97,7 +97,8 @@ export async function buildApp(config: AppConfig) {
   const coordination = executions?.config.enabled ? new Coordination(store, executions) : null;
   if (coordination) coordinationRoutes(app, coordination, auth.operator);
   const timeout = config.heartbeatTimeoutMs ?? 35000;
-  const clients = new Set<ServerResponse>();
+  const clients = new Map<ServerResponse, () => void>();
+  let closing = false;
   let notifyTimer: ReturnType<typeof setTimeout> | undefined;
   const taskControls = (task: Parameters<typeof sessions.displayTask>[0]) => {
     if (task.demo || task.collectorId !== config.execution?.collectorId) return task;
@@ -136,7 +137,7 @@ export async function buildApp(config: AppConfig) {
       notifyTimer = undefined;
       const s = snapshot();
       const message = `id: ${s.revision}\nevent: snapshot\ndata: ${JSON.stringify(s)}\n\n`;
-      for (const client of clients) {
+      for (const client of clients.keys()) {
         if (client.writableLength > 2 * 1024 * 1024) client.destroy();
         else client.write(message);
       }
@@ -732,6 +733,7 @@ export async function buildApp(config: AppConfig) {
     return { ok: true };
   });
   app.get('/api/events', async (req, reply) => {
+    if (closing) return reply.code(503).send({ error: 'Service is closing' });
     if (clients.size >= 50) return reply.code(503).send({ error: 'Too many live viewers' });
     reply.hijack();
     const raw = reply.raw;
@@ -742,28 +744,44 @@ export async function buildApp(config: AppConfig) {
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
     });
-    clients.add(raw);
     const s = snapshot();
     // A fresh persisted snapshot on every connection reconciles any Last-Event-ID gap.
     raw.write(`retry: 2000\nid: ${s.revision}\nevent: snapshot\ndata: ${JSON.stringify(s)}\n\n`);
-    const ping = setInterval(() => {
-      if (!raw.write(`event: ping\ndata: ${Date.now()}\n\n`)) raw.destroy();
-    }, 15000);
-    // Recheck credentials on a new connection; don't let an SSE stream outlive auth indefinitely.
-    const expiry = setTimeout(() => raw.end(), 5 * 60000);
-    raw.on('close', () => {
+    function dispose() {
       clearInterval(ping);
       clearTimeout(expiry);
       clients.delete(raw);
-    });
+      raw.off('finish', dispose);
+      raw.off('close', dispose);
+    }
+    const ping = setInterval(() => {
+      if (raw.destroyed || raw.writableEnded) return dispose();
+      if (!raw.write(`event: ping\ndata: ${Date.now()}\n\n`)) {
+        dispose();
+        raw.destroy();
+      }
+    }, 15000).unref();
+    // Release both timers even if the peer disconnected before the listeners were attached.
+    const expiry = setTimeout(() => {
+      dispose();
+      raw.end();
+    }, 5 * 60000).unref();
+    clients.set(raw, dispose);
+    raw.once('finish', dispose);
+    raw.once('close', dispose);
+    if (raw.destroyed || raw.writableEnded) dispose();
   });
   if (config.webRoot && existsSync(config.webRoot)) {
     await app.register(staticPlugin, { root: config.webRoot });
   }
   app.addHook('preClose', async () => {
+    closing = true;
     previews.closeAll();
     remote.stop();
-    for (const c of clients) c.end();
+    for (const [client, dispose] of clients) {
+      dispose();
+      client.end();
+    }
   });
   app.addHook('onClose', async () => {
     clearInterval(revisionTimer);
