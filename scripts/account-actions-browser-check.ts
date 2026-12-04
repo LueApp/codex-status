@@ -560,21 +560,39 @@ try {
   const beforeEnrollment = executionCount();
   const workspace = page.getByRole('combobox', { name: 'Workspace', exact: true });
   const manageB = page.getByRole('button', { name: 'Manage enrollment on PC B', exact: true });
+  const savedCoordinator = {
+    id: threads[0],
+    title: 'Enrollment coordinator fixture',
+    preview: 'Existing saved thread',
+    project: b.cwd,
+    cwd: b.cwd,
+    machine: 'PC B',
+    source: 'exec',
+    archived: false,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
   new SessionStore(b.pc.store).ingest(
     'local',
     randomUUID(),
     [
+      savedCoordinator,
       {
-        id: threads[0],
-        title: 'Enrollment coordinator fixture',
-        preview: 'Existing saved thread',
-        project: b.cwd,
-        cwd: b.cwd,
-        machine: 'PC B',
-        source: 'exec',
-        archived: false,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        ...savedCoordinator,
+        id: threads[2],
+        title: 'Integration fixture',
+        metrics: {
+          usage: {
+            totalTokens: 1234567,
+            inputTokens: 1234500,
+            outputTokens: 67,
+            cachedInputTokens: null,
+            reasoningOutputTokens: null,
+          },
+          contextWindowTokens: null,
+          fileSizeBytes: null,
+          recordedAt: null,
+        },
       },
     ],
     false,
@@ -671,6 +689,16 @@ try {
     1,
   );
   await expect(group.locator('.participant-card .milestones')).toHaveCount(0);
+  await expect(
+    group
+      .locator('[data-participant-role="worker"]')
+      .getByText('Session tokens: Unavailable', { exact: true }),
+  ).toBeVisible();
+  await expect(
+    group
+      .locator('[data-participant-role="integration"]')
+      .getByText('Session tokens: 1,234,567', { exact: true }),
+  ).toBeVisible();
   await expect(coordinatorCard.locator('.report-timing')).toContainText(
     'ETA unavailable · 1 queued',
   );

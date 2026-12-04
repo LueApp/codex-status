@@ -697,7 +697,7 @@ p {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.card-meta span:first-child {
+.card-meta .card-machine {
   max-width: 38%;
   flex-shrink: 1;
 }
@@ -3163,6 +3163,11 @@ pre.command {
 }
 .participant-card .time-remaining {
   margin: 6px 0 10px;
+}
+.participant-card .card-meta {
+  padding-bottom: 8px;
+  color: #566c61;
+  font-variant-numeric: tabular-nums;
 }
 .participant-card .card-footer {
   flex-wrap: wrap;

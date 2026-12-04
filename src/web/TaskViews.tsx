@@ -342,26 +342,32 @@ export function TaskCard({
                 : `Outcome: ${t.outcome ?? 'Not provided'}`}
             </p>
           )}
-          <div className="card-meta">
-            <span>
-              <Icon name="machine" size={13} />
-              {machineName ?? t.machine}
-            </span>
-            {t.threadId && (
-              <span title="Cumulative total token usage reported by Codex">
-                Tokens:{' '}
-                {t.sessionTokenUsage == null ? 'Unavailable' : t.sessionTokenUsage.toLocaleString()}
-              </span>
-            )}
+        </>
+      )}
+      <div className="card-meta">
+        {!compact && (
+          <span className="card-machine">
+            <Icon name="machine" size={13} />
+            {machineName ?? t.machine}
+          </span>
+        )}
+        {t.threadId && (
+          <span title="Cumulative total token usage reported by Codex">
+            {compact ? 'Session tokens' : 'Tokens'}:{' '}
+            {t.sessionTokenUsage == null ? 'Unavailable' : t.sessionTokenUsage.toLocaleString()}
+          </span>
+        )}
+        {!compact && (
+          <>
             <span title="Time between launcher start and end; ongoing runs use the current time">
               <Icon name="clock" size={13} />
               {duration((t.endedAt ? Date.parse(t.endedAt) : now) - Date.parse(t.startedAt))}{' '}
               elapsed
             </span>
             <span>{duration(now - Date.parse(t.activityAt))} since activity</span>
-          </div>
-        </>
-      )}
+          </>
+        )}
+      </div>
       <footer className="card-footer">
         <Connection
           task={t}

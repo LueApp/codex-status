@@ -897,8 +897,10 @@ try {
   const groupId = randomUUID();
   const due = Date.now();
   const groupIds = [previewId, blockedId, 'd0000000-0000-4000-8000-000000000004'];
+  const workerThread = randomUUID();
   for (const [index, id] of groupIds.entries()) {
     const task = store.task(id)!;
+    if (index > 0) task.threadId = index === 1 ? workerThread : randomUUID();
     task.coordination = {
       group: groupId,
       coordinator: nativeThread,
@@ -924,6 +926,46 @@ try {
   await page.getByRole('button', { name: /^Active/ }).click();
   const group = page.locator(`.coordination-group[data-group-id="${groupId}"]`);
   await expect(group.locator('.participant-card')).toHaveCount(2);
+  const workerCard = group.locator('[data-participant-role="worker"]');
+  const integrationCard = group.locator('[data-participant-role="integration"]');
+  await expect(workerCard.getByText('Session tokens: Unavailable', { exact: true })).toBeVisible();
+  for (const totalTokens of [0, 125000]) {
+    catalog.ingest(
+      'demo-studio',
+      randomUUID(),
+      [
+        {
+          id: workerThread,
+          title: 'Worker token fixture',
+          preview: '',
+          project: 'fixture',
+          machine: 'fixture-laptop',
+          source: 'exec',
+          archived: false,
+          createdAt: new Date(due).toISOString(),
+          updatedAt: new Date().toISOString(),
+          metrics: {
+            ...sessionMetrics,
+            usage: {
+              ...sessionMetrics.usage,
+              inputTokens: totalTokens,
+              cachedInputTokens: 0,
+              outputTokens: 0,
+              reasoningOutputTokens: 0,
+              totalTokens,
+            },
+          },
+        },
+      ],
+      false,
+    );
+    await expect(
+      workerCard.getByText('Session tokens: ' + totalTokens.toLocaleString(), { exact: true }),
+    ).toBeVisible();
+  }
+  await expect(
+    integrationCard.getByText('Session tokens: Unavailable', { exact: true }),
+  ).toBeVisible();
   await expect(group.locator('[data-participant-role="integration"] .badge')).toHaveText(
     'Completed',
   );
