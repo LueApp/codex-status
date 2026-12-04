@@ -55,6 +55,22 @@ export function coordinationRoutes(
   app.post('/api/coordination/enroll', { preHandler: check }, async (req) =>
     service.enroll(enrollmentSchema.parse(req.body)),
   );
+  app.post('/api/coordination/workspace', { preHandler: check }, async (req) => {
+    const body = z
+      .strictObject({
+        group: z.uuid(),
+        coordinator: z.uuid(),
+        cwd: z.string().min(1).max(4000),
+        action: z.enum(['claim', 'release']),
+      })
+      .parse(req.body);
+    return service.coordinatorWorkspace(
+      body.group,
+      body.coordinator,
+      body.cwd,
+      body.action === 'release',
+    );
+  });
   app.post('/api/coordination/manage', { preHandler: check }, async (req) => {
     const body = z
       .strictObject({

@@ -4,6 +4,7 @@ import {
   coordinatorSetup,
   maxParticipants,
   type GroupView,
+  type MemberInfo,
   type Participant,
   type Profile,
 } from '../shared/coordination.js';
@@ -349,6 +350,43 @@ export function CoordinationPanel({
     }
   }
   const member = session && view?.participants.find((p) => p.thread === session.thread);
+  const coordinator = view?.participants.find((p) => p.role === 'coordinator');
+  const writable = (p: MemberInfo) => p.profile.bypass || p.profile.sandbox !== 'read-only';
+  const hasOtherWriter =
+    coordinator &&
+    writable(coordinator) &&
+    view?.participants.some((p) => p.thread !== coordinator.thread && writable(p));
+  async function workspace(release: boolean) {
+    if (!view || !coordinator) return;
+    const cwd = view.coordinatorWorkspace ?? coordinator.profile.cwd;
+    if (
+      !release &&
+      !window.confirm(
+        `Give the coordinator exclusive writable use of ${cwd}? Replies will default to its enrolled permissions. Other enrolled writers using this workspace will wait.`,
+      )
+    )
+      return;
+    setBusy(true);
+    setError('');
+    try {
+      updated(
+        await api<GroupView>('/api/coordination/workspace', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            group: view.group,
+            coordinator: coordinator.thread,
+            cwd,
+            action: release ? 'release' : 'claim',
+          }),
+        }),
+      );
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <article className="info-card coordination-panel">
       {showHeading && <h2>Conversation coordination</h2>}
@@ -444,6 +482,23 @@ export function CoordinationPanel({
           <button disabled={busy} onClick={() => void manage(view.paused ? 'resume' : 'pause')}>
             {view.paused ? 'Resume dispatch' : 'Pause dispatch'}
           </button>{' '}
+          {view.coordinatorWorkspace !== undefined &&
+            (hasOtherWriter || view.coordinatorWorkspace) &&
+            !view.issue && (
+              <p>
+                {view.coordinatorWorkspace && (
+                  <>
+                    Coordinator owns <code>{view.coordinatorWorkspace}</code>. Other writable turns
+                    in this workspace wait.{' '}
+                  </>
+                )}
+                <button disabled={busy} onClick={() => void workspace(!!view.coordinatorWorkspace)}>
+                  {view.coordinatorWorkspace
+                    ? 'Release workspace handoff'
+                    : 'Hand shared workspace to coordinator'}
+                </button>
+              </p>
+            )}
           <button
             disabled={busy}
             onClick={() => {

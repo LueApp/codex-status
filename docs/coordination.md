@@ -17,6 +17,14 @@ Adoption of an existing thread needs a matching local collector binding and a da
 
 Enrollment snapshots each participant's directory, model, reasoning effort and service tier when recorded, Git-directory check, sandbox and bypass selection. To adopt changed settings, drain or cancel obsolete work, revoke the group, run with the new settings, and enroll again. **Revoke group** invalidates its credentials immediately and retires its pending dispatch. Group history remains in the private service database.
 
+### A coordinator and legacy writers sharing one workspace
+
+For a group enrolled before 0.21.0, several writable profiles may refer to the same physical worktree or non-Git project directory. A full-bypass session still participates in workspace ownership checks. An operator can open **Manage enrollment → Hand shared workspace to coordinator** after affected participants finish their work. The service checks pending assignments, native launcher claims, uncertain outcomes, active writers and other groups before recording the handoff. Close independently launched writers yourself.
+
+Manual replies to A and automatic coordinator returns can then use A’s enrolled workspace and permission choices. Reopen the reply form to load the selected settings. Other members’ queued writable turns in the shared directory wait. Give workers distinct prepared worktrees for further writable work. Read-only replies with bypass off remain available. **Release workspace handoff** restores ordinary ownership checks and reply defaults. The handoff and release start zero turns.
+
+The operator endpoint is `POST /api/coordination/workspace` with `{ "action": "claim", "group": "<group UUID>", "coordinator": "<native A thread UUID>", "cwd": "<physical enrolled directory>" }`. Use `"action": "release"` with the same identifiers to undo it. The group view exposes `coordinatorWorkspace`, and the authenticated reply-settings lookup for A exposes `replyWorkspace` and `replySettings`.
+
 ## Local helper
 
 The executable named `coordinate` lives under `<absolute collector spool path>.coordination/<native thread ID>/<group UUID>/`. Use the quoted absolute path supplied by the dashboard or the current resume, from any working directory. Each executable sets `CODEX_STATUS_COORD_CONFIG` internally and invokes the installed Node helper with a sibling mode-0600 runtime file. The service authenticates the sender against a hash. Prompts, setup blocks and command arguments contain no bearer token.

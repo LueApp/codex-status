@@ -105,7 +105,7 @@ export function RunForm({
     const abort = new AbortController();
     setSettingsReady(false);
     setSettingsError('');
-    api<{ replySettings: unknown }>(
+    api<{ replySettings: unknown; replyWorkspace?: string }>(
       `/api/executions?sessionId=${encodeURIComponent(target.sessionId!)}`,
       {
         signal: AbortSignal.any([abort.signal, AbortSignal.timeout(10000)]),
@@ -115,6 +115,7 @@ export function RunForm({
         if (abort.signal.aborted) return;
         const saved =
           result.replySettings === null ? null : runSettingsSchema.parse(result.replySettings);
+        if (result.replyWorkspace) setCwdOverride((previous) => previous ?? result.replyWorkspace);
         setBypass(saved?.bypass ?? false);
         setSkipGitRepoCheck(saved?.skipGitRepoCheck ?? false);
         setSandbox(saved?.sandbox ?? 'workspace-write');

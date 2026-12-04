@@ -1584,3 +1584,102 @@ test('review byte budget preserves complete oversized bursts; urgent evidence by
     await f.close();
   }
 });
+
+test('an operator can hand an idle legacy workspace to A for manual replies and automatic reviews', async () => {
+  const f = await fixture(2, 3);
+  try {
+    const [a, w, integration] = f.ids;
+    const cwd = f.A.profile.cwd,
+      db = f.server.store.db;
+    const profile = { ...f.A.profile, cwd, bypass: true, sandbox: 'workspace-write' };
+    // Reproduce a pre-0.21 registry, with the most recent manual turn still read-only.
+    db.prepare('UPDATE coord_members SET profile=? WHERE thread IN (?,?)').run(
+      JSON.stringify(profile),
+      a,
+      w,
+    );
+    const payload = { group: f.view.group, coordinator: a, cwd, action: 'claim' };
+    const claim = () => f.post('/api/coordination/workspace', payload);
+    const manual = (thread: string) =>
+      f.post('/api/executions', {
+        ...profile,
+        sessionId: thread,
+        mode: 'resume',
+        id: randomUUID(),
+        prompt: 'Manual session reply',
+      });
+    const settings = async (id: string) =>
+      (
+        await f.server.app.inject({
+          url: '/api/executions?sessionId=' + id,
+          headers: f.headers,
+        })
+      ).json();
+    assert.equal((await settings(a)).replySettings.bypass, false);
+    assert.equal((await manual(a)).statusCode, 409);
+    assert.ok(
+      (await f.post('/api/coordination/workspace', payload, { authorization: 'Bearer invalid' }))
+        .statusCode >= 400,
+    );
+    assert.equal(
+      (await f.post('/api/coordination/workspace', { ...payload, coordinator: w })).statusCode,
+      409,
+    );
+    assert.equal(
+      (await f.post('/api/coordination/workspace', { ...payload, cwd: f.dir })).statusCode,
+      409,
+    );
+    const worker = await f.launch(w, 'WAIT_FOR_STOP');
+    await f.control(worker);
+    assert.equal((await claim()).statusCode, 409);
+    await f.stop(worker);
+    const spool = new Spool(f.config.execution.spoolPath);
+    try {
+      const { task } = spool.threadClaim(w)!;
+      spool.db.prepare('INSERT INTO uncertain_runs VALUES(?)').run(task);
+      assert.equal((await claim()).statusCode, 409);
+      assert.ok(spool.clearUncertain(w));
+    } finally {
+      spool.close();
+    }
+    const before = db.prepare('SELECT count(*) n FROM executions').get()!.n;
+    const handoff = await claim();
+    assert.equal(handoff.statusCode, 200, handoff.body);
+    assert.equal(handoff.json().coordinatorWorkspace, cwd);
+    assert.equal((await claim()).statusCode, 200);
+    assert.equal(db.prepare('SELECT count(*) n FROM executions').get()!.n, before);
+    await f.restart();
+    assert.equal((await settings(a)).replyWorkspace, cwd);
+    assert.equal((await settings(a)).replySettings.bypass, true);
+    assert.equal((await settings(w)).replySettings.bypass, false);
+    assert.equal((await manual(w)).statusCode, 409);
+    const readOnly = await f.launch(w, 'WAIT_FOR_STOP');
+    await f.control(readOnly);
+    const sent = await manual(a);
+    assert.equal(sent.statusCode, 200, sent.body);
+    const completed = await f.ended(sent.json().id);
+    assert.equal(completed.status, 'ended');
+    assert.equal(completed.runSettings?.bypass, true);
+    assert.equal(completed.cwd, cwd);
+    await f.stop(readOnly);
+    await f.call(f.A, ['submit', w, 'HELD', '1'], 'Wait for workspace');
+    await f.call(f.A, ['submit', integration, 'CHECK', '1'], 'FIXTURE_REPORT');
+    const review = await until(() => {
+      const m = f.event('CHECK', 1, 'report');
+      return m?.state === 'ended' && f.rec(String(m.execution));
+    }, 'coordinator reviewed the delivered result');
+    assert.equal(review.runSettings?.bypass, true);
+    assert.equal(review.cwd, cwd);
+    assert.equal(f.event('HELD')?.state, 'queued');
+    assert.equal(f.event('HELD')?.execution, null);
+    await f.manage('pause');
+    assert.equal(
+      (await f.post('/api/coordination/workspace', { ...payload, action: 'release' })).statusCode,
+      200,
+    );
+    assert.equal((await settings(a)).replyWorkspace, undefined);
+    assert.equal((await manual(a)).statusCode, 409);
+  } finally {
+    await f.close();
+  }
+});

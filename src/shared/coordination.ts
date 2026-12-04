@@ -146,6 +146,7 @@ export interface GroupView {
     usage: import('./execution.js').ExecutionRecord['usage'];
   }[];
   supportsMemberAddition?: boolean;
+  coordinatorWorkspace?: string | null;
   group: string | null;
   coordinator: string | null;
   machine: string;

@@ -65,6 +65,8 @@ type Message = MessageInfo & {
   launch: string | null;
 };
 class Deferred extends Error {}
+class WorkspaceHeld extends CoordinationError {}
+type WorkspaceOwner = { gid: string; thread: string; cwd: string; root: string };
 const helperPath = (spool: string, group: string, thread: string) =>
   join(memberDirectory(spool, thread), group, 'coordinate');
 const inFlight = (s: string) => s === 'starting' || s === 'running';
@@ -124,6 +126,7 @@ export class Coordination {
       CREATE INDEX IF NOT EXISTS coord_assignments ON coord_messages(gid,task,revision,kind);
       CREATE TABLE IF NOT EXISTS coord_steers(gid TEXT NOT NULL,key TEXT NOT NULL,digest TEXT NOT NULL,state TEXT NOT NULL,PRIMARY KEY(gid,key));
       CREATE TABLE IF NOT EXISTS coord_inspected(execution TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS coord_workspace_owners(gid TEXT PRIMARY KEY,thread TEXT NOT NULL,cwd TEXT NOT NULL,root TEXT UNIQUE NOT NULL);
       CREATE TABLE IF NOT EXISTS coord_setup_attempts(id INTEGER PRIMARY KEY,assignment INTEGER NOT NULL,record TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS coord_setup_history ON coord_setup_attempts(assignment,id);
       CREATE TABLE IF NOT EXISTS coord_creations(gid TEXT NOT NULL,key TEXT NOT NULL,actor TEXT NOT NULL,seq INTEGER NOT NULL UNIQUE,input TEXT NOT NULL,profile TEXT NOT NULL,root TEXT,thread TEXT,enrolled INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL,issue TEXT,PRIMARY KEY(gid,key));
@@ -445,9 +448,23 @@ export class Coordination {
     ownThread = '',
     requireGit = false,
     includeActive = true,
+    handoff?: WorkspaceOwner,
   ) {
     const root = writerRoot(profile, requireGit);
     if (!root) return null;
+    const owner =
+      handoff ??
+      (this.db
+        .prepare(
+          'SELECT w.* FROM coord_workspace_owners w JOIN coord_groups g ON g.id=w.gid WHERE g.active=1 AND w.root=?',
+        )
+        .get(root) as WorkspaceOwner | undefined);
+    if (owner && (ownThread !== owner.thread || physicalDirectory(profile.cwd) !== owner.cwd))
+      throw new WorkspaceHeld(
+        'The coordinator owns this workspace. Use a separate prepared worktree for writable work.',
+      );
+    if (owner && !this.owned(this.group(owner.gid)!))
+      throw new WorkspaceHeld('Restore the original group service before using its workspace.');
     const pending = this.db
       .prepare(
         `SELECT root FROM coord_creations c JOIN coord_groups g ON g.id=c.gid
@@ -455,13 +472,33 @@ export class Coordination {
       )
       .all(ownSeq, ownThread || 'none');
     const members = this.db
-      .prepare(`SELECT profile FROM coord_members WHERE hash IS NOT NULL AND thread!=?`)
+      .prepare(`SELECT gid,thread,profile FROM coord_members WHERE hash IS NOT NULL AND thread!=?`)
       .all(ownThread);
-    const occupied = [
-      ...pending.map((p) => String(p.root)),
-      ...members.map((p) => writerRoot(JSON.parse(String(p.profile)))),
-    ];
-    if (includeActive) {
+    const occupied: (string | null)[] = pending.map((p) => String(p.root));
+    for (const member of members) {
+      const peerRoot = writerRoot(JSON.parse(String(member.profile)));
+      if (peerRoot !== root) continue;
+      if (!owner || member.gid !== owner.gid) {
+        occupied.push(root);
+        continue;
+      }
+      const thread = String(member.thread);
+      const claim = this.localRun(thread);
+      // A monitored CLI owner may have no service execution. Only a matching
+      // live service record can establish that its effective workspace is safe.
+      const monitored =
+        !claim?.busy ||
+        this.db
+          .prepare(
+            "SELECT 1 FROM executions WHERE json_extract(json,'$.sessionId')=? AND json_extract(json,'$.taskId')=? AND json_extract(json,'$.status')='running' AND json_type(json,'$.runSettings')='object' AND json_type(json,'$.cwd')='text' LIMIT 1",
+          )
+          .get(thread, claim.task);
+      if (!claim || !monitored || this.unknown(thread))
+        throw new WorkspaceHeld(
+          'A previous writer has an active, uncertain or unavailable local claim. Inspect it before resuming.',
+        );
+    }
+    if (includeActive || owner) {
       const active = this.db
         .prepare(
           `SELECT json FROM executions WHERE json_extract(json,'$.status') IN ('starting','running')
@@ -474,11 +511,99 @@ export class Coordination {
           occupied.push(writerRoot({ ...rec.runSettings, cwd: rec.cwd }));
       }
     }
-    if (occupied.includes(root))
-      throw new CoordinationError(
-        'A managed writer owns this worktree. Prepare a different worktree or hand off ownership.',
+    if (occupied.includes(root)) {
+      const coordinator = ownThread && this.membership(ownThread);
+      const legacy =
+        coordinator &&
+        coordinator.role === 'coordinator' &&
+        members.some(
+          (m) => m.gid === coordinator.gid && writerRoot(JSON.parse(String(m.profile))) === root,
+        );
+      throw new WorkspaceHeld(
+        legacy
+          ? 'A managed writer owns this worktree. Open Manage enrollment and choose Hand shared workspace to coordinator after the affected writers are idle.'
+          : 'A managed writer owns this worktree. Prepare a different worktree or hand off ownership.',
       );
+    }
     return root;
+  }
+  private coordinatorOwner(thread: string) {
+    return this.db
+      .prepare(
+        'SELECT w.*,m.profile FROM coord_workspace_owners w JOIN coord_groups g ON g.id=w.gid AND g.active=1 AND g.coordinator=w.thread JOIN coord_members m ON m.gid=w.gid AND m.thread=w.thread AND m.hash IS NOT NULL WHERE w.thread=?',
+      )
+      .get(thread) as (WorkspaceOwner & { profile: string }) | undefined;
+  }
+  coordinatorReplyProfile(thread: string): Profile | undefined {
+    const owner = this.coordinatorOwner(thread);
+    if (!owner || !this.owned(this.group(owner.gid)!)) return;
+    const profile: Profile = JSON.parse(owner.profile);
+    if (physicalDirectory(profile.cwd) === owner.cwd && writerRoot(profile) === owner.root)
+      return { ...profile, cwd: owner.cwd };
+  }
+  coordinatorWorkspace(gid: string, thread: string, cwd: string, release: boolean) {
+    const g = this.group(gid);
+    if (!g || !this.owned(g) || g.coordinator !== thread)
+      throw new CoordinationError('Select the enrolled coordinator on its original service.');
+    this.transaction(() => {
+      const previous = this.coordinatorOwner(thread);
+      if (release) {
+        if (previous?.cwd !== cwd)
+          throw new CoordinationError('The selected ownership has changed.');
+        this.db.prepare('DELETE FROM coord_workspace_owners WHERE gid=?').run(gid);
+        return;
+      }
+      const profile: Profile = JSON.parse(this.member(g, thread).profile);
+      const root = writerRoot(profile);
+      if (!root || physicalDirectory(profile.cwd) !== cwd)
+        throw new CoordinationError(
+          'Select the writable directory in the enrolled coordinator profile.',
+        );
+      const existing = this.db
+        .prepare('SELECT gid FROM coord_workspace_owners WHERE root=?')
+        .get(root);
+      if (existing && existing.gid !== gid)
+        throw new CoordinationError('Another group owns this workspace.');
+      if (previous && (previous.root !== root || previous.cwd !== cwd))
+        throw new CoordinationError('Release the previous handoff before changing the workspace.');
+      const peers = this.members(g).filter(
+        (m) => m.thread !== thread && writerRoot(JSON.parse(m.profile)) === root,
+      );
+      if (!peers.length)
+        throw new CoordinationError('This group has no overlapping enrolled writer to hand off.');
+      if (!previous) {
+        for (const member of [this.member(g, thread), ...peers]) {
+          const claim = this.localRun(member.thread);
+          if (
+            !claim ||
+            claim.busy ||
+            this.unknown(member.thread) ||
+            this.db
+              .prepare(
+                "SELECT 1 FROM coord_messages WHERE gid=? AND recipient=? AND (state IN ('starting','running') OR (state='queued' AND execution IS NOT NULL)) LIMIT 1",
+              )
+              .get(gid, member.thread) ||
+            this.db
+              .prepare(
+                "SELECT 1 FROM executions WHERE json_extract(json,'$.sessionId')=? AND json_extract(json,'$.status') IN ('starting','running') LIMIT 1",
+              )
+              .get(member.thread)
+          )
+            throw new WorkspaceHeld(
+              'Complete or inspect outstanding work before handing off this workspace.',
+            );
+        }
+      }
+      const owner = { gid, thread, cwd, root };
+      this.checkWriter(profile, 0, thread, false, true, owner);
+      this.db
+        .prepare(
+          'INSERT INTO coord_workspace_owners VALUES(?,?,?,?) ON CONFLICT(gid) DO UPDATE SET thread=excluded.thread,cwd=excluded.cwd,root=excluded.root',
+        )
+        .run(gid, thread, cwd, root);
+    });
+    this.store.changed();
+    return this.view({ group: gid });
   }
   private pendingCount(gid: string) {
     return Number(
@@ -501,6 +626,7 @@ export class Coordination {
       this.transaction(() => {
         this.db.prepare('UPDATE coord_groups SET active=0,paused=1 WHERE id=?').run(id);
         this.db.prepare('UPDATE coord_members SET hash=NULL WHERE gid=?').run(id);
+        this.db.prepare('DELETE FROM coord_workspace_owners WHERE gid=?').run(id);
         this.db
           .prepare(
             "UPDATE coord_creations SET state='revoked' WHERE gid=? AND state IN ('queued','repair-queued','allocated','enrolled','allocating','recovering')",
@@ -788,6 +914,8 @@ export class Coordination {
       : [];
     return {
       supportsMemberAddition: true,
+      coordinatorWorkspace:
+        g && !actor ? (this.coordinatorOwner(g.coordinator)?.cwd ?? null) : undefined,
       group: g?.id ?? null,
       coordinator: g?.coordinator ?? null,
       machine: this.config.machine,
@@ -1637,6 +1765,14 @@ export class Coordination {
     const rows = read();
     const head = rows[0];
     if (!head || head.state !== 'queued' || this.unknown(member.thread)) return;
+    const planned: Profile = JSON.parse(head.launch ?? member.profile);
+    if (
+      (planned.bypass || planned.sandbox !== 'read-only') &&
+      this.db
+        .prepare('SELECT 1 FROM coord_workspace_owners WHERE gid=? AND cwd=? AND thread!=?')
+        .get(g.id, planned.cwd, member.thread)
+    )
+      return;
     let input: ExecutionRequest;
     const guard = () => {
       const current = this.group(g.id),
@@ -1718,6 +1854,7 @@ export class Coordination {
       });
     } catch (e) {
       if (
+        e instanceof WorkspaceHeld ||
         e instanceof Deferred ||
         e instanceof ExecutionCapacityError ||
         e instanceof ExecutionSessionConflictError

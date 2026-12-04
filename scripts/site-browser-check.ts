@@ -498,6 +498,18 @@ try {
   const countBeforeRetry = launches.length;
   await page.keyboard.press('Control+Enter');
   expect(launches.length).toBe(countBeforeRetry);
+  await page.route(
+    `${service}/api/executions?sessionId=*`,
+    (route) =>
+      route.fulfill({
+        headers: { 'access-control-allow-origin': siteOrigin },
+        json: {
+          replyWorkspace: '/work/coordinator',
+          replySettings: { bypass: true, skipGitRepoCheck: true, sandbox: 'workspace-write' },
+        },
+      }),
+    { times: 1 },
+  );
   await page.getByRole('button', { name: 'Retry settings', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Send reply', exact: true })).toBeEnabled();
   await expect(page.getByLabel('Your prompt', { exact: true })).toHaveValue(
@@ -509,8 +521,9 @@ try {
   await expect(page.getByLabel('Working directory', { exact: true })).not.toBeVisible();
   await page.getByText('Session settings', { exact: true }).click();
   await expect(page.getByLabel('Working directory', { exact: true })).toHaveValue(
-    '/work/saved project',
+    '/work/coordinator',
   );
+  await expect(page.getByRole('checkbox', { name: 'Bypass approvals and sandbox' })).toBeChecked();
   await page.getByLabel('Your prompt', { exact: true }).fill('Continue directly from Overview');
   await expect(page.getByLabel('Model', { exact: true })).toHaveValue('fixture-current');
   await expect(page.getByLabel('Reasoning level', { exact: true })).toHaveValue('high');
@@ -534,7 +547,8 @@ try {
   ).toBeVisible();
   expect(launches.at(-1).mode).toBe('resume');
   expect(launches.at(-1).sessionId).toBe(sessionId);
-  expect(launches.at(-1).cwd).toBeUndefined();
+  expect(launches.at(-1).cwd).toBe('/work/coordinator');
+  expect(launches.at(-1).bypass).toBe(true);
   expect(launches.at(-1).prompt).toBe('Continue directly from Overview');
   expect(launches.at(-1).model).toBe('fixture-model');
   expect(launches.at(-1).reasoningEffort).toBe('high');

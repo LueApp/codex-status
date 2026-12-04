@@ -34,8 +34,8 @@ export const executionSchema = z
     skipGitRepoCheck: z.boolean().optional(),
     sandbox: z.enum(['read-only', 'workspace-write']).default('workspace-write'),
   })
-  .refine((v) => (v.mode === 'new' ? !!v.cwd : !!v.sessionId), {
-    message: 'New tasks require a directory; resume requires a session ID',
+  .refine((v) => (v.mode === 'new' ? !!v.cwd && !v.sessionId : !!v.sessionId), {
+    message: 'New tasks require a directory. Only a resume accepts a native session ID.',
   });
 export type ExecutionRequest = z.infer<typeof executionSchema>;
 export interface ExecutionRecord {

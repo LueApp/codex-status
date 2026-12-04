@@ -348,6 +348,14 @@ export async function buildApp(config: AppConfig) {
     if (sessionId) {
       if (!executions || !config.execution?.enabled || !(await auth.operator(req)))
         return reply.code(403).send({ error: 'Operator access is required for reply settings.' });
+      const profile = coordination?.coordinatorReplyProfile(sessionId);
+      if (profile) {
+        const { cwd, bypass, sandbox, skipGitRepoCheck, serviceTier } = profile;
+        return {
+          replyWorkspace: cwd,
+          replySettings: { bypass, sandbox, skipGitRepoCheck, serviceTier },
+        };
+      }
       return { replySettings: executions.replySettings(sessionId) };
     }
     return { executions: executions?.list() ?? [] };
