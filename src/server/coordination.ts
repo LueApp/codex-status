@@ -3,6 +3,12 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, renameSync 
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
+import {
+  approvedProfiles,
+  containsDirectory,
+  physicalDirectory,
+  writerRoot,
+} from './coordination-workspace.js';
 import { z } from 'zod';
 import { memberDirectory } from '../collector/coordination-helper.js';
 import { resumeMetadata } from '../collector/exec-runner.js';
@@ -51,12 +57,20 @@ type Group = {
 };
 type Member = Participant & { gid: string; profile: string };
 type OverviewMember = NonNullable<Task['coordination']> & { thread: string; paused: number };
-type Message = MessageInfo & { gid: string; key: string; launch: string | null };
+type Message = MessageInfo & {
+  enqueued: number;
+  reporting: string | null;
+  gid: string;
+  key: string;
+  launch: string | null;
+};
 class Deferred extends Error {}
 const helperPath = (spool: string, group: string, thread: string) =>
   join(memberDirectory(spool, thread), group, 'coordinate');
 const inFlight = (s: string) => s === 'starting' || s === 'running';
 function publicMessage({
+  reporting: _reporting,
+  enqueued: _enqueued,
   gid: _group,
   key: _key,
   launch: _input,
@@ -65,6 +79,26 @@ function publicMessage({
   return message;
 }
 
+function receipt(m: Message) {
+  const { seq, task, revision, state, execution, accepted } = m;
+  return { seq, task, revision, state, execution, accepted };
+}
+type Creation = {
+  enrolled: number;
+  gid: string;
+  key: string;
+  actor: string;
+  seq: number;
+  input: string;
+  profile: string;
+  root: string | null;
+  thread: string | null;
+  state: string;
+  issue: string | null;
+};
+const collectionMs = 1500;
+const returnBudget = 40 * 1024;
+const routineReport = "kind='report' AND json_extract(payload,'$.status') IN ('ready','result')";
 export class Coordination {
   private db: DatabaseSync;
   private readonly timer: ReturnType<typeof setInterval>;
@@ -86,12 +120,40 @@ export class Coordination {
       CREATE TABLE IF NOT EXISTS coord_messages(seq INTEGER PRIMARY KEY,gid TEXT NOT NULL,key TEXT NOT NULL,kind TEXT NOT NULL,task TEXT NOT NULL,revision INTEGER NOT NULL,sender TEXT NOT NULL,recipient TEXT NOT NULL,returnTo TEXT NOT NULL,payload TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'queued',execution TEXT,launch TEXT,detail TEXT,accepted INTEGER NOT NULL DEFAULT 0,UNIQUE(gid,key));
       CREATE INDEX IF NOT EXISTS coord_pending ON coord_messages(gid,recipient,state,seq);
       CREATE INDEX IF NOT EXISTS coord_unfinished ON coord_messages(gid,recipient,seq) WHERE state IN ('queued','starting','running');
+      CREATE INDEX IF NOT EXISTS coord_execution ON coord_messages(gid,execution);
       CREATE INDEX IF NOT EXISTS coord_assignments ON coord_messages(gid,task,revision,kind);
       CREATE TABLE IF NOT EXISTS coord_steers(gid TEXT NOT NULL,key TEXT NOT NULL,digest TEXT NOT NULL,state TEXT NOT NULL,PRIMARY KEY(gid,key));
       CREATE TABLE IF NOT EXISTS coord_inspected(execution TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS coord_setup_attempts(id INTEGER PRIMARY KEY,assignment INTEGER NOT NULL,record TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS coord_setup_history ON coord_setup_attempts(assignment,id);
+      CREATE TABLE IF NOT EXISTS coord_creations(gid TEXT NOT NULL,key TEXT NOT NULL,actor TEXT NOT NULL,seq INTEGER NOT NULL UNIQUE,input TEXT NOT NULL,profile TEXT NOT NULL,root TEXT,thread TEXT,enrolled INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL,issue TEXT,PRIMARY KEY(gid,key));
       UPDATE coord_steers SET state='unknown' WHERE state='sending';
       COMMIT;
     `);
+    const columns = this.db.prepare('PRAGMA table_info(coord_messages)').all();
+    if (!columns.some((c) => c.name === 'enqueued'))
+      this.db.exec('ALTER TABLE coord_messages ADD COLUMN enqueued INTEGER NOT NULL DEFAULT 0');
+    if (!columns.some((c) => c.name === 'reporting'))
+      this.db.exec('ALTER TABLE coord_messages ADD COLUMN reporting TEXT');
+    this.runs.guardWorkspace = (input, cwd) => {
+      if (
+        (input.sandbox === 'read-only' && !input.bypass) ||
+        !this.db.prepare('SELECT 1 FROM coord_groups WHERE active=1 LIMIT 1').get()
+      )
+        return;
+      const creation = this.db
+        .prepare(
+          'SELECT c.seq,c.thread FROM coord_creations c JOIN coord_messages m ON m.seq=c.seq WHERE m.execution=?',
+        )
+        .get(input.id);
+      this.checkWriter(
+        { ...input, cwd },
+        Number(creation?.seq ?? 0),
+        input.sessionId ?? String(creation?.thread ?? ''),
+        false,
+        false,
+      );
+    };
     this.timer = setInterval(
       () =>
         void this.tick().catch(() =>
@@ -161,10 +223,16 @@ export class Coordination {
     return (
       (this.db
         .prepare(
+          "SELECT m.execution FROM coord_creations c JOIN coord_messages m ON m.seq=c.seq JOIN coord_groups g ON g.id=c.gid WHERE g.active=1 AND c.thread=? AND c.state IN ('needs-setup','unavailable','uncertain-work') AND m.execution NOT IN (SELECT execution FROM coord_inspected) LIMIT 1",
+        )
+        .get(thread)?.execution as string | undefined) ||
+      (this.db
+        .prepare(
           `SELECT id FROM executions WHERE json_extract(json,'$.sessionId')=? AND json_extract(json,'$.status')='unknown'
       AND id NOT IN (SELECT execution FROM coord_inspected) LIMIT 1`,
         )
-        .get(thread)?.id as string | undefined) || this.localRun(thread)?.uncertain
+        .get(thread)?.id as string | undefined) ||
+      this.localRun(thread)?.uncertain
     );
   }
   private localSpool() {
@@ -275,7 +343,10 @@ export class Coordination {
         throw new CoordinationError('This session is already enrolled as ' + member.role + '.');
       return !member;
     });
-    if (current.length + additions.length > maxParticipants)
+    if (
+      current.length + additions.length + (group ? this.pendingCount(group) : 0) >
+      maxParticipants
+    )
       throw new CoordinationError(
         `A coordination group supports up to ${maxParticipants} participants.`,
       );
@@ -316,37 +387,10 @@ export class Coordination {
               this.config.backendUrl,
             );
         for (const { thread, role } of additions) {
-          const dir = memberDirectory(this.config.spoolPath, thread),
-            runtime = join(dir, gid);
-          // An interrupted addition can leave files for a member whose transaction never committed.
-          rmSync(runtime, { recursive: true, force: true });
-          mkdirSync(runtime, { recursive: true, mode: 0o700 });
+          const profile = profiles.get(thread)!;
+          this.checkWriter(profile);
           written.push(thread);
-          const token = randomBytes(32).toString('base64url'),
-            cap = join(runtime, 'access.json');
-          writeFileSync(cap, JSON.stringify({ service: this.config.backendUrl, token }), {
-            mode: 0o600,
-            flag: 'wx',
-          });
-          const cli = fileURLToPath(
-            new URL('../../scripts/codex-status-coordinate.mjs', import.meta.url),
-          );
-          writeFileSync(
-            join(runtime, 'coordinate'),
-            '#!/bin/sh\nexport CODEX_STATUS_COORD_CONFIG=' +
-              shellWord(cap) +
-              '\nexec ' +
-              shellWord(process.execPath) +
-              ' ' +
-              shellWord(cli) +
-              ' "$@"\n',
-            { mode: 0o700, flag: 'wx' },
-          );
-          writeFileSync(join(dir, gid + '.tmp'), gid, { mode: 0o600 });
-          renameSync(join(dir, gid + '.tmp'), join(dir, 'current'));
-          this.db
-            .prepare('INSERT INTO coord_members VALUES(?,?,?,?,?)')
-            .run(gid, thread, role, JSON.stringify(profiles.get(thread)), hash(token));
+          this.provision(gid, thread, role, profile);
         }
       });
     } catch (e) {
@@ -362,6 +406,90 @@ export class Coordination {
     this.store.changed();
     return this.view({ group: gid });
   }
+  private provision(gid: string, thread: string, role: Participant['role'], profile: Profile) {
+    const dir = memberDirectory(this.config.spoolPath, thread),
+      runtime = join(dir, gid);
+    // An interrupted addition can leave files for a member whose transaction never committed.
+    rmSync(runtime, { recursive: true, force: true });
+    mkdirSync(runtime, { recursive: true, mode: 0o700 });
+
+    const token = randomBytes(32).toString('base64url'),
+      cap = join(runtime, 'access.json');
+    writeFileSync(cap, JSON.stringify({ service: this.config.backendUrl, token }), {
+      mode: 0o600,
+      flag: 'wx',
+    });
+    const cli = fileURLToPath(
+      new URL('../../scripts/codex-status-coordinate.mjs', import.meta.url),
+    );
+    writeFileSync(
+      join(runtime, 'coordinate'),
+      '#!/bin/sh\nexport CODEX_STATUS_COORD_CONFIG=' +
+        shellWord(cap) +
+        '\nexec ' +
+        shellWord(process.execPath) +
+        ' ' +
+        shellWord(cli) +
+        ' "$@"\n',
+      { mode: 0o700, flag: 'wx' },
+    );
+    writeFileSync(join(dir, gid + '.tmp'), gid, { mode: 0o600 });
+    renameSync(join(dir, gid + '.tmp'), join(dir, 'current'));
+    this.db
+      .prepare('INSERT INTO coord_members VALUES(?,?,?,?,?)')
+      .run(gid, thread, role, JSON.stringify(profile), hash(token));
+  }
+  private checkWriter(
+    profile: Pick<Profile, 'cwd' | 'bypass' | 'sandbox'>,
+    ownSeq = 0,
+    ownThread = '',
+    requireGit = false,
+    includeActive = true,
+  ) {
+    const root = writerRoot(profile, requireGit);
+    if (!root) return null;
+    const pending = this.db
+      .prepare(
+        `SELECT root FROM coord_creations c JOIN coord_groups g ON g.id=c.gid
+       WHERE g.active=1 AND c.seq!=? AND coalesce(c.thread,'')!=? AND c.root IS NOT NULL AND c.state!='cancelled'`,
+      )
+      .all(ownSeq, ownThread || 'none');
+    const members = this.db
+      .prepare(`SELECT profile FROM coord_members WHERE hash IS NOT NULL AND thread!=?`)
+      .all(ownThread);
+    const occupied = [
+      ...pending.map((p) => String(p.root)),
+      ...members.map((p) => writerRoot(JSON.parse(String(p.profile)))),
+    ];
+    if (includeActive) {
+      const active = this.db
+        .prepare(
+          `SELECT json FROM executions WHERE json_extract(json,'$.status') IN ('starting','running')
+        AND coalesce(json_extract(json,'$.sessionId'),'')!=? AND id NOT IN (SELECT execution FROM coord_messages WHERE seq=? AND execution IS NOT NULL)`,
+        )
+        .all(ownThread || 'none', ownSeq);
+      for (const row of active) {
+        const rec: ExecutionRecord = JSON.parse(String(row.json));
+        if (rec.cwd && rec.runSettings)
+          occupied.push(writerRoot({ ...rec.runSettings, cwd: rec.cwd }));
+      }
+    }
+    if (occupied.includes(root))
+      throw new CoordinationError(
+        'A managed writer owns this worktree. Prepare a different worktree or hand off ownership.',
+      );
+    return root;
+  }
+  private pendingCount(gid: string) {
+    return Number(
+      this.db
+        .prepare(
+          `SELECT count(*) n FROM coord_creations c WHERE gid=? AND state!='cancelled' AND
+      NOT EXISTS(SELECT 1 FROM coord_members m WHERE m.gid=c.gid AND m.thread=c.thread)`,
+        )
+        .get(gid)!.n,
+    );
+  }
   private clearPointer(gid: string, thread: string) {
     const path = join(memberDirectory(this.config.spoolPath, thread), 'current');
     if (existsSync(path) && readFileSync(path, 'utf8').trim() === gid) rmSync(path);
@@ -373,6 +501,11 @@ export class Coordination {
       this.transaction(() => {
         this.db.prepare('UPDATE coord_groups SET active=0,paused=1 WHERE id=?').run(id);
         this.db.prepare('UPDATE coord_members SET hash=NULL WHERE gid=?').run(id);
+        this.db
+          .prepare(
+            "UPDATE coord_creations SET state='revoked' WHERE gid=? AND state IN ('queued','repair-queued','allocated','enrolled','allocating','recovering')",
+          )
+          .run(id);
       });
       for (const m of this.members(g)) {
         this.clearPointer(id, m.thread);
@@ -382,11 +515,16 @@ export class Coordination {
         });
       }
     } else if (op === 'release') {
-      const orphan = this.members(g).find(
-        (m) => execution?.startsWith('spool:') && this.localRun(m.thread)?.uncertain === execution,
-      );
-      if (orphan && this.owned(g)) {
-        if (!this.spool?.clearUncertain(orphan.thread))
+      if (execution?.startsWith('spool:') && this.owned(g)) {
+        const known = this.db
+          .prepare(
+            'SELECT thread FROM coord_members WHERE gid=? UNION SELECT thread FROM coord_creations WHERE gid=? AND thread IS NOT NULL',
+          )
+          .all(id, id);
+        const match = known.find(
+          (row) => this.localRun(String(row.thread))?.uncertain === execution,
+        );
+        if (!match || !this.spool?.clearUncertain(String(match.thread)))
           throw new CoordinationError('The local launcher claim changed. Refresh the group.');
         return this.view({ group: id });
       }
@@ -583,14 +721,27 @@ export class Coordination {
     }
     return { timing, hasReturn };
   }
-  private history(g: Group, actor?: Member, reports = false, before = Number.MAX_SAFE_INTEGER) {
+  private history(
+    g: Group,
+    actor?: Member,
+    reports = false,
+    before = Number.MAX_SAFE_INTEGER,
+    after?: number,
+    seq?: number,
+  ) {
     const worker = actor?.role !== 'coordinator' && actor?.thread;
     const rows = this.db
       .prepare(
-        `SELECT * FROM coord_messages WHERE gid=? AND seq<?
-      ${worker ? 'AND (sender=? OR recipient=?)' : ''} ${reports ? "AND kind IN ('report','outcome')" : ''} ORDER BY seq DESC LIMIT 30`,
+        `SELECT * FROM coord_messages WHERE gid=? AND seq<? AND seq>? ${seq ? 'AND seq=?' : ''}
+      ${worker ? 'AND (sender=? OR recipient=?)' : ''} ${reports ? "AND kind IN ('report','outcome')" : ''} ORDER BY seq ${after !== undefined ? 'ASC' : 'DESC'} LIMIT 30`,
       )
-      .all(g.id, before, ...(worker ? [worker, worker] : [])) as unknown as Message[];
+      .all(
+        g.id,
+        before,
+        after ?? 0,
+        ...(seq ? [seq] : []),
+        ...(worker ? [worker, worker] : []),
+      ) as unknown as Message[];
     return rows.map(publicMessage);
   }
   view(selection: { group?: string; thread?: string } = {}): GroupView {
@@ -653,9 +804,40 @@ export class Coordination {
             g.service +
             '. Restore its original configuration or revoke and enroll on this service.'
           : undefined,
+      profiles: g && !actor ? this.listProfilesForView(g) : undefined,
+      creations:
+        g && !actor
+          ? (
+              this.db
+                .prepare('SELECT * FROM coord_creations WHERE gid=? ORDER BY seq DESC LIMIT 30')
+                .all(g.id) as Creation[]
+            ).map((c) => this.creationReceipt(c))
+          : undefined,
+      recentUsage: g && !actor ? this.recentUsage(g) : undefined,
       participants: info,
-      messages: g ? this.history(g, actor) : [],
+      messages: g && !actor ? this.history(g) : [],
     };
+  }
+  private recentUsage(g: Group) {
+    return this.db
+      .prepare(
+        `SELECT e.json record,group_concat(m.seq) seqs,group_concat(m.task||' r'||m.revision) tasks,
+        CASE WHEN m.kind IN ('assignment','compaction') THEN coalesce(p.role,json_extract(c.input,'$.role'),'worker') ELSE 'coordinator' END role
+      FROM coord_messages m JOIN executions e ON e.id=m.execution LEFT JOIN coord_members p ON p.gid=m.gid AND p.thread=m.recipient
+      LEFT JOIN coord_creations c ON c.seq=m.seq WHERE m.gid=? GROUP BY e.id ORDER BY max(m.seq) DESC LIMIT 30`,
+      )
+      .all(g.id)
+      .map((row) => {
+        const run: ExecutionRecord = JSON.parse(String(row.record));
+        return {
+          execution: run.id,
+          role: String(row.role),
+          mode: run.coordination?.reporting ?? null,
+          tasks: String(row.tasks),
+          wakeups: run.turnStarted && run.coordination?.reporting === 'review' ? 1 : 0,
+          usage: run.usage,
+        };
+      });
   }
   private add(
     g: Group,
@@ -666,12 +848,25 @@ export class Coordination {
     sender: string,
     recipient: string,
     payload: string,
+    reporting?: string,
   ) {
     this.db
       .prepare(
-        'INSERT INTO coord_messages(gid,key,kind,task,revision,sender,recipient,returnTo,payload) VALUES(?,?,?,?,?,?,?,?,?)',
+        'INSERT INTO coord_messages(gid,key,kind,task,revision,sender,recipient,returnTo,payload,enqueued,reporting) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
       )
-      .run(g.id, key, kind, task, revision, sender, recipient, g.coordinator, payload);
+      .run(
+        g.id,
+        key,
+        kind,
+        task,
+        revision,
+        sender,
+        recipient,
+        g.coordinator,
+        payload,
+        Date.now(),
+        reporting ?? null,
+      );
     this.store.changed();
     return this.message(g, key)!;
   }
@@ -692,19 +887,73 @@ export class Coordination {
         401,
       );
     const cmd = parse();
+    if (cmd.op === 'probe') return { ok: true };
     if (cmd.op === 'inspect') {
-      const view = this.groupView(g, actor);
+      const offset = cmd.offset ?? 0;
+      const roster = this.groupView(g, actor).participants;
       return {
-        ...view,
-        participants: view.participants.map((p) => ({
-          ...p,
-          helper: p.thread === actor.thread ? p.helper : undefined,
-        })),
+        contract: 2,
+        group: g.id,
+        self: actor.thread,
+        coordinator: g.coordinator,
+        paused: !!g.paused,
+        participants: roster
+          .slice(offset, offset + 8)
+          .map(({ thread, role, latestAssignment, latestReport, hold, control }) => ({
+            thread,
+            role,
+            latestAssignment,
+            latestReport,
+            hold,
+            control,
+            queued: Number(
+              this.db
+                .prepare(
+                  "SELECT count(*) n FROM coord_messages WHERE gid=? AND recipient=? AND state='queued'",
+                )
+                .get(g.id, thread)!.n,
+            ),
+          })),
+        pendingCreations: actor.role === 'coordinator' ? this.pendingCount(g.id) : undefined,
+        nextOffset: offset + 8 < roster.length ? offset + 8 : null,
       };
     }
-    if (cmd.op === 'reports') return { messages: this.history(g, actor, true, cmd.before) };
+    if (cmd.op === 'detail') {
+      const message = this.history(g, actor, false, undefined, undefined, cmd.seq)[0];
+      if (!message) throw new CoordinationError('Message unavailable.', 404);
+      return message;
+    }
+    if (cmd.op === 'reports' || cmd.op === 'history') {
+      const after = cmd.op === 'reports' ? cmd.after : undefined;
+      if (after !== undefined && cmd.before !== undefined)
+        throw new CoordinationError('Choose one cursor.', 400);
+      const messages = this.history(g, actor, cmd.op === 'reports', cmd.before, after);
+      return { messages, cursor: messages.at(-1)?.seq ?? after ?? null };
+    }
     if (cmd.op !== 'report' && actor.role !== 'coordinator')
       throw new CoordinationError('Coordinator access required.', 403);
+    if (cmd.op === 'compact') {
+      this.member(g, cmd.to);
+      const key = 'compact:' + cmd.key;
+      const old = this.message(g, key);
+      if (old && old.recipient !== cmd.to) throw new CoordinationError('Compaction key conflict.');
+      return receipt(old ?? this.add(g, key, 'compaction', cmd.key, 1, actor.thread, cmd.to, '{}'));
+    }
+    if (cmd.op === 'profiles') return { profiles: this.profiles(g) };
+    if (cmd.op === 'create') return this.create(g, actor, cmd);
+    if (cmd.op === 'attempts') {
+      const c = this.creation(g, cmd.key);
+      if (!c) throw new CoordinationError('No such creation request in this group.', 404);
+      const attempts = this.db
+        .prepare(
+          'SELECT id,record FROM coord_setup_attempts WHERE assignment=? AND id<? ORDER BY id DESC LIMIT 10',
+        )
+        .all(c.seq, cmd.before ?? Number.MAX_SAFE_INTEGER)
+        .map((row) => ({ id: row.id, execution: JSON.parse(String(row.record)) }));
+      return { attempts, cursor: attempts.at(-1)?.id ?? null };
+    }
+    if (cmd.op === 'creation' || cmd.op === 'repair')
+      return this.creationStatus(g, cmd.key, cmd.op === 'repair');
     if (cmd.op === 'steer') {
       const target = this.member(g, cmd.to);
       if (target.role === 'coordinator')
@@ -748,28 +997,48 @@ export class Coordination {
       if (target.role === 'coordinator')
         throw new CoordinationError('Choose a worker or integration participant.');
       if (assignment) {
-        if (assignment.recipient !== target.thread || assignment.payload !== cmd.text)
+        if (
+          assignment.recipient !== target.thread ||
+          assignment.payload !== cmd.text ||
+          (assignment.reporting ?? 'substantial') !== (cmd.reporting ?? 'substantial')
+        )
           throw new CoordinationError(
             'This task revision already has different instructions or recipient.',
           );
-        return publicMessage(assignment);
+        return receipt(assignment);
       }
       if (cmd.revision !== (latest?.revision ?? 0) + 1)
         throw new CoordinationError('Use the next consecutive revision for this logical task.');
-      return publicMessage(
-        this.add(
-          g,
-          key,
-          'assignment',
-          cmd.task,
-          cmd.revision,
-          actor.thread,
-          target.thread,
-          cmd.text,
-        ),
-      );
+      return this.transaction(() => {
+        this.retireRoutine(g, cmd.task, cmd.revision - 1);
+        return receipt(
+          this.add(
+            g,
+            key,
+            'assignment',
+            cmd.task,
+            cmd.revision,
+            actor.thread,
+            target.thread,
+            cmd.text,
+            cmd.reporting,
+          ),
+        );
+      });
     }
     if (!assignment) throw new CoordinationError('No such assignment revision.', 404);
+    if (cmd.op === 'accept' || cmd.op === 'report') {
+      const c = this.db
+        .prepare('SELECT state FROM coord_creations WHERE seq=?')
+        .get(assignment.seq);
+      if (
+        c &&
+        !['work-authorized', 'ended', 'failed', 'stopped', 'uncertain-work'].includes(
+          String(c.state),
+        )
+      )
+        throw new CoordinationError('Initial assignment has not started.');
+    }
     if (cmd.op === 'report') {
       if (actor.role === 'coordinator' || assignment.recipient !== actor.thread)
         throw new CoordinationError('This assignment belongs to another participant.', 403);
@@ -781,19 +1050,26 @@ export class Coordination {
         throw new CoordinationError('This assignment has not been dispatched.');
       const payload = JSON.stringify(cmd.report),
         reportKey = 'report:' + assignment.seq + ':' + hash(payload);
-      const message =
-        this.message(g, reportKey) ??
-        this.add(
-          g,
-          reportKey,
-          'report',
-          cmd.task,
-          cmd.revision,
-          actor.thread,
-          g.coordinator,
-          payload,
-        );
-      return { ...publicMessage(message), superseded: latest?.revision !== cmd.revision };
+      let message = this.message(g, reportKey);
+      const superseded = latest?.revision !== cmd.revision;
+      if (!message)
+        this.transaction(() => {
+          const routine = ['ready', 'result'].includes(cmd.report.status);
+          if (routine) this.retireRoutine(g, cmd.task, cmd.revision);
+          message = this.add(
+            g,
+            reportKey,
+            'report',
+            cmd.task,
+            cmd.revision,
+            actor.thread,
+            g.coordinator,
+            payload,
+          );
+          if (routine && (superseded || assignment.accepted))
+            this.retireRoutine(g, cmd.task, cmd.revision);
+        });
+      return { ...receipt(this.message(g, reportKey)!), accepted: assignment.accepted, superseded };
     }
     if (cmd.op === 'cancel') {
       if (assignment.state !== 'cancelled') {
@@ -802,9 +1078,14 @@ export class Coordination {
           (assignment.execution && this.execution(assignment.execution))
         )
           throw new CoordinationError('Only queued, undispatched assignments can be cancelled.');
-        this.db
-          .prepare("UPDATE coord_messages SET state='cancelled' WHERE seq=?")
-          .run(assignment.seq);
+        this.transaction(() => {
+          this.db
+            .prepare("UPDATE coord_creations SET state='cancelled' WHERE seq=?")
+            .run(assignment.seq);
+          this.db
+            .prepare("UPDATE coord_messages SET state='cancelled' WHERE seq=?")
+            .run(assignment.seq);
+        });
         this.store.changed();
       }
     } else {
@@ -813,14 +1094,411 @@ export class Coordination {
       if (!assignment.execution || !this.reservation(assignment))
         throw new CoordinationError('Only dispatched assignments can be accepted.');
       if (!assignment.accepted) {
-        this.db.prepare('UPDATE coord_messages SET accepted=1 WHERE seq=?').run(assignment.seq);
+        this.transaction(() => {
+          this.retireRoutine(g, cmd.task, cmd.revision);
+          this.db.prepare('UPDATE coord_messages SET accepted=1 WHERE seq=?').run(assignment.seq);
+        });
         this.store.changed();
       }
     }
-    return publicMessage(this.message(g, key)!);
+    return receipt(this.message(g, key)!);
   }
-  private terminal(g: Group, m: Message, state: string, detail: string | null) {
+  private listProfilesForView(g: Group) {
+    try {
+      return this.profiles(g);
+    } catch (e) {
+      if (e instanceof DirectoryError) return [];
+      throw e;
+    }
+  }
+  private profiles(g: Group) {
+    return Object.entries(approvedProfiles(this.config.spoolPath, g.id)).map(([ref, p]) => ({
+      ref,
+      ...p,
+    }));
+  }
+  private creation(g: Group, key: string) {
+    return this.db
+      .prepare('SELECT * FROM coord_creations WHERE gid=? AND actor=? AND key=?')
+      .get(g.id, g.coordinator, key) as Creation | undefined;
+  }
+  private creationReceipt(c: Creation) {
+    const m = this.bySeq(c.seq);
+    return {
+      key: c.key,
+      state: c.state,
+      thread: c.thread,
+      seq: c.seq,
+      execution: m.execution,
+      task: m.task,
+      revision: m.revision,
+      issue: c.issue
+        ? { detailSeq: c.seq, action: 'Inspect assignment detail and the recorded execution.' }
+        : null,
+    };
+  }
+  private bySeq(seq: number) {
+    return this.db
+      .prepare('SELECT * FROM coord_messages WHERE seq=?')
+      .get(seq) as unknown as Message;
+  }
+  private creationStatus(g: Group, key: string, repair: boolean) {
+    let c = this.creation(g, key);
+    if (!c) throw new CoordinationError('No such creation request in this group.', 404);
+    if (repair && c.state === 'uncertain-allocation') {
+      const rec = this.reservation(this.bySeq(c.seq));
+      const thread = rec && this.allocationEvidence(rec);
+      if (!thread || rec?.turnStarted)
+        throw new CoordinationError(
+          'No verified execution-to-thread binding. Inspect the original machine. Allocation remains uncertain.',
+        );
+      this.transaction(() => {
+        this.db
+          .prepare("UPDATE coord_creations SET state='needs-setup',thread=? WHERE seq=?")
+          .run(thread, c!.seq);
+        this.db.prepare('UPDATE coord_messages SET recipient=? WHERE seq=?').run(thread, c!.seq);
+      });
+      c = this.creation(g, key)!;
+    }
+    if (repair && ['needs-setup', 'unavailable'].includes(c.state)) {
+      this.validateCreation(g, c);
+      this.transaction(() => {
+        this.db
+          .prepare("UPDATE coord_creations SET state='repair-queued',issue=NULL WHERE seq=?")
+          .run(c.seq);
+        this.db
+          .prepare("UPDATE coord_messages SET state='queued',detail=NULL WHERE seq=?")
+          .run(c.seq);
+      });
+      this.store.changed();
+    } else if (repair && c.state !== 'repair-queued')
+      throw new CoordinationError('Repair requires a known thread held before the first turn.');
+    return this.creationReceipt(this.creation(g, key)!);
+  }
+  private creationSettings(g: Group, cmd: Extract<AgentCommand, { op: 'create' }>) {
+    const approved = approvedProfiles(this.config.spoolPath, g.id)[cmd.profile];
+    if (!approved || approved.role !== cmd.role)
+      throw new CoordinationError('No approved profile for this group and role.', 403);
+    const cwd = physicalDirectory(cmd.cwd);
+    const root = physicalDirectory(approved.root);
+    if (root !== approved.root || !containsDirectory(root, cwd))
+      throw new CoordinationError('Directory outside the approved physical root.', 403);
+    const profile = profileSchema.parse({ ...approved, cwd });
+    const writer = writerRoot(profile, true);
+    if (writer && !containsDirectory(root, writer))
+      throw new CoordinationError('Git worktree root outside the approved directory.', 403);
+    return { profile, writer };
+  }
+  private validateCreation(g: Group, c: Creation) {
+    const cmd = JSON.parse(c.input);
+    const { profile, writer } = this.creationSettings(g, cmd);
+    if (JSON.stringify(profile) !== c.profile || writer !== c.root)
+      throw new CoordinationError(
+        'The approved profile or prepared worktree changed. Inspect setup.',
+      );
+    this.checkWriter(profile, c.seq, c.thread ?? '', true);
+  }
+  private assignmentPrompt(g: Group, m: Message) {
+    return (
+      m.payload +
+      '\n\nCoordination assignment ' +
+      JSON.stringify({
+        group: g.id,
+        task: m.task,
+        revision: m.revision,
+        from: m.sender,
+        returnTo: g.coordinator,
+        ...(m.recipient ? { to: m.recipient } : {}),
+      }) +
+      '\nReport this revision with your scoped helper before ending. Keep structured fields short and reference detailed evidence.'
+    );
+  }
+  private create(g: Group, actor: Member, cmd: Extract<AgentCommand, { op: 'create' }>) {
+    // Fixed property order from the parsed schema. Normalize the directory and default mode.
+    const prior = this.creation(g, cmd.key);
+    const stored = prior && JSON.parse(prior.input);
+    const cwd = stored?.cwd === cmd.cwd ? cmd.cwd : physicalDirectory(cmd.cwd);
+    const normalized = { ...cmd, cwd, reporting: cmd.reporting ?? 'substantial' };
+    const input = JSON.stringify(normalized);
+    if (prior) {
+      if (prior.input !== input)
+        throw new CoordinationError('Creation key already has different input.');
+      return this.creationReceipt(prior);
+    }
+    if (!this.config.enabled) throw new CoordinationError('Execution disabled.');
+    const { profile, writer } = this.creationSettings(g, normalized);
     this.transaction(() => {
+      if (this.members(g).length + this.pendingCount(g.id) >= maxParticipants)
+        throw new CoordinationError('Group limit of 32 participants reached.');
+      this.checkWriter(profile, 0, '', true);
+      const latest = this.db
+        .prepare(
+          "SELECT max(revision) r FROM coord_messages WHERE gid=? AND task=? AND kind='assignment'",
+        )
+        .get(g.id, cmd.task);
+      if (cmd.revision !== Number(latest?.r ?? 0) + 1)
+        throw new CoordinationError('Initial task revision already reserved or out of sequence.');
+      this.retireRoutine(g, cmd.task, cmd.revision - 1);
+      const m = this.add(
+        g,
+        'assignment:' + cmd.task + ':' + cmd.revision,
+        'assignment',
+        cmd.task,
+        cmd.revision,
+        actor.thread,
+        '',
+        cmd.text,
+        normalized.reporting,
+      );
+      const launch = executionSchema.parse({
+        ...profile,
+        id: randomUUID(),
+        mode: 'new',
+        prompt: this.assignmentPrompt(g, m),
+        title: cmd.name,
+      });
+      this.db
+        .prepare('UPDATE coord_messages SET launch=?,execution=? WHERE seq=?')
+        .run(JSON.stringify(launch), launch.id, m.seq);
+      this.db
+        .prepare(
+          "INSERT INTO coord_creations(gid,key,actor,seq,input,profile,root,state) VALUES(?,?,?,?,?,?,?,'queued')",
+        )
+        .run(g.id, cmd.key, actor.thread, m.seq, input, JSON.stringify(profile), writer);
+    });
+    return this.creationReceipt(this.creation(g, cmd.key)!);
+  }
+  private async dispatchCreation(g: Group, c: Creation) {
+    const m = this.bySeq(c.seq);
+    const rec = this.reservation(m);
+    if (rec && inFlight(rec.status)) return;
+    const retry = !!rec;
+    const guard = () => {
+      const current = this.group(g.id);
+      if (
+        this.closing ||
+        !current ||
+        !this.owned(current) ||
+        current.paused ||
+        this.creation(g, c.key)?.state !== c.state ||
+        this.bySeq(c.seq).state !== 'queued'
+      )
+        throw new Deferred();
+      if (
+        c.thread &&
+        this.db
+          .prepare(
+            `SELECT 1 FROM executions WHERE id!=? AND json_extract(json,'$.sessionId')=?
+        AND json_extract(json,'$.status')='unknown' AND id NOT IN (SELECT execution FROM coord_inspected)`,
+          )
+          .get(m.execution, c.thread)
+      )
+        throw new Deferred();
+      if (c.thread && this.localRun(c.thread)?.busy) throw new Deferred();
+      if (c.thread && this.localRun(c.thread)?.uncertain)
+        throw needs(c.thread, 'Inspect the uncertain local launcher before repair.');
+      this.validateCreation(g, c);
+    };
+    try {
+      guard();
+      await this.runs.launch(JSON.parse(m.launch!), {
+        group: g.id,
+        guard: () => {
+          guard();
+          if (rec)
+            this.db
+              .prepare('INSERT INTO coord_setup_attempts(assignment,record) VALUES(?,?)')
+              .run(c.seq, JSON.stringify(rec));
+          if (c.state === 'repair-queued')
+            this.db
+              .prepare('UPDATE coord_creations SET state=? WHERE seq=?')
+              .run(c.thread ? 'recovering' : 'queued', c.seq);
+        },
+        role: JSON.parse(c.input).role,
+        reporting: m.reporting ?? 'substantial',
+        sequences: [m.seq],
+        creation: {
+          thread: c.thread,
+          retry,
+          gate: (phase, thread, record) => {
+            const current = this.group(g.id);
+            const row = this.creation(g, c.key);
+            if (
+              row?.state === 'revoked' &&
+              phase === 'enroll' &&
+              thread === record.sessionId &&
+              thread &&
+              !row.thread &&
+              record.id === m.execution
+            ) {
+              this.db.prepare('UPDATE coord_creations SET thread=? WHERE seq=?').run(thread, c.seq);
+            }
+            if (!row || !current || !this.owned(current) || record.id !== m.execution)
+              throw new CoordinationError('Group revoked or execution changed.');
+            if (
+              phase === 'enroll' &&
+              thread &&
+              z.uuid().safeParse(thread).success &&
+              record.sessionId === thread &&
+              ((row.state === 'allocating' && !row.thread) ||
+                (row.thread === thread && row.state === 'recovering'))
+            ) {
+              // Record identity separately so provisioning errors retain the native ID.
+              this.transaction(() => {
+                this.db
+                  .prepare("UPDATE coord_creations SET thread=?,state='allocated' WHERE seq=?")
+                  .run(thread, c.seq);
+                this.db
+                  .prepare('UPDATE coord_messages SET recipient=? WHERE seq=?')
+                  .run(thread, c.seq);
+              });
+              this.validateCreation(g, { ...row, thread });
+              this.transaction(() => {
+                if (!row.enrolled) {
+                  if (this.membership(thread))
+                    throw new CoordinationError(
+                      'Allocated identity already belongs to a managed session. Inspect the native response.',
+                    );
+                  this.provision(g.id, thread, JSON.parse(c.input).role, JSON.parse(c.profile));
+                } else if (this.membership(thread)?.gid !== g.id)
+                  throw new CoordinationError('Recorded enrollment changed.');
+                this.db
+                  .prepare("UPDATE coord_creations SET state='enrolled',enrolled=1 WHERE seq=?")
+                  .run(c.seq);
+              });
+              this.store.changed();
+              return;
+            }
+            if (current.paused || this.closing)
+              throw new CoordinationError('Dispatch paused during setup.');
+            this.validateCreation(g, row);
+            if (phase === 'allocate' && !row.thread && row.state === 'queued') {
+              this.db
+                .prepare("UPDATE coord_creations SET state='allocating' WHERE seq=?")
+                .run(c.seq);
+            } else if (
+              phase === 'work' &&
+              thread === row.thread &&
+              row.state === 'enrolled' &&
+              this.membership(thread!)?.gid === g.id
+            ) {
+              this.db
+                .prepare("UPDATE coord_creations SET state='work-authorized' WHERE seq=?")
+                .run(c.seq);
+            } else
+              throw new CoordinationError('Creation phase changed. Inspect the recorded identity.');
+          },
+        },
+      });
+    } catch (e) {
+      if (
+        e instanceof Deferred ||
+        e instanceof ExecutionCapacityError ||
+        e instanceof ExecutionSessionConflictError
+      )
+        return;
+      this.creationFailure(
+        g,
+        c,
+        'needs-setup',
+        e instanceof DirectoryError || e instanceof CoordinationError
+          ? e.message
+          : 'Check creation settings and the execution service.',
+      );
+    }
+  }
+  private creationFailure(g: Group, c: Creation, state: string, issue: string) {
+    this.terminal(g, this.bySeq(c.seq), state, issue, () =>
+      this.db
+        .prepare('UPDATE coord_creations SET state=?,issue=? WHERE seq=?')
+        .run(state, issue, c.seq),
+    );
+  }
+  private allocationEvidence(rec: ExecutionRecord) {
+    const bindings = rec.taskId
+      ? (this.localSpool()
+          ?.db.prepare('SELECT thread FROM run_threads WHERE task=?')
+          .all(rec.taskId) ?? [])
+      : [];
+    const ids = new Set([rec.sessionId, ...bindings.map((b) => b.thread)].filter(Boolean));
+    const [id] = ids;
+    return ids.size === 1 && typeof id === 'string' && z.uuid().safeParse(id).success ? id : null;
+  }
+  private reconcileCreation(g: Group, c: Creation, m: Message, rec: ExecutionRecord) {
+    if (rec.status === 'unknown' && c.state === 'queued' && !c.thread && !rec.turnStarted) {
+      this.db.prepare("UPDATE coord_messages SET state='queued' WHERE seq=?").run(m.seq);
+      // No allocation grant committed. The old IPC channel cannot issue one.
+      return;
+    }
+    if (c.state === 'repair-queued' && !rec.turnStarted) return;
+    if (c.state === 'allocating' && !c.thread) {
+      const evidence = this.allocationEvidence(rec);
+      if (typeof evidence === 'string' && z.uuid().safeParse(evidence).success) {
+        this.transaction(() => {
+          this.db
+            .prepare("UPDATE coord_creations SET thread=?,state='allocated' WHERE seq=?")
+            .run(evidence, c.seq);
+          this.db.prepare('UPDATE coord_messages SET recipient=? WHERE seq=?').run(evidence, c.seq);
+        });
+        c = { ...c, thread: evidence, state: 'allocated' };
+      } else {
+        this.creationFailure(
+          g,
+          c,
+          'uncertain-allocation',
+          'Allocation may have succeeded. Inspect this execution and its spool binding before further work.',
+        );
+        return;
+      }
+    }
+    if (
+      c.thread &&
+      rec.status === 'unknown' &&
+      ['allocated', 'enrolled', 'recovering'].includes(c.state) &&
+      !rec.turnStarted
+    ) {
+      this.transaction(() => {
+        this.db.prepare("UPDATE coord_creations SET state='repair-queued' WHERE seq=?").run(c.seq);
+        this.db.prepare("UPDATE coord_messages SET state='queued' WHERE seq=?").run(c.seq);
+      });
+      return;
+    }
+    if (c.state === 'work-authorized') {
+      const state =
+        rec.status === 'unknown' || !rec.completionObserved ? 'uncertain-work' : rec.status;
+      this.terminal(g, m, state, rec.error ?? null, () =>
+        this.db
+          .prepare('UPDATE coord_creations SET state=?,issue=? WHERE seq=?')
+          .run(state, rec.error ?? null, c.seq),
+      );
+      return;
+    }
+    this.creationFailure(
+      g,
+      c,
+      c.thread && rec.error?.includes('Cannot resolve the exact saved')
+        ? 'unavailable'
+        : 'needs-setup',
+      rec.error ??
+        'First turn withheld. Check the prepared workspace, saved thread and helper access.',
+    );
+  }
+  private retireRoutine(g: Group, task: string, revision: number) {
+    this.db
+      .prepare(
+        `UPDATE coord_messages SET state='coalesced' WHERE gid=? AND task=? AND revision=? AND state='queued' AND launch IS NULL AND ${routineReport}`,
+      )
+      .run(g.id, task, revision);
+  }
+  private terminal(
+    g: Group,
+    m: Message,
+    state: string,
+    detail: string | null,
+    update?: () => void,
+  ) {
+    this.transaction(() => {
+      update?.();
       this.db
         .prepare('UPDATE coord_messages SET state=?,detail=? WHERE seq=?')
         .run(state, detail, m.seq);
@@ -832,7 +1510,10 @@ export class Coordination {
         )
         .get(g.id, m.task, m.revision);
       if (reported && state === 'ended') return;
-      const key = 'outcome:' + m.seq;
+      const prior = this.db
+        .prepare('SELECT max(id) id FROM coord_setup_attempts WHERE assignment=?')
+        .get(m.seq)?.id;
+      const key = 'outcome:' + m.seq + (prior ? ':attempt:' + prior : '');
       if (!this.message(g, key))
         this.add(
           g,
@@ -859,18 +1540,39 @@ export class Coordination {
       )
       .all(g.id) as unknown as Message[];
     for (const m of pending) {
+      const c = this.db.prepare('SELECT * FROM coord_creations WHERE seq=?').get(m.seq) as
+        Creation | undefined;
       let rec: ExecutionRecord | null;
       try {
         rec = this.reservation(m);
       } catch (e) {
         if (!(e instanceof CoordinationError)) throw e;
-        this.terminal(g, m, 'needs-setup', e.message);
+        if (c) this.creationFailure(g, c, 'needs-setup', e.message);
+        else this.terminal(g, m, 'needs-setup', e.message);
         continue;
       }
       if (!rec) {
+        if (c && ['allocating', 'work-authorized'].includes(c.state)) {
+          this.creationFailure(
+            g,
+            c,
+            c.state === 'allocating' ? 'uncertain-allocation' : 'uncertain-work',
+            'Execution record unavailable after a native request was authorized. Inspect the original machine.',
+          );
+          continue;
+        }
+        this.db
+          .prepare(
+            "UPDATE coord_creations SET state='repair-queued' WHERE seq=? AND state IN ('recovering','allocated','enrolled') AND thread IS NOT NULL",
+          )
+          .run(m.seq);
         // Either no reservation committed or the collector lost its attach race before starting.
         if (m.state !== 'queued')
           this.db.prepare("UPDATE coord_messages SET state='queued' WHERE seq=?").run(m.seq);
+        continue;
+      }
+      if (c && !inFlight(rec.status)) {
+        this.reconcileCreation(g, c, m, rec);
         continue;
       }
       if (inFlight(rec.status)) {
@@ -889,12 +1591,50 @@ export class Coordination {
         );
     }
   }
+  private returnBatch(g: Group, rows: Message[]) {
+    const batch: Message[] = [];
+    let prompt =
+      'Review these worker returns. Readiness is a claim. Acceptance belongs to the current revision.';
+    for (const m of rows) {
+      if (m.state !== 'queued' || m.launch || !['report', 'outcome'].includes(m.kind)) break;
+      const assignment = this.byTask(g, m.task, m.revision);
+      const latest = this.db
+        .prepare(
+          "SELECT max(revision) r FROM coord_messages WHERE gid=? AND task=? AND kind='assignment'",
+        )
+        .get(g.id, m.task);
+      const line = JSON.stringify({
+        seq: m.seq,
+        kind: m.kind,
+        task: m.task,
+        revision: m.revision,
+        currentRevision: latest?.r,
+        superseded: latest?.r !== m.revision,
+        accepted: !!assignment?.accepted,
+        from: m.sender,
+        body: JSON.parse(m.payload),
+      });
+      if (Buffer.byteLength(prompt) + 1 + Buffer.byteLength(line) > returnBudget) break;
+      batch.push(m);
+      prompt += '\n' + line;
+    }
+    if (!batch.length)
+      throw new CoordinationError(
+        'Return exceeds the dispatch budget. Read its full history record.',
+      );
+    return { batch, prompt };
+  }
+  private byTask(g: Group, task: string, revision: number) {
+    return this.message(g, 'assignment:' + task + ':' + revision);
+  }
   private async dispatch(g: Group, member: Member) {
-    const rows = this.db
-      .prepare(
-        "SELECT * FROM coord_messages WHERE gid=? AND recipient=? AND state IN ('queued','starting','running') ORDER BY seq LIMIT 4",
-      )
-      .all(g.id, member.thread) as unknown as Message[];
+    const read = () =>
+      this.db
+        .prepare(
+          "SELECT * FROM coord_messages WHERE gid=? AND recipient=? AND state IN ('queued','starting','running') ORDER BY seq LIMIT 32",
+        )
+        .all(g.id, member.thread) as unknown as Message[];
+    const rows = read();
     const head = rows[0];
     if (!head || head.state !== 'queued' || this.unknown(member.thread)) return;
     let input: ExecutionRequest;
@@ -916,37 +1656,26 @@ export class Coordination {
     };
     try {
       guard();
-      if (head.launch) input = JSON.parse(head.launch);
-      else {
-        const batch =
-          member.role === 'coordinator'
-            ? rows.filter((m) => m.state === 'queued' && !m.launch)
-            : [head];
-        const prompt =
-          member.role === 'coordinator'
-            ? 'Coordination returns for your review. Readiness is a worker claim. Each event belongs to the indicated revision.\n' +
-              batch
-                .map((m) =>
-                  JSON.stringify({
-                    kind: m.kind,
-                    task: m.task,
-                    revision: m.revision,
-                    from: m.sender,
-                    body: JSON.parse(m.payload),
-                  }),
-                )
-                .join('\n')
-            : head.payload +
-              '\n\nCoordination assignment ' +
-              JSON.stringify({
-                group: g.id,
-                task: head.task,
-                revision: head.revision,
-                from: head.sender,
-                to: head.recipient,
-                returnTo: g.coordinator,
-              }) +
-              '\nUse your local helper to report this exact task and revision before ending your turn. Run help for the JSON contract.';
+      const review = head.kind === 'report' || head.kind === 'outcome';
+      const compact = head.kind === 'compaction';
+      const mode = compact ? 'compact' : review ? 'review' : (head.reporting ?? 'substantial');
+      let batch = [head];
+      let prompt = '';
+      if (head.launch) {
+        input = JSON.parse(head.launch);
+        batch = rows.filter((row) => row.execution === head.execution);
+      } else {
+        if (review) {
+          const urgent = this.db
+            .prepare(
+              `SELECT 1 FROM coord_messages WHERE gid=? AND recipient=? AND state='queued'
+            AND (kind='outcome' OR (kind='report' AND json_extract(payload,'$.status') IN ('question','blocked'))) LIMIT 1`,
+            )
+            .get(g.id, member.thread);
+          if (!urgent && Date.now() < head.enqueued + collectionMs) return;
+          ({ batch, prompt } = this.returnBatch(g, rows));
+        } else
+          prompt = compact ? 'Requested native context compaction' : this.assignmentPrompt(g, head);
         input = executionSchema.parse({
           ...JSON.parse(member.profile),
           mode: 'resume',
@@ -954,15 +1683,39 @@ export class Coordination {
           id: randomUUID(),
           prompt,
         });
-        const launch = JSON.stringify(input);
-        this.transaction(() => {
-          for (const m of batch)
-            this.db
-              .prepare('UPDATE coord_messages SET execution=?,launch=? WHERE seq=?')
-              .run(input.id, launch, m.seq);
-        });
       }
-      await this.runs.launch(input, { group: g.id, guard });
+      await this.runs.launch(input, {
+        group: g.id,
+        role: member.role,
+        reporting: mode,
+        sequences: batch.map((m) => m.seq),
+        authorizeMaintenance: compact
+          ? () => {
+              const group = this.group(g.id);
+              if (!group || group.paused || !this.owned(group) || this.unknown(member.thread))
+                throw new CoordinationError('Compaction held: group or session state changed.');
+            }
+          : undefined,
+        guard: () => {
+          guard();
+          if (head.launch) return;
+          // The launcher's final capacity check has passed. Read the batch again
+          // under the write lock before making this execution's input immutable.
+          this.transaction(() => {
+            const current = read();
+            if (
+              current[0]?.seq !== head.seq ||
+              (review && this.returnBatch(g, current).prompt !== prompt)
+            )
+              throw new Deferred();
+            const launch = JSON.stringify(input);
+            for (const m of batch)
+              this.db
+                .prepare('UPDATE coord_messages SET execution=?,launch=? WHERE seq=?')
+                .run(input.id, launch, m.seq);
+          });
+        },
+      });
     } catch (e) {
       if (
         e instanceof Deferred ||
@@ -998,14 +1751,23 @@ export class Coordination {
     // Let the oldest queued recipient try first, including across groups sharing one execution slot.
     const recipients = this.db
       .prepare(
-        `SELECT m.gid,m.thread,m.role,m.profile FROM coord_members m
-      JOIN coord_messages q ON q.gid=m.gid AND q.recipient=m.thread
-      WHERE m.hash IS NOT NULL AND q.state='queued' GROUP BY m.gid,m.thread ORDER BY min(q.seq)`,
+        `SELECT m.gid,m.thread,m.role,m.profile,min(q.seq) seq FROM coord_members m
+      JOIN coord_messages q ON q.gid=m.gid AND q.recipient=m.thread WHERE m.hash IS NOT NULL AND q.state='queued'
+      GROUP BY m.gid,m.thread ORDER BY seq`,
       )
-      .all() as Member[];
-    for (const member of recipients) {
-      const group = ready.get(member.gid);
-      if (group) await this.dispatch(group, member);
+      .all() as (Member & { seq: number })[];
+    const creations = this.db
+      .prepare(
+        `SELECT c.* FROM coord_creations c JOIN coord_messages m ON c.seq=m.seq
+      WHERE c.state IN ('queued','repair-queued') AND m.state='queued'`,
+      )
+      .all() as Creation[];
+    for (const entry of [...recipients, ...creations].sort((a, b) => a.seq - b.seq)) {
+      const group = ready.get(entry.gid);
+      if (!group) continue;
+      if ('input' in entry) await this.dispatchCreation(group, entry);
+      else if (!this.db.prepare('SELECT 1 FROM coord_creations WHERE seq=?').get(entry.seq))
+        await this.dispatch(group, entry);
     }
   }
   tick() {

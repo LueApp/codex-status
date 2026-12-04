@@ -352,7 +352,14 @@ export function TaskCard({
           </span>
         )}
         {t.threadId && (
-          <span title="Cumulative total token usage reported by Codex">
+          <span
+            title={
+              'Cumulative session tokens · measured ' +
+              (t.sessionTokenMeasuredAt
+                ? new Date(t.sessionTokenMeasuredAt).toLocaleString()
+                : 'at an unknown time')
+            }
+          >
             {compact ? 'Session tokens' : 'Tokens'}:{' '}
             {t.sessionTokenUsage == null ? 'Unavailable' : t.sessionTokenUsage.toLocaleString()}
           </span>

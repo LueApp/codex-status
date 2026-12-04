@@ -11,7 +11,7 @@ export function codexEnvironment(env: NodeJS.ProcessEnv = process.env) {
   const result = { ...env };
   for (const key of Object.keys(result))
     if (
-      /^(COLLECTOR_|CF_|DASHBOARD_|VIEWER_|REMOTE_|RELAY_|SESSION_SECRET|SPOOL_PATH|REDACTION_FILE)/.test(
+      /^(COLLECTOR_|CF_|DASHBOARD_|VIEWER_|REMOTE_|RELAY_|SESSION_SECRET|SPOOL_PATH|REDACTION_FILE|CODEX_STATUS_(?:CREATION|REPORTING|ASSIGNED_GROUP)$)/.test(
         key,
       )
     )

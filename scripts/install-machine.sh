@@ -23,7 +23,10 @@ if [[ "$source_dir" != "$app_dir" ]]; then
   cp -R "$source_dir/dist" "$source_dir/web-dist" "$source_dir/native-dist" "$source_dir/node_modules" "$source_dir/scripts" "$app_dir/"
   cp "$source_dir/package.json" "$source_dir/package-lock.json" "$app_dir/"
 fi
-"$node_bin" "$app_dir/scripts/configure-machine.mjs" "${1:-}" "${2:-}" "${3:-}"
+# An archive update without configuration arguments keeps both private files byte-for-byte.
+if [[ $# -gt 0 || ! -f "$config_dir/service.env" || ! -f "$config_dir/collector.env" ]]; then
+  "$node_bin" "$app_dir/scripts/configure-machine.mjs" "${1:-}" "${2:-}" "${3:-}"
+fi
 # Preserve the current executable search path so a user-service can find the existing Codex.
 "$node_bin" --input-type=module - "$app_dir" "$config_dir" "$unit_dir" "$node_bin" <<'NODE'
 import {writeFileSync} from 'node:fs';

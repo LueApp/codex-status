@@ -1,19 +1,19 @@
 # Local conversation coordination
 
-Codex Status resumes existing native Codex threads on one service. The coordinator (A) plans work, dispatches it, reviews worker claims and records acceptance. An integration participant has worker access. A decides when to involve it and which Git policy to use.
+Codex Status coordinates native Codex threads on one service. An enrolled coordinator can also create a fresh worker or integration thread and give it a first assignment. The coordinator (A) plans work, dispatches it, reviews worker claims and records acceptance. An integration participant has worker access. A decides when to involve it and which Git policy to use.
 
 ## Update and enroll
 
-1. On the Codex machine, wait for active runs to finish. For an update, pause dispatch in each active group first so queued messages cannot start during installation. In the connected website, open the service version button, choose **Check again**, and verify the offered version. For this release it is **0.20.2**.
-2. Select **This service runs on this Linux machine**, then **Check web2local** and **Update with web2local**. Alternatively use the exact installer and port displayed in that panel. The supported installer preserves the private configuration and data and restarts both user services. Confirm the installed version in the panel or at `/api/health`.
+1. On the Codex machine, wait for active runs to finish. For an update, pause dispatch in each active group first so queued messages cannot start during installation. In the connected website, open the service version button, choose **Check again**, and verify the offered version. For this release it is **0.21.0**.
+2. Select **This service runs on this Linux machine**, then **Check web2local** and **Update with web2local**. Alternatively use the exact installer and port displayed in that panel. The supported installer preserves the private configuration and data and restarts both user services. For an existing installation, the verified, extracted runtime also supports `bash scripts/install-machine.sh` with no arguments to retain both private environment files byte-for-byte. Confirm the installed version in the panel or at `/api/health`, then restore dispatch in groups you paused.
 3. Open a monitored task or saved session. **Copy Codex thread ID** copies the native ID. **Copy coordinator reference** adds the connected service, machine, collector and observed directory. A task can show **Not available yet** until Codex supplies its ID.
 4. Open the saved session or monitored task you want to use as A. Choose **Configure enrollment** in its header. If the service already has a group, choose **Create a new group**. Verify the native ID, directory, model, and permissions. Close any independent Codex terminal using that thread, confirm exclusive use of this service or its local collector, and choose **Set as coordinator**. A can be the only participant.
 5. When a feature session is ready to join, open its details on the same machine and choose **Configure enrollment**. Select the intended group by its coordinator’s title and native thread ID, choose **Worker** or **Integration**, confirm exclusive use, and choose **Add this session**. You can also open A’s enrollment, choose **Add conversations**, select roles by name or native ID, and choose **Add selected conversations**.
-6. Choose **Copy session A setup** in the enrollment dialog. Paste it into A on its next ordinary monitored resume. The block includes machine and group identity, native thread IDs, directories, the helper command, and the guide location. A’s helper `inspect` shows new members immediately. Newly enrolled sessions receive their helper on their next ordinary monitored launch or resume.
+6. Choose **Copy session A setup** in the enrollment dialog. Paste it into A on its next ordinary monitored resume. The block includes machine and group identity, native thread IDs, directories, the helper command, and the guide location. A’s compact helper roster updates as participants join. Newly enrolled sessions receive their helper on their next ordinary monitored launch or resume.
 
 Adding members keeps the group identity, prior credentials, paused state, and queued work. Enrollment starts no turns. A service can run multiple independent groups, each with its own coordinator and up to 32 participants. A native thread belongs to one active group at a time. Groups share the service’s execution limit. Pausing or revoking one affects only that group. Upgrading preserves existing memberships, credentials, queued work and reports. **Overview → Manage enrollment** and **Machines → Conversation coordination** also offer group setup and additions. In **All PCs**, use the intended PC’s enrollment button.
 
-Each thread needs a matching local collector binding and a dashboard execution with recorded settings. For a catalog-only session, use **Resume from browser** with an authorized ordinary request, the original directory, and the intended settings. Let the collector synchronize, then open enrollment again. A catalog snapshot cannot establish whether an independent terminal is active.
+Adoption of an existing thread needs a matching local collector binding and a dashboard execution with recorded settings. For a catalog-only session, use **Resume from browser** with an authorized ordinary request, the original directory, and the intended settings. Let the collector synchronize, then open enrollment again. A catalog snapshot cannot establish whether an independent terminal is active.
 
 Enrollment snapshots each participant's directory, model, reasoning effort and service tier when recorded, Git-directory check, sandbox and bypass selection. To adopt changed settings, drain or cancel obsolete work, revoke the group, run with the new settings, and enroll again. **Revoke group** invalidates its credentials immediately and retires its pending dispatch. Group history remains in the private service database.
 
@@ -32,7 +32,18 @@ coord='/absolute/path/from/your/enrolled/resume/coordinate'
 "$coord" reports
 ```
 
-`inspect` returns group identity, participant settings, owned current execution/turn controls, and the latest 30 messages. Workers see their own participant and messages. `reports` returns up to 30 result and execution notices, newest first. Pass the oldest returned sequence to read the previous page, for example `"$coord" reports 120`. Reads do not wake another participant.
+Contract v2 uses the installed `coordinate` executable. The copied block sets `coord` to its absolute path. Use `help` on first use, on a contract change, or after an error.
+
+| Command | Result |
+| --- | --- |
+| `"$coord" inspect [offset]` | Group, self, coordinator, pause, pending creation count and up to eight participants with current assignment/report, queued count, hold and live controls. Continue at `nextOffset`. Workers see their own state. |
+| `"$coord" detail SEQ` | One complete authorized message, including payload, execution, delivery outcome and diagnostic. |
+| `"$coord" history [before-sequence]` | Up to 30 full authorized records, newest first. |
+| `"$coord" reports [before-sequence]` | Up to 30 reports and execution notices, newest first. |
+| `"$coord" reports after SEQ` | Only newer reports and notices, ascending. Start at zero or the last saved sequence. Continue with the returned cursor. |
+| `"$coord" profiles` | This group’s operator-approved creation profiles and directory roots, available to A. |
+
+Mutation receipts contain identifiers and state. Keep the sequence for audit. A delivered return includes the report fields, sender, sequence, revision, current revision, superseded flag and acceptance as recorded when the batch was reserved. Read history when investigating or replaying a cursor gap.
 
 ### Coordinator commands
 
@@ -59,10 +70,10 @@ Steering records acknowledgement or an unconfirmed outcome. Inspect an unconfirm
 
 ### Worker onboarding text
 
-A can append this block to a user-authorized assignment. The service includes the actual task, revision, sender, recipient and return-to thread in the assignment.
+Use this contract when onboarding a worker. The service includes the actual task, revision, sender, recipient and return-to thread in the assignment.
 
 ```text
-Work on the task and revision in this assignment using this conversation and its recorded directory. Follow the project's agreed Git policy. Before ending your turn, use your own absolute coordination helper. Run its help command for the contract. Submit a short report for this exact task and revision. Use question or blocked if you need input, result for informational work, or ready when you have evidence for A to review. A owns acceptance.
+Work on the task and revision in this assignment using this conversation and its recorded directory. Follow the project's agreed Git policy. Before ending your turn, use your own absolute coordination helper. Submit a short report for this exact task and revision. Use question or blocked if you need input, result for informational work, or ready when you have evidence for A to review. A owns acceptance.
 ```
 
 Pipe a JSON report on stdin. All fields below are required. Each text field has a maximum of 800 characters. Give a full commit SHA when applicable, otherwise use null. Provide concise test results and artifact references.
@@ -84,6 +95,88 @@ JSON
 ```
 
 Identical reports for a revision return the existing receipt. A worker may report a question and later a different result. Each is routed to the revision it names. A report can outlive its execution or be superseded by a new assignment.
+
+## Approve a profile and create a session
+
+The operator configures grants in `<absolute SPOOL_PATH>.creation-profiles.json`. A standard user-service install uses `~/.local/share/codex-status/collector.sqlite.creation-profiles.json`. Edit the file privately on the service machine with mode 0600, preserving entries for other groups. A grant names one group UUID, profile reference, role, physical directory root and execution settings. Populate the model, reasoning and tier with choices approved for this machine. The example shows the file structure.
+
+```json
+{
+  "11111111-1111-4111-8111-111111111111": {
+    "feature": {
+      "role": "worker",
+      "root": "/srv/project-worktrees",
+      "model": "operator-selected-model",
+      "reasoningEffort": "high",
+      "serviceTier": "default",
+      "sandbox": "workspace-write",
+      "bypass": false,
+      "skipGitRepoCheck": false
+    }
+  }
+}
+```
+
+Use the group from **Copy session A setup**. A profile for integration uses role `integration`. Each request names its profile explicitly. A group without grants can adopt existing conversations. Grants are read again before allocation and before the first turn. Prepare an existing physical directory beneath the approved root. A writable profile requires the Git worktree top level inside that root. Paths through aliases and subdirectories reserve the same worktree. Separate linked worktrees have separate roots. Close independent terminals using a managed worktree. The registry can check service-managed writers and monitored launcher claims.
+
+**Create and assign** with a short task brief and document references. This example uses a preapproved profile and an already prepared worker directory.
+
+```sh
+"$coord" profiles
+printf '%s\n' 'Implement the parser change in docs/parser-brief.md. Run its specified checks.' |
+  "$coord" create parser-worker-01 worker 'Parser implementation' /srv/project-worktrees/parser feature PARSER 1
+"$coord" creation parser-worker-01
+```
+
+The receipt contains a durable creation key, assignment sequence, execution ID, and `thread: null` while queued. A can finish immediately even on a one-slot machine. Once allocated, `thread` is the native ID for subsequent submissions, visible and copyable in enrollment. Keep the same key, normalized inputs and revision on retry. A change conflicts. The initial assignment reserves its revision once. A helper for a worker or integration participant has no creation authority.
+
+The scheduler uses fresh `thread/start`, persists its returned identity, enrolls it, provisions its scoped helper and probes it under the native permissions. On the same connection it starts the actual assignment. The service supports create-and-assign. In an isolated CLI 0.171.0 check, closing a zero-turn thread left no rollout to resume.
+
+| Creation state | Meaning or action |
+| --- | --- |
+| `queued` | Initial work and a participant slot are reserved. Group pause and machine capacity apply. |
+| `allocating` | The launcher has permission to issue one native allocation. |
+| `allocated`, `enrolled` | Identity saved. Enrollment and the permission probe precede inference. |
+| `work-authorized` | First inference may have started. Use the execution and assignment detail to check progress. |
+| `ended`, `failed`, `stopped` | Initial execution finished. A reviews its report or failure evidence. |
+| `needs-setup`, `unavailable` | First work withheld. Inspect the assignment detail. Repair access or restore the recorded thread. |
+| `repair-queued`, `recovering` | Setup retry using the original reservation and known native ID when allocated. |
+| `uncertain-allocation` | Native allocation may have succeeded. Recovery requires an unambiguous binding to this execution or its spool task. |
+| `uncertain-work` | Native turn dispatch was authorized and its outcome is unknown. Inspect before releasing later work. |
+| `cancelled`, `revoked` | Queued creation retired. |
+
+After a service restart, use the same key. For example:
+
+```sh
+"$coord" creation parser-worker-01
+"$coord" detail 42            # replace 42 with the returned assignment seq
+"$coord" repair parser-worker-01   # after inspecting and correcting a pre-turn setup failure
+```
+
+Use `"$coord" attempts parser-worker-01 [before-attempt]` for archived pre-turn execution attempts, ten per page. The current execution remains available by its original ID.
+
+A verified pre-turn recovery resumes the same native ID. If the saved empty thread cannot resume, it stays held and the execution slot is released. For an ambiguous allocation, repair checks the monitored execution and spool binding. An ambiguous first turn requires inspection of the machine, worker history and artifacts. A crash can separate a native side effect from database persistence. Never issue a fresh key merely to retry an uncertain create.
+
+The helper posts JSON to the loopback-only `POST /api/coordination/agent` endpoint using its enrolled capability. Its create body has `op: "create"`, `key`, `role`, `name`, `cwd`, `profile`, `task`, `revision`, `text`, and optional `reporting`. Targeted lookup uses `{"op":"creation","key":"parser-worker-01"}`. Both derive the group and coordinator from the authenticated sender.
+
+## Reporting modes, compaction and usage
+
+Assignments default to substantial reporting. Append `routine` to `submit THREAD TASK REVISION` or to the create command for a deterministic script or status inquiry. A substantial assignment retains the enabled milestone and progress instructions. A routine assignment requests the result, checks and evidence. The scheduler supplies the concise decision-and-next-action mode for coordinator returns.
+
+For ordinary ready/result messages the scheduler collects for 1.5 seconds from the first queued event, with a 750 ms scheduler tick and the usual capacity/ownership constraints. A question, blocker or execution notice bypasses the collection delay. A return batch includes at most 32 messages and 40 KiB of UTF-8 review text, plus the helper path and short launcher guidance. The exact batch freezes after capacity becomes available. For a task and revision, newer routine updates coalesce older undelivered ones. Acceptance and supersession retire unreserved routine returns. Full evidence remains available by sequence. Questions, blockers and execution failures retain their own records.
+
+Codex’s automatic context compaction stays enabled as configured. A can queue an explicit native compaction for itself or a group participant at a task boundary:
+
+```sh
+"$coord" compact "$worker" parser-boundary-01
+"$coord" detail 57            # replace 57 with the compaction receipt seq
+```
+
+Keep the same recipient and key on retry. The request waits for FIFO, the session claim, an available slot and group resume. It calls `thread/compact/start` on the owned, resumed thread. Completion requires a matching native context-compaction event and successful turn completion. Missing confirmation leaves an inspection hold. Submission, completion and status reads create zero acknowledgment turns. Coordination history, queues, acceptance and creation records live in SQLite across compaction.
+
+**Session tokens** shows the native cumulative total and its measurement time in the card tooltip and session details. **Usage by execution** groups raw counters by execution, role and assignment or return batch. A batch has one review wake-up once its native turn starts. Creation setup consumes zero model turns. A failed probe has no model usage reading. The launcher differences a fresh pre-turn cumulative baseline and matching `thread/tokenUsage/updated` snapshots. A fresh native allocation begins at zero. Missing or reset counters display as unknown. Cache is a subset of input and reasoning is a subset of output. Measurements apply through the displayed timestamp. Use comparable subsequent assignments to evaluate the effect of manual compaction, including its own measured usage. The service assigns no price or quota value and adds no automatic compaction trigger.
+
+The demo rebuild belongs in the user's project. A can run or delegate its fixed command using immutable feature SHAs, agreed checks and short evidence. An unchanged, previously validated input set and relevant configuration can reuse the prior result.
 
 ## Delivery, pause and recovery
 
@@ -107,3 +200,17 @@ Use your local helper to submit SMOKE-001 revision 1 to the selected worker's na
 Close the browser after the receipt. Reopen **Overview → Manage enrollment** and check that the original worker ran, its report arrived, A resumed on its original native ID, and no additional wake followed. The fixture suite exercises this sequence without using production conversations.
 
 From a source checkout, run `node --import tsx --test tests/coordination.test.ts` for the isolated fake-Codex scenarios. Run `npm run site:build` followed by `npm run test:browser` for native ID copying and the missing-ID state.
+
+## Fixture measurements for 0.21.0
+
+The same six-report burst and 10,000-character assignment ran against the reviewed 0.20.2 checkout and the 0.21.0 fixture. Sizes are UTF-8 bytes. Response sizes use compact JSON serialization of the returned helper object, excluding terminal formatting.
+
+| Observation | 0.20.2 | 0.21.0 |
+| --- | ---: | ---: |
+| Coordinator review turns | 2 | 1 |
+| Review prompt bytes, summed across turns | 9,232 | 2,376 |
+| Assistant reply bytes (fixed fixture reply) | 32 | 16 |
+| Default inspect response bytes | 11,324 | 470 |
+| Submit receipt bytes | 10,279 | 83 |
+
+The explicit compaction fixture issued one native request with a confirmed completion and zero acknowledgment turns. Its supplied counters advanced from 120 to 132 total tokens, including 8 input and 4 output. The fixture verifies accounting. Real compaction cost and subsequent input savings require comparable native workloads and timestamped measurements.

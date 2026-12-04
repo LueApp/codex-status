@@ -7,6 +7,7 @@ import { RunQuestions } from './run-questions.js';
 import { messageQuestionSchema, questionAnswer } from '../shared/questions.js';
 import { ActiveSessionRpc, codexEnvironment } from './app-server.js';
 import { sanitize } from './redact.js';
+import { ExecutionUsage, SessionMetricsReader } from './session-metrics.js';
 import { Spool } from './spool.js';
 import { monitoredPrompt } from './progress-instructions.js';
 import { parsePlanReport } from './plan-report.js';
@@ -225,7 +226,12 @@ export async function runActive(options: {
   requestProgress?: boolean;
 }) {
   const { spool, cwd, flags, sessionId, data, redact } = options;
-  const requestProgress = options.requestProgress ?? true;
+  const reporting = process.env.CODEX_STATUS_REPORTING;
+  const compact = reporting === 'compact';
+  const brief = compact || reporting === 'review' || reporting === 'routine';
+  const requestProgress = !brief && (options.requestProgress ?? true);
+  const creating = process.env.CODEX_STATUS_CREATION === '1';
+  let usage: ExecutionUsage | undefined;
   const planRunId = requestProgress ? randomUUID() : undefined;
   const runAt = Date.now();
   const settings = settingsFromFlags(flags);
@@ -317,10 +323,37 @@ export async function runActive(options: {
   };
   let started = false;
   let sawPlan = false;
+  let compactSent = false;
+  let compactEvidence: string | null = null;
   rpc.onNotification = (method, params) => {
+    if (
+      compactSent &&
+      threadId &&
+      params.threadId === threadId &&
+      turnId &&
+      params.turnId === turnId &&
+      (method === 'thread/compacted' ||
+        (method === 'item/completed' && params.item?.type === 'contextCompaction'))
+    )
+      compactEvidence = turnId;
+    if (
+      method === 'thread/tokenUsage/updated' &&
+      usage &&
+      threadId &&
+      params.threadId === threadId &&
+      turnId &&
+      params.turnId === turnId &&
+      process.connected
+    ) {
+      process.send?.(
+        { type: 'usage', taskId, usage: usage.update(params.tokenUsage?.total) },
+        () => {},
+      );
+    }
     if (method === 'serverRequest/resolved') questions.resolved(params.requestId, params.threadId);
     if (
       method === 'thread/started' &&
+      !creating &&
       params.thread?.id &&
       !threadId &&
       (!sessionId || params.thread.id === sessionId)
@@ -331,7 +364,7 @@ export async function runActive(options: {
       spool.rememberDirectory(threadId, cwd);
       emit({ kind: 'thread', threadId });
     }
-    if (method === 'turn/started' && params.threadId === threadId) {
+    if (method === 'turn/started' && params.threadId === threadId && (!compact || compactSent)) {
       turnId = params.turn?.id ?? turnId;
       const firstTurn = !started;
       if (!started) {
@@ -362,6 +395,14 @@ export async function runActive(options: {
       params.threadId === threadId &&
       (!turnId || !params.turn?.id || params.turn.id === turnId)
     ) {
+      if (compact && !compactSent) return;
+      if (
+        turnId &&
+        params.turn?.id === turnId &&
+        process.connected &&
+        (!compact || compactEvidence === turnId || params.turn?.status === 'failed')
+      )
+        process.send?.({ type: 'completed-native-turn', taskId }, () => {});
       questions.clear();
       turnId = null;
       if (process.connected) process.send?.({ type: 'turn-closed', taskId }, () => {});
@@ -402,6 +443,43 @@ export async function runActive(options: {
     }
   };
   let stopPromise: Promise<void> | undefined;
+  // A disconnected or timed-out gate must never permit inference.
+  const gate = async (phase: 'allocate' | 'enroll' | 'work' | 'compact') => {
+    if (!creating && phase !== 'compact') return;
+    if (!process.connected || stopRequested) throw new Error('Creation setup interrupted.');
+    await new Promise<void>((resolve, reject) => {
+      const finish = (issue?: string) => {
+        clearTimeout(timer);
+        process.off('message', reply);
+        process.off('disconnect', closed);
+        if (issue) reject(new Error(issue));
+        else resolve();
+      };
+      const reply = (m: any) => {
+        if (m?.type === 'creation-result' && m.phase === phase)
+          finish(
+            m.ok
+              ? undefined
+              : 'Coordination needs setup. ' + (m.issue || 'Creation authorization changed.'),
+          );
+      };
+      const closed = () => finish('Creation connection closed before setup completed.');
+      const timer = setTimeout(() => finish('Creation setup acknowledgement timed out.'), 15000);
+      process.on('message', reply);
+      process.once('disconnect', closed);
+      process.send?.(
+        {
+          type: phase === 'compact' ? 'maintenance-gate' : 'creation-gate',
+          phase,
+          threadId,
+          taskId,
+        },
+        (err) => {
+          if (err) closed();
+        },
+      );
+    });
+  };
   const control = (message: unknown) => {
     if (!message || typeof message !== 'object') return;
     const m = message as any;
@@ -445,6 +523,15 @@ export async function runActive(options: {
   process.send?.({ type: 'stoppable' }, () => {});
   try {
     await rpc.connect();
+    if (!sessionId) await gate('allocate');
+    const tier = modelSettings.requestedServiceTier;
+    const setupOverrides =
+      creating || compact
+        ? {
+            ...(tier ? { serviceTier: tier } : {}),
+            ...(settings.effort ? { config: { model_reasoning_effort: settings.effort } } : {}),
+          }
+        : {};
     const thread = sessionId
       ? await rpc.request('thread/resume', {
           threadId: sessionId,
@@ -458,6 +545,7 @@ export async function runActive(options: {
           approvalPolicy: 'never',
           sandbox: settings.sandbox,
           persistExtendedHistory: true,
+          ...setupOverrides,
         })
       : await rpc.request('thread/start', {
           cwd,
@@ -469,6 +557,7 @@ export async function runActive(options: {
           sandbox: settings.sandbox,
           experimentalRawEvents: false,
           persistExtendedHistory: true,
+          ...setupOverrides,
           ...(data.title && data.title !== 'Codex task' ? { serviceName: data.title } : {}),
         });
     threadId = thread.thread?.id;
@@ -502,11 +591,63 @@ export async function runActive(options: {
       );
     spool.rememberDirectory(threadId, cwd);
     emit({ kind: 'thread', threadId });
+    await gate('enroll');
+    if (
+      creating &&
+      (thread.model !== settings.model ||
+        thread.approvalPolicy !== 'never' ||
+        thread.sandbox?.type !==
+          (settings.sandbox === 'read-only' ? 'readOnly' : 'workspaceWrite') ||
+        thread.thread?.cwd !== cwd ||
+        (settings.effort && thread.reasoningEffort !== settings.effort) ||
+        (tier &&
+          (tier === 'fast'
+            ? !['fast', 'priority'].includes(thread.serviceTier)
+            : thread.serviceTier !== 'default')))
+    ) {
+      throw new Error(
+        'Coordination needs setup. Native execution settings differ from the approved creation profile.',
+      );
+    }
+    usage = new ExecutionUsage(
+      !sessionId,
+      sessionId ? new SessionMetricsReader().read(thread.thread) : null,
+    );
     const imageInputs = flags.flatMap((f, i) =>
       f === '--image' && flags[i + 1] ? [{ type: 'localImage', path: flags[i + 1] }] : [],
     );
+    if (compact) {
+      if (thread.thread.status?.type === 'active')
+        throw new Error('The native thread is active. Compaction withheld.');
+      if (!sessionId || !enrolledHelper(spool.path, sessionId))
+        throw new Error('Compaction needs current enrollment.');
+      await gate('compact');
+      const completed = new Promise<any>((resolve) => {
+        resolveTurn = resolve;
+      });
+      const timeout = setTimeout(() => resolveTurn?.(null), 120000);
+      try {
+        compactSent = true;
+        await rpc.request('thread/compact/start', { threadId });
+        const result = await completed;
+        if (result?.status === 'failed')
+          throw new Error(
+            'Native compaction failed: ' +
+              String(result.error?.message ?? 'check the task timeline'),
+          );
+        if (!compactEvidence || result?.id !== compactEvidence || result.status !== 'completed')
+          throw new Error(
+            'Native compaction completion unconfirmed. Inspect the session before another request.',
+          );
+        emit({ kind: 'notice', text: 'Native context compaction completed.' });
+        emit({ kind: 'run-ended', exitCode: 0, interrupted: false });
+      } finally {
+        clearTimeout(timeout);
+      }
+      return;
+    }
     let userInput = options.prompt;
-    const helper = sessionId ? enrolledHelper(spool.path, sessionId) : null;
+    const helper = sessionId || creating ? enrolledHelper(spool.path, threadId) : null;
     const assigned = process.env.CODEX_STATUS_ASSIGNED_GROUP;
     if (assigned && (!helper || basename(dirname(helper)) !== assigned))
       throw new Error('Coordination needs setup. Participant enrollment changed before dispatch.');
@@ -519,9 +660,16 @@ export async function runActive(options: {
         (issue ??
           'Local coordination helper: ' +
             shellWord(helper) +
-            ' inspect (read only), or help for the reporting contract.');
+            '. Contract v2. Use help on first use, contract change or error.');
     }
-    const prompt = monitoredPrompt(userInput, requestProgress, planRunId);
+    const prompt =
+      monitoredPrompt(userInput, requestProgress, planRunId) +
+      (reporting === 'review'
+        ? '\nGive the decision and next action.'
+        : reporting === 'routine'
+          ? '\nGive a brief result, checks and evidence references.'
+          : '');
+    await gate('work');
     let result: any;
     for (let retry = 0; ; retry++) {
       const completed = new Promise<any>((resolve) => {
@@ -535,7 +683,13 @@ export async function runActive(options: {
         ...(settings.model ? { model: settings.model } : {}),
         ...(settings.effort ? { effort: settings.effort } : {}),
         ...(modelSettings.requestedServiceTier
-          ? { serviceTier: modelSettings.requestedServiceTier === 'fast' ? 'fast' : null }
+          ? {
+              serviceTier: creating
+                ? tier
+                : modelSettings.requestedServiceTier === 'fast'
+                  ? 'fast'
+                  : null,
+            }
           : {}),
       });
       turnId = turn.turn?.id ?? turnId;

@@ -3,19 +3,31 @@ import { readFileSync } from 'node:fs';
 
 const help = `Codex Status coordination
 Use the absolute participant helper shown by the dashboard, from any directory.
-  coordinate inspect
-  coordinate reports [before-sequence]
-  coordinate submit THREAD TASK REVISION < instruction.txt
+  coordinate inspect [participant-offset]
+  coordinate history [before-sequence]
+  coordinate detail SEQUENCE
+  coordinate profiles
+  coordinate compact THREAD KEY
+  coordinate create KEY ROLE NAME ABSOLUTE_DIRECTORY PROFILE TASK REVISION [routine|substantial] < instruction.txt
+  coordinate creation KEY
+  coordinate repair KEY
+  coordinate attempts KEY [before-attempt]
+  coordinate reports [before-sequence | after SEQUENCE]
+  coordinate submit THREAD TASK REVISION [routine|substantial] < instruction.txt
   coordinate steer THREAD EXECUTION TURN REQUEST_UUID < correction.txt
   coordinate report TASK REVISION < report.json
   coordinate cancel TASK REVISION
   coordinate accept TASK REVISION
+Create requires a group-approved worker or integration profile and a prepared absolute directory.
+Keep the same creation key on retry. A queued receipt has thread=null; creation KEY gives its current identity.
+Repair checks known pre-turn setup. Inspect uncertain allocation or work on the original machine.
+Compact waits for the recipient to become idle. Read its receipt sequence with detail.
 Start each logical task at revision 1. Increment by one for a follow-up.
 Inspect lists the current execution and turn for explicit steering. Keep the same request UUID on retry.
 Reports are JSON with required keys: status (ready, result, blocked or question), behavior, branch,
 worktree, commit (full SHA or null), tests, evidence, dependencies and blockers. Use "none" where applicable.
 Keep each text field under 801 characters. Readiness is the worker's claim. Only A accepts work.
-Use reports with the oldest returned sequence to read the previous page.`;
+Contract v2. Keep report values short and reference detailed logs. Use reports with the oldest returned sequence to read the previous page.`;
 async function run() {
   const [op, ...args] = process.argv.slice(2);
   if (op === 'help' || op === '--help') {
@@ -24,9 +36,17 @@ async function run() {
   }
   const counts = {
     probe: [0],
-    inspect: [0],
-    reports: [0, 1],
-    submit: [3],
+    inspect: [0, 1],
+    history: [0, 1],
+    detail: [1],
+    create: [7, 8],
+    creation: [1],
+    repair: [1],
+    attempts: [1, 2],
+    profiles: [0],
+    compact: [2],
+    reports: [0, 1, 2],
+    submit: [3, 4],
     steer: [4],
     report: [2],
     cancel: [2],
@@ -36,15 +56,40 @@ async function run() {
     throw Error('Provide the recipient’s native Codex thread ID.');
   if (!Object.hasOwn(counts, op) || !counts[op].includes(args.length))
     throw Error('Invalid command. Use help.');
-  const body = { op: op === 'probe' ? 'inspect' : op };
-  if (op === 'reports' && args.length) body.before = Number(args[0]);
+  const body = { op };
+  if ((op === 'reports' || op === 'history') && args.length === 1) body.before = Number(args[0]);
+  if (op === 'reports' && args.length === 2) {
+    if (args[0] !== 'after') throw Error('Use reports after SEQUENCE.');
+    body.after = Number(args[1]);
+  }
+  if (op === 'compact') Object.assign(body, { to: args[0], key: args[1] });
+  if (op === 'detail') body.seq = Number(args[0]);
+  if (op === 'inspect' && args.length) body.offset = Number(args[0]);
+  if (op === 'attempts' && args.length === 2) body.before = Number(args[1]);
+  if (op === 'creation' || op === 'repair' || op === 'attempts') body.key = args[0];
+  if (op === 'create')
+    Object.assign(body, {
+      key: args[0],
+      role: args[1],
+      name: args[2],
+      cwd: args[3],
+      profile: args[4],
+      task: args[5],
+      revision: Number(args[6]),
+      reporting: args[7],
+    });
   if (op === 'submit')
-    Object.assign(body, { to: args[0], task: args[1], revision: Number(args[2]) });
+    Object.assign(body, {
+      to: args[0],
+      task: args[1],
+      revision: Number(args[2]),
+      reporting: args[3],
+    });
   if (op === 'steer')
     Object.assign(body, { to: args[0], execution: args[1], turn: args[2], key: args[3] });
   if (['report', 'cancel', 'accept'].includes(op))
     Object.assign(body, { task: args[0], revision: Number(args[1]) });
-  if (['submit', 'steer', 'report'].includes(op)) {
+  if (['submit', 'steer', 'report', 'create'].includes(op)) {
     const chunks = [];
     let size = 0;
     for await (const chunk of process.stdin) {
@@ -100,7 +145,7 @@ async function run() {
     throw Error('The local service returned an invalid response.');
   }
   if (response.statusCode !== 200) throw Error(value.error ?? 'Coordination request failed.');
-  console.log(op === 'probe' ? 'Coordination access verified.' : JSON.stringify(value, null, 2));
+  console.log(op === 'probe' ? 'Coordination access verified.' : JSON.stringify(value));
 }
 run().catch((error) => {
   console.error(error.message);

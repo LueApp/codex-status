@@ -47,6 +47,12 @@ export interface ExecutionRecord {
   exitCode: number | null;
   error?: string | null;
   turnStarted?: boolean;
+  completionObserved?: boolean;
+  usage?: {
+    counters: NonNullable<import('./sessions.js').SessionMetrics['usage']>;
+    measuredAt: string;
+  };
+  coordination?: { role: string; group: string; reporting: string; sequences: number[] };
   stopRequested?: boolean;
   sessionId?: string;
   runSettings?: RunSettings;

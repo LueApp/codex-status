@@ -61,7 +61,11 @@ export class SessionStore {
     });
   }
   private withSession(task: Task, saved: SavedSession | null, name: string | null): Task {
-    const withUsage = { ...task, sessionTokenUsage: saved?.metrics?.usage?.totalTokens ?? null };
+    const withUsage = {
+      ...task,
+      sessionTokenMeasuredAt: saved?.metrics?.recordedAt ?? null,
+      sessionTokenUsage: saved?.metrics?.usage?.totalTokens ?? null,
+    };
     if (name) return { ...withUsage, title: name };
     if (task.title !== 'Codex task' || !saved) return withUsage;
     const title = promptTitle(saved.title || saved.preview);

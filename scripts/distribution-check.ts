@@ -3,6 +3,7 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  appendFileSync,
   copyFileSync,
   chmodSync,
   rmSync,
@@ -53,6 +54,24 @@ try {
   install.stderr.on('data', (b) => (output += b));
   const code = await new Promise((r) => install.on('close', r));
   assert.equal(code, 0, output);
+  const privateFiles = ['service.env', 'collector.env'].map((name) => join(dir, 'config', name));
+  for (const path of privateFiles)
+    appendFileSync(path, '# Preserve operator comments on archive update.\n');
+  const priorFiles = privateFiles.map((path) => readFileSync(path, 'utf8'));
+  const update = spawnSync('bash', [join(dir, 'app', 'scripts', 'install-machine.sh')], {
+    env: {
+      ...process.env,
+      PATH: join(dir, 'bin') + ':' + process.env.PATH,
+      CODEX_STATUS_INSTALL_ROOT: dir,
+      CODEX_STATUS_NO_SERVICE: '1',
+    },
+    encoding: 'utf8',
+  });
+  assert.equal(update.status, 0, update.stderr);
+  assert.deepEqual(
+    privateFiles.map((path) => readFileSync(path, 'utf8')),
+    priorFiles,
+  );
   const clipboardReader = join(dir, 'app', 'native-dist', 'clipboard-read-' + process.arch);
   if (process.platform === 'linux') {
     assert.ok(

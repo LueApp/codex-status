@@ -152,3 +152,28 @@ test('catalog summaries and refreshed history carry normalized metrics through s
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('execution counters subtract a single pre-turn baseline, including repeated, missing and reset snapshots', async () => {
+  const { ExecutionUsage } = await import('../src/collector/session-metrics.js');
+  const saved = { ...parseSessionUsage(tokenEvent()), fileSizeBytes: 100 };
+  const acc = new ExecutionUsage(false, saved);
+  const end = {
+    totalTokens: 1250,
+    inputTokens: 1120,
+    cachedInputTokens: 550,
+    outputTokens: 130,
+    reasoningOutputTokens: 60,
+  };
+  const d = acc.update(end).counters;
+  assert.equal(d.inputTokens, 120);
+  assert.equal(d.outputTokens, 30);
+  assert.equal(d.totalTokens, 150);
+  assert.deepEqual(acc.update(end).counters, d);
+  assert.equal(acc.update({ ...end, inputTokens: 5 }).counters.inputTokens, null);
+  assert.equal(acc.update(end).counters.inputTokens, null);
+  assert.equal(new ExecutionUsage(false, null).update(end).counters.totalTokens, null);
+  assert.equal(
+    new ExecutionUsage(true, null).update({ ...end, outputTokens: null }).counters.outputTokens,
+    null,
+  );
+});

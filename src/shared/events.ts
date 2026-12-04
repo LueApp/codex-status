@@ -138,6 +138,7 @@ export interface Task {
   activityAt: string;
   endedAt: string | null;
   threadId: string | null;
+  sessionTokenMeasuredAt?: string | null;
   sessionTokenUsage?: number | null;
   outcome: string | null;
   validation: string | null;

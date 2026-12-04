@@ -357,7 +357,11 @@ test(
         }),
       );
       const returned = await coordinator();
-      assert.equal(returned.status, 'worker_update_queued');
+      assert.equal(
+        returned.status,
+        'waiting_for_workers',
+        'superseded routine report stays in history',
+      );
       assert.equal(returned.reportTiming?.pending, 1);
       assert.equal(returned.reportTiming?.missing, 0);
       await f.manage('revoke');
@@ -415,7 +419,7 @@ test(
         409,
       );
       f.server.store.db.exec(
-        'DROP INDEX coord_active_member; CREATE UNIQUE INDEX coord_active ON coord_groups(active) WHERE active=1;',
+        'ALTER TABLE coord_messages DROP COLUMN enqueued; ALTER TABLE coord_messages DROP COLUMN reporting; DROP TABLE coord_creations; DROP TABLE coord_setup_attempts; DROP INDEX coord_active_member; CREATE UNIQUE INDEX coord_active ON coord_groups(active) WHERE active=1;',
       );
       await f.restart();
       assert.equal((await f.call(f.A, ['inspect'])).paused, true);
@@ -486,7 +490,7 @@ test(
         'second worker running',
       );
       assert.equal((await task(a.thread)).status, 'waiting_for_workers');
-      assert.equal((await f.call(f.A, ['inspect'])).messages[0].state, 'queued');
+      assert.equal((await f.call(f.A, ['history'])).messages[0].state, 'queued');
       await f.post('/api/coordination/manage', { group: second.group, op: 'pause' });
       await f.call(
         w,
@@ -831,7 +835,7 @@ test(
           f
             .events()
             .filter((m) => m.recipient === f.A.thread)
-            .every((m) => m.state === 'ended'),
+            .every((m) => ['ended', 'coalesced'].includes(String(m.state))),
         'A drains return events',
       );
       const returns = f.events().filter((m) => m.recipient === f.A.thread);
@@ -992,3 +996,591 @@ test(
     }
   },
 );
+
+test('economy sample for a six-report burst', async () => {
+  const f = await fixture(1, 2);
+  try {
+    await f.manage('pause');
+    const body = 'x'.repeat(10000);
+    const receipt = await f.call(f.A, ['submit', f.W.thread, 'LONG', '1'], body);
+    await f.call(f.A, ['cancel', 'LONG', '1']);
+    const inspect = await f.call(f.A, ['inspect']);
+    const insert = f.server.store.db.prepare(
+      "INSERT INTO coord_messages(gid,key,kind,task,revision,sender,recipient,returnTo,payload) VALUES(?,?,'report',?,1,?,?,?,?)",
+    );
+    for (let i = 0; i < 6; i++) {
+      const task = 'BURST' + i;
+      await f.call(f.A, ['submit', f.W.thread, task, '1'], 'Check');
+      await f.call(f.A, ['cancel', task, '1']);
+      insert.run(
+        f.view.group!,
+        'sample' + i,
+        task,
+        f.W.thread,
+        f.A.thread,
+        f.A.thread,
+        JSON.stringify({
+          status: 'result',
+          behavior: 'Checked fixture',
+          branch: 'none',
+          worktree: 'fixture',
+          commit: null,
+          tests: 'pass',
+          evidence: 'log',
+          dependencies: 'none',
+          blockers: 'none',
+        }),
+      );
+    }
+    await f.manage('resume');
+    await until(
+      () =>
+        f
+          .events()
+          .filter((m) => m.kind === 'report')
+          .every((m) => m.state === 'ended'),
+      'burst delivered',
+    );
+    const calls = readFileSync(join(f.dir, 'calls'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l))
+      .filter(
+        (c) =>
+          c.method === 'turn/start' &&
+          c.params.threadId === f.A.thread &&
+          !c.params.input[0].text.startsWith('Initial ordinary turn'),
+      );
+    assert.equal(calls.length, 1);
+    assert.ok(Buffer.byteLength(JSON.stringify(inspect)) < 4096);
+    assert.ok(Buffer.byteLength(JSON.stringify(receipt)) < 512);
+    assert.equal((await f.call(f.A, ['detail', String(receipt.seq)])).payload, body);
+    assert.ok(!calls[0].params.input[0].text.includes('codex_status_plan'));
+    assert.ok(Buffer.byteLength(calls[0].params.input[0].text) < 4096);
+    const reports = (await f.call(f.A, ['reports', 'after', String(receipt.seq)])).messages;
+    assert.equal(reports.length, 6);
+    assert.equal(
+      (await f.call(f.A, ['reports', 'after', String(reports[3].seq)])).messages.length,
+      2,
+    );
+    console.log(
+      'Economy sample',
+      JSON.stringify({
+        reviewTurns: calls.length,
+        promptBytes: calls.map((c) => Buffer.byteLength(c.params.input[0].text)),
+        receiptBytes: Buffer.byteLength(JSON.stringify(receipt)),
+        inspectBytes: Buffer.byteLength(JSON.stringify(inspect)),
+        assistantResponseBytes: calls.length * Buffer.byteLength('Fixture response'),
+      }),
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+function approve(f: Awaited<ReturnType<typeof fixture>>, sandbox = 'read-only') {
+  writeFileSync(
+    f.config.execution.spoolPath + '.creation-profiles.json',
+    JSON.stringify({
+      [f.view.group!]: {
+        selected: {
+          role: 'worker',
+          root: f.dir,
+          model: 'fixture-model',
+          reasoningEffort: 'high',
+          serviceTier: 'fast',
+          sandbox,
+          bypass: false,
+          skipGitRepoCheck: sandbox === 'read-only',
+        },
+      },
+    }),
+  );
+}
+test('create-and-assign retains the real identity and gates first work on enrollment', async () => {
+  const f = await fixture(1, 2);
+  try {
+    approve(f);
+    const args = [
+      'create',
+      'req',
+      'worker',
+      'New worker',
+      f.dir,
+      'selected',
+      'FIRST',
+      '1',
+      'routine',
+    ];
+    const running = await f.launch(f.A.thread, 'WAIT_FOR_STOP');
+    await f.control(running);
+    const r = await f.call(f.A, args, 'FIXTURE_REPORT');
+    assert.equal(r.thread, null);
+    assert.equal(r.state, 'queued');
+    assert.deepEqual(await f.call(f.A, args, 'FIXTURE_REPORT'), r);
+    await assert.rejects(f.call(f.A, args, 'changed'), /different input/);
+    await assert.rejects(f.call(f.W, args, 'FIXTURE_REPORT'), /Coordinator access/);
+    await assert.rejects(
+      f.call(f.A, ['create', 'other', ...args.slice(2)], 'FIXTURE_REPORT'),
+      /reserved/,
+    );
+    await assert.rejects(
+      f.call(f.A, ['create', 'bad', 'integration', 'New', f.dir, 'selected', 'X', '1'], 'work'),
+      /approved profile/,
+    );
+    await assert.rejects(
+      f.call(f.A, ['create', 'bad', 'worker', 'New', '/tmp', 'selected', 'X', '1'], 'work'),
+      /approved physical root/,
+    );
+    await f.manage('pause');
+    await f.stop(running);
+    await delay(1100);
+    assert.equal((await f.call(f.A, ['creation', 'req'])).thread, null);
+    await f.restart();
+    await f.manage('resume');
+    await until(
+      () => f.event('FIRST', 1, 'report')?.state === 'ended',
+      'created worker result reviewed',
+    );
+    const result = await f.call(f.A, ['creation', 'req']);
+    assert.equal(result.state, 'ended');
+    assert.ok(result.thread);
+    assert.equal(result.execution, r.execution);
+    assert.equal(f.rec(r.execution)?.sessionId, result.thread);
+    assert.equal(f.rec(r.execution)?.usage?.counters.totalTokens, 50);
+    assert.equal((await f.call(f.A, args, 'FIXTURE_REPORT')).thread, result.thread);
+    assert.equal(
+      (await f.call(f.A, ['submit', result.thread, 'FIRST', '1', 'routine'], 'FIXTURE_REPORT')).seq,
+      r.seq,
+    );
+    const calls = readFileSync(join(f.dir, 'calls'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    assert.equal(calls.filter((c) => c.method === 'thread/start').length, 1);
+    const turns = calls.filter(
+      (c) => c.method === 'turn/start' && c.params.threadId === result.thread,
+    );
+    assert.equal(turns.length, 1);
+    assert.match(turns[0].params.input[0].text, /^FIXTURE_REPORT/);
+    assert.doesNotMatch(turns[0].params.input[0].text, /codex_status_plan/);
+    const dashboard = (
+      await f.server.app.inject({ url: '/api/coordination', headers: f.headers })
+    ).json<GroupView>();
+    assert.equal(
+      dashboard.participants.find((p) => p.thread === result.thread)?.profile.model,
+      'fixture-model',
+    );
+    assert.equal(
+      dashboard.recentUsage?.reduce((n, r) => n + r.wakeups, 0),
+      1,
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('failed probe withholds inference, repair uses the same native allocation and reservation', async () => {
+  const f = await fixture(1, 1);
+  try {
+    approve(f);
+    writeFileSync(join(f.dir, 'deny-probe'), '');
+    const initial = await f.call(
+      f.A,
+      ['create', 'fix', 'worker', 'Probe', f.dir, 'selected', 'REPAIR', '1'],
+      'FIXTURE_REPORT',
+    );
+    await until(() => f.event('REPAIR')?.state === 'needs-setup', 'worker probe withheld');
+    const held = await f.call(f.A, ['creation', 'fix']);
+    assert.ok(held.thread);
+    assert.equal(f.rec(initial.execution)?.turnStarted, false);
+    writeFileSync(join(f.dir, 'unavailable-' + held.thread), '');
+    await f.call(f.A, ['repair', 'fix']);
+    await until(() => f.event('REPAIR')?.state === 'unavailable', 'empty thread unavailable');
+    rmSync(join(f.dir, 'unavailable-' + held.thread));
+    rmSync(join(f.dir, 'deny-probe'));
+    await f.call(f.A, ['repair', 'fix']);
+    await until(
+      () => f.event('REPAIR', 1, 'report')?.state === 'ended',
+      'repaired exact native worker',
+    );
+    const calls = readFileSync(join(f.dir, 'calls'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    assert.equal(calls.filter((c) => c.method === 'thread/start').length, 1);
+    assert.equal(
+      calls.filter((c) => c.method === 'turn/start' && c.params.threadId === held.thread).length,
+      1,
+    );
+    assert.equal((await f.call(f.A, ['creation', 'fix'])).execution, initial.execution);
+    const archive = await f.call(f.A, ['attempts', 'fix']);
+    assert.equal(archive.attempts.length, 2);
+    assert.ok(
+      archive.attempts.every(
+        (a: any) => a.execution.id === initial.execution && !a.execution.turnStarted,
+      ),
+    );
+    assert.equal(
+      (await f.call(f.A, ['attempts', 'fix', String(archive.cursor)])).attempts.length,
+      0,
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('explicit compaction waits for idle and confirms the matching native completion without a review', async () => {
+  const f = await fixture(2, 2);
+  try {
+    const run = await f.launch(f.W.thread, 'WAIT_FOR_STOP');
+    await f.control(run);
+    writeFileSync(
+      join(f.dir, f.W.thread, 'fixture-session.jsonl'),
+      JSON.stringify({
+        type: 'event_msg',
+        timestamp: new Date().toISOString(),
+        payload: {
+          type: 'token_count',
+          info: {
+            total_token_usage: {
+              input_tokens: 100,
+              output_tokens: 20,
+              cached_input_tokens: 50,
+              reasoning_output_tokens: 5,
+              total_tokens: 120,
+            },
+          },
+        },
+      }) + '\n',
+    );
+    const args = ['compact', f.W.thread, 'boundary'];
+    await assert.rejects(f.call(f.W, args), /Coordinator access/);
+    await assert.rejects(f.call(f.A, ['compact', randomUUID(), 'other']), /not enrolled/);
+    const r = await f.call(f.A, args);
+    assert.equal((await f.call(f.A, args)).seq, r.seq);
+    await delay(1000);
+    assert.equal(f.event('boundary', 1, 'compaction')?.execution, null);
+    await f.stop(run);
+    await until(
+      () => f.event('boundary', 1, 'compaction')?.state === 'ended',
+      'native compact completed',
+    );
+    const measured = f.rec(String(f.event('boundary', 1, 'compaction')?.execution))?.usage;
+    assert.deepEqual(measured?.counters, {
+      inputTokens: 8,
+      outputTokens: 4,
+      cachedInputTokens: 2,
+      reasoningOutputTokens: 1,
+      totalTokens: 12,
+    });
+    writeFileSync(join(f.dir, f.A.thread, 'unconfirmed-compaction'), '');
+    await f.call(f.A, ['compact', f.A.thread, 'unconfirmed']);
+    await until(
+      () => f.event('unconfirmed', 1, 'compaction')?.state === 'unknown',
+      'nonmatching native evidence',
+    );
+    const calls = readFileSync(join(f.dir, 'calls'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+    assert.equal(calls.filter((c) => c.method === 'thread/compact/start').length, 2);
+    assert.equal(calls.filter((c) => c.method === 'turn/start').length, 3);
+    assert.equal(f.events().length, 2);
+  } finally {
+    await f.close();
+  }
+});
+
+test('physical writable ownership covers aliases and nested folders while linked worktrees stay independent', async () => {
+  const f = await fixture(1, 1);
+  try {
+    const { execFileSync } = await import('node:child_process');
+    const { symlinkSync } = await import('node:fs');
+    approve(f, 'workspace-write');
+    await f.manage('pause');
+    const repo = join(f.dir, 'repo'),
+      link = join(f.dir, 'alias'),
+      sub = join(repo, 'sub'),
+      other = join(repo, 'linked');
+    execFileSync('git', ['init', '-q', repo]);
+    execFileSync('git', [
+      '-C',
+      repo,
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=test@example.invalid',
+      'commit',
+      '--allow-empty',
+      '-qm',
+      'initial',
+    ]);
+    execFileSync('git', ['-C', repo, 'worktree', 'add', '--detach', other, 'HEAD'], {
+      stdio: 'ignore',
+    });
+    mkdirSync(sub);
+    symlinkSync(sub, link);
+    const create = (key: string, cwd: string) =>
+      f.call(f.A, ['create', key, 'worker', 'Writer', cwd, 'selected', key, '1'], 'FIXTURE_REPORT');
+    const r = await create('original', link);
+    assert.equal((await create('original', sub)).seq, r.seq);
+    await assert.rejects(create('overlap', repo), /managed writer/);
+    const linked = await create('linked', other);
+    await assert.rejects(create('outside', f.dir), /Git worktree/);
+    assert.equal(
+      (
+        await f.post('/api/executions', {
+          id: randomUUID(),
+          mode: 'new',
+          cwd: repo,
+          prompt: 'refuse conflict',
+        })
+      ).statusCode,
+      409,
+    );
+    await f.call(f.A, ['cancel', 'linked', '1']);
+    assert.equal((await f.call(f.A, ['creation', 'linked'])).state, 'cancelled');
+    await f.manage('resume');
+    await until(
+      () => f.event('original', 1, 'report')?.state === 'ended',
+      'managed writer reports',
+    );
+    const w = (await f.call(f.A, ['creation', 'original'])).thread;
+    await f.call(f.A, ['submit', w, 'NEXT', '1'], 'FIXTURE_REPORT');
+    await until(
+      () => f.event('NEXT', 1, 'report')?.state === 'ended',
+      'managed writer can resume its own worktree',
+    );
+    assert.equal(f.rec(linked.execution), undefined);
+  } finally {
+    await f.close();
+  }
+});
+
+test('concurrent pending creations share the enrollment limit and revoke retires the queue', async () => {
+  const f = await fixture(1, 2);
+  try {
+    approve(f);
+    await f.manage('pause');
+    const auth = {
+      authorization:
+        'Bearer ' + JSON.parse(readFileSync(join(f.A.helper, '../access.json'), 'utf8')).token,
+    };
+    const make = (i: number) =>
+      f.post(
+        '/api/coordination/agent',
+        {
+          op: 'create',
+          key: 'key' + i,
+          role: 'worker',
+          name: 'Worker',
+          cwd: f.dir,
+          profile: 'selected',
+          task: 'T' + i,
+          revision: 1,
+          text: 'Assigned work',
+        },
+        auth,
+      );
+    const results = await Promise.all(Array.from({ length: 31 }, (_, i) => make(i)));
+    assert.equal(results.filter((r) => r.statusCode === 200).length, 30);
+    assert.equal(results.filter((r) => r.statusCode === 409).length, 1);
+    assert.equal((await f.call(f.A, ['inspect'])).pendingCreations, 30);
+    assert.match(
+      (
+        await f.post('/api/coordination/enroll', {
+          group: f.view.group,
+          participants: [{ thread: randomUUID(), role: 'worker' }],
+          exclusive: true,
+        })
+      ).body,
+      /32 participants/,
+    );
+    await f.manage('revoke');
+    assert.equal((await make(32)).statusCode, 401);
+    assert.equal(
+      f.server.store.db
+        .prepare("SELECT count(*) n FROM coord_creations WHERE state='revoked'")
+        .get()?.n,
+      30,
+    );
+    assert.ok(f.events().every((m) => !f.rec(String(m.execution))));
+  } finally {
+    await f.close();
+  }
+});
+
+test('restart holds ambiguous allocation and first inference; only a known pre-work thread is resumed', async () => {
+  const f = await fixture(1, 1);
+  try {
+    approve(f);
+    await f.manage('pause');
+    for (const [key, state] of [
+      ['ambiguous', 'allocating'],
+      ['recover', 'allocated'],
+      ['inference', 'work-authorized'],
+    ] as const) {
+      const r = await f.call(
+        f.A,
+        ['create', key, 'worker', 'Crash fixture', f.dir, 'selected', key, '1'],
+        'FIXTURE_REPORT',
+      );
+      const thread = key === 'ambiguous' ? null : randomUUID();
+      f.server.store.db
+        .prepare('UPDATE coord_creations SET state=?,thread=? WHERE seq=?')
+        .run(state, thread, r.seq);
+      const launch = String(f.event(key)?.launch);
+      f.server.store.db.prepare('INSERT INTO executions VALUES(?,?,?)').run(
+        r.execution,
+        createHash('sha256').update(launch).digest('hex'),
+        JSON.stringify({
+          id: r.execution,
+          mode: 'new',
+          sessionId: thread,
+          status: 'starting',
+          taskId: null,
+          turnStarted: false,
+          exitCode: null,
+          createdAt: new Date().toISOString(),
+        }),
+      );
+    }
+    await f.restart();
+    await f.manage('resume');
+    await until(() => f.event('recover', 1, 'report')?.state === 'ended', 'known thread recovered');
+    assert.equal((await f.call(f.A, ['creation', 'ambiguous'])).state, 'uncertain-allocation');
+    assert.equal((await f.call(f.A, ['creation', 'inference'])).state, 'uncertain-work');
+    await assert.rejects(f.call(f.A, ['repair', 'inference']), /Repair requires/);
+    assert.equal(
+      f.events().filter((m) => m.kind === 'outcome' && m.task === 'ambiguous').length,
+      1,
+    );
+    const calls = readFileSync(join(f.dir, 'calls'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+    assert.equal(calls.filter((c) => c.method === 'thread/start').length, 0);
+    assert.equal(
+      calls.filter(
+        (c) => c.method === 'turn/start' && c.params.input[0].text.startsWith('FIXTURE_REPORT'),
+      ).length,
+      1,
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('ordinary returns remain mutable until capacity, preserve actionable evidence, and skip accepted updates', async () => {
+  const f = await fixture(1, 2);
+  try {
+    await f.call(f.A, ['submit', f.W.thread, 'BURST', '1'], 'WAIT_FOR_STOP');
+    await until(() => f.event('BURST')?.state === 'running', 'worker occupies only slot');
+    const payload = {
+      status: 'ready',
+      behavior: 'ready v1',
+      branch: 'none',
+      worktree: 'fixture',
+      commit: null,
+      tests: 'pass',
+      evidence: 'log',
+      dependencies: 'none',
+      blockers: 'none',
+    };
+    const report = (edits: Partial<typeof payload>) =>
+      f.call(f.W, ['report', 'BURST', '1'], JSON.stringify({ ...payload, ...edits }));
+    const first = await report({});
+    await delay(2600);
+    assert.equal(f.event('BURST', 1, 'report')?.launch, null);
+    const question = await report({ status: 'question', behavior: 'Choose an API' });
+    const latest = await report({ behavior: 'ready v2' });
+    assert.equal((await f.call(f.A, ['detail', String(first.seq)])).state, 'coalesced');
+    await f.call(f.A, ['accept', 'BURST', '1']);
+    assert.equal((await f.call(f.A, ['detail', String(latest.seq)])).state, 'coalesced');
+    const late = await report({ behavior: 'ready after acceptance' });
+    assert.equal(late.accepted, 1);
+    assert.equal(late.state, 'coalesced');
+    assert.equal((await f.call(f.A, ['detail', String(question.seq)])).state, 'queued');
+    await f.stop(String(f.event('BURST')!.execution));
+    await until(
+      () => f.events().some((m) => m.seq === question.seq && m.state === 'ended'),
+      'question delivered',
+    );
+    const launch = JSON.parse(String(f.events().find((m) => m.seq === question.seq)?.launch));
+    assert.match(launch.prompt, /Choose an API/);
+    assert.match(launch.prompt, /"accepted":true/);
+    assert.match(launch.prompt, /"currentRevision":1/);
+    assert.doesNotMatch(launch.prompt, /ready v[12]|ready after acceptance/);
+    assert.equal(
+      (await f.call(f.A, ['reports', 'after', String(first.seq)])).messages.filter(
+        (m: any) => m.kind === 'report',
+      ).length,
+      3,
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('review byte budget preserves complete oversized bursts; urgent evidence bypasses the collection window', async () => {
+  const f = await fixture(1, 1);
+  try {
+    await f.manage('pause');
+    const add = f.server.store.db.prepare(
+      "INSERT INTO coord_messages(gid,key,kind,task,revision,sender,recipient,returnTo,payload,enqueued) VALUES(?,?,'report',?,1,?,?,?,?,?)",
+    );
+    const long = '\u0001'.repeat(800),
+      worker = randomUUID();
+    const body = {
+      status: 'ready',
+      behavior: long,
+      branch: long,
+      worktree: long,
+      commit: null,
+      tests: long,
+      evidence: long,
+      dependencies: long,
+      blockers: long,
+    };
+    // Keep the collection deadline in the future so scheduler jitter cannot
+    // turn an accidental expiry into a passing urgency test.
+    for (let n = 0; n < 2; n++)
+      add.run(
+        f.view.group!,
+        'budget' + n,
+        'T' + n,
+        worker,
+        f.A.thread,
+        f.A.thread,
+        JSON.stringify(body),
+        Date.now() + 30000,
+      );
+    await f.manage('resume');
+    await delay(1050);
+    assert.ok(f.events().every((m) => m.execution === null));
+    add.run(
+      f.view.group!,
+      'ask',
+      'Q',
+      worker,
+      f.A.thread,
+      f.A.thread,
+      JSON.stringify({ ...body, status: 'question', behavior: 'Need review' }),
+      Date.now(),
+    );
+    await until(
+      () => f.events().every((m) => m.state === 'ended'),
+      'all return evidence delivered',
+    );
+    const launches = new Map(f.events().map((m) => [m.execution, JSON.parse(String(m.launch))]));
+    assert.equal(launches.size, 3);
+    for (const l of launches.values()) {
+      assert.ok(Buffer.byteLength(l.prompt) <= 40 * 1024);
+      const event = JSON.parse(l.prompt.split('\n')[1]);
+      assert.equal(event.body.evidence, long);
+    }
+  } finally {
+    await f.close();
+  }
+});

@@ -459,7 +459,8 @@ export function CoordinationPanel({
           </button>
           {view.participants.map((p) => (
             <div key={p.thread}>
-              <strong>{p.role}</strong> <code>{p.thread}</code>
+              <strong>{p.role}</strong> <code>{p.thread}</code>{' '}
+              <CopyButton text={p.thread} label={'Copy ' + p.role + ' native thread ID'} />
               {p.control && <small>Running</small>}
               {p.latestAssignment && (
                 <small>
@@ -503,6 +504,65 @@ export function CoordinationPanel({
             <summary>Session A setup</summary>
             <pre>{coordinatorSetup(view)}</pre>
           </details>
+          {view.profiles && (
+            <details>
+              <summary>Approved creation profiles ({view.profiles.length})</summary>
+              {!view.profiles.length && (
+                <p>
+                  Configure a role profile and prepared directory root on this machine to enable
+                  creation.
+                </p>
+              )}
+              {view.profiles.map((p) => (
+                <p key={p.ref}>
+                  <code>{p.ref}</code> · {p.role} · {p.model} · {p.sandbox} · {p.root}
+                </p>
+              ))}
+            </details>
+          )}
+          {!!view.creations?.length && (
+            <details open>
+              <summary>Recent session creations</summary>
+              {view.creations.map((c) => (
+                <p key={c.key}>
+                  <code>{c.key}</code> · {c.task} r{c.revision} · {c.state} ·{' '}
+                  {c.thread ? (
+                    <>
+                      <code>{c.thread}</code>{' '}
+                      <CopyButton text={c.thread} label="Copy created native thread ID" />
+                    </>
+                  ) : (
+                    'Native ID unavailable'
+                  )}
+                </p>
+              ))}
+            </details>
+          )}
+          {!!view.recentUsage?.length && (
+            <details>
+              <summary>Usage by execution</summary>
+              {view.recentUsage.map((r) => (
+                <p key={r.execution}>
+                  <code>{r.execution}</code> · {r.role} · {r.mode} · {r.tasks} · {r.wakeups} review
+                  wake-ups
+                  <small>
+                    {r.usage ? (
+                      <>
+                        Measured {new Date(r.usage.measuredAt).toLocaleString()} · input{' '}
+                        {r.usage.counters.inputTokens ?? 'unknown'} (cached{' '}
+                        {r.usage.counters.cachedInputTokens ?? 'unknown'}) · output{' '}
+                        {r.usage.counters.outputTokens ?? 'unknown'} (reasoning{' '}
+                        {r.usage.counters.reasoningOutputTokens ?? 'unknown'}) · total{' '}
+                        {r.usage.counters.totalTokens ?? 'unknown'}
+                      </>
+                    ) : (
+                      'Execution token counts unavailable'
+                    )}
+                  </small>
+                </p>
+              ))}
+            </details>
+          )}
           <h3>Recent assignments and returns</h3>
           {view.messages.length === 0 && <p>No assignments submitted.</p>}
           <ul>
@@ -512,12 +572,19 @@ export function CoordinationPanel({
                   {m.task} · r{m.revision}
                 </strong>{' '}
                 ·{' '}
-                {m.kind === 'report'
-                  ? 'Report received'
-                  : m.kind === 'outcome'
-                    ? 'Execution notice'
-                    : 'Assignment'}{' '}
-                · {m.kind === 'assignment' ? 'Worker execution' : 'Delivery to coordinator'}{' '}
+                {m.kind === 'compaction'
+                  ? 'Native compaction'
+                  : m.kind === 'report'
+                    ? 'Report received'
+                    : m.kind === 'outcome'
+                      ? 'Execution notice'
+                      : 'Assignment'}{' '}
+                ·{' '}
+                {m.kind === 'compaction'
+                  ? 'Session maintenance'
+                  : m.kind === 'assignment'
+                    ? 'Worker execution'
+                    : 'Delivery to coordinator'}{' '}
                 {m.state}
                 {m.kind === 'report' && ' · ' + JSON.parse(m.payload).status}
                 {m.accepted === 1 && ' · Accepted by coordinator'}

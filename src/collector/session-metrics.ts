@@ -84,3 +84,58 @@ export class SessionMetricsReader {
     }
   }
 }
+
+// The App Server's total is cumulative across model calls. Its last field
+// describes one call and can be repeated. Subtract the pre-turn snapshot once.
+type Counters = NonNullable<SessionMetrics['usage']>;
+const fields = [
+  'totalTokens',
+  'inputTokens',
+  'cachedInputTokens',
+  'outputTokens',
+  'reasoningOutputTokens',
+] as const;
+export class ExecutionUsage {
+  private baseline: Counters | null;
+  private previous: Counters | null;
+  constructor(fresh: boolean, saved: SessionMetrics | null) {
+    this.baseline = fresh
+      ? {
+          totalTokens: 0,
+          inputTokens: 0,
+          cachedInputTokens: 0,
+          outputTokens: 0,
+          reasoningOutputTokens: 0,
+        }
+      : (saved?.usage ?? null);
+    this.previous = this.baseline;
+  }
+  update(total: Partial<Counters> | null) {
+    const delta = {} as Counters;
+    const next = {} as Counters;
+    for (const key of fields) {
+      const value = count(total?.[key]),
+        base = this.baseline?.[key],
+        previous = this.previous?.[key];
+      if (value === null || previous == null || value < previous) {
+        if (this.baseline) this.baseline[key] = null;
+        delta[key] = null;
+      } else delta[key] = base == null ? null : value - base;
+      next[key] = value;
+    }
+    this.previous = next;
+    if (
+      delta.cachedInputTokens != null &&
+      delta.inputTokens != null &&
+      delta.cachedInputTokens > delta.inputTokens
+    )
+      delta.cachedInputTokens = null;
+    if (
+      delta.reasoningOutputTokens != null &&
+      delta.outputTokens != null &&
+      delta.reasoningOutputTokens > delta.outputTokens
+    )
+      delta.reasoningOutputTokens = null;
+    return { counters: delta, measuredAt: new Date().toISOString() };
+  }
+}

@@ -41,11 +41,43 @@ const ref = {
   task: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/),
   revision: z.int().positive().max(1000000),
 };
+export const creationRole = z.enum(['worker', 'integration']);
+export const profileRef = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/);
+const cursor = z.int().nonnegative().optional();
+const instruction = z.string().trim().min(1).max(12000);
+export const creationProfile = profileSchema
+  .omit({ cwd: true })
+  .extend({
+    role: creationRole,
+    root: z.string().min(1).max(4000),
+    bypass: z.literal(false),
+  })
+  .strict();
 export const agentCommand = z.discriminatedUnion('op', [
-  z.strictObject({ op: z.literal('inspect') }),
-  z.strictObject({ op: z.literal('reports'), before: z.int().positive().optional() }),
+  z.strictObject({ op: z.literal('probe') }),
+  z.strictObject({ op: z.literal('inspect'), offset: cursor }),
+  z.strictObject({ op: z.literal('reports'), before: cursor, after: cursor }),
+  z.strictObject({ op: z.literal('history'), before: cursor }),
+  z.strictObject({ op: z.literal('detail'), seq: z.int().positive() }),
+  z.strictObject({ op: z.literal('creation'), key: profileRef }),
+  z.strictObject({ op: z.literal('attempts'), key: profileRef, before: cursor }),
+  z.strictObject({ op: z.literal('repair'), key: profileRef }),
+  z.strictObject({ op: z.literal('compact'), key: profileRef, to: z.uuid() }),
+  z.strictObject({ op: z.literal('profiles') }),
+  z.strictObject({
+    op: z.literal('create'),
+    key: profileRef,
+    role: creationRole,
+    name: z.string().trim().min(1).max(100),
+    cwd: z.string().min(1).max(4000),
+    profile: profileRef,
+    ...ref,
+    text: instruction,
+    reporting: z.enum(['substantial', 'routine']).optional(),
+  }),
   z.strictObject({
     op: z.literal('submit'),
+    reporting: z.enum(['substantial', 'routine']).optional(),
     to: z.uuid(),
     ...ref,
     text: z.string().trim().min(1).max(12000),
@@ -74,7 +106,7 @@ export interface MemberInfo extends Participant {
 }
 export interface MessageInfo {
   seq: number;
-  kind: 'assignment' | 'report' | 'outcome';
+  kind: 'assignment' | 'report' | 'outcome' | 'compaction';
   task: string;
   revision: number;
   sender: string;
@@ -88,6 +120,31 @@ export interface MessageInfo {
 }
 export interface GroupView {
   groups?: { id: string; coordinator: string; title: string }[];
+  profiles?: {
+    ref: string;
+    role: string;
+    root: string;
+    model: string;
+    sandbox: string;
+    reasoningEffort?: string;
+    serviceTier?: string;
+  }[];
+  creations?: {
+    key: string;
+    state: string;
+    thread: string | null;
+    task: string;
+    revision: number;
+    execution: string | null;
+  }[];
+  recentUsage?: {
+    execution: string;
+    role: string;
+    mode: string | null;
+    tasks: string;
+    wakeups: number;
+    usage: import('./execution.js').ExecutionRecord['usage'];
+  }[];
   supportsMemberAddition?: boolean;
   group: string | null;
   coordinator: string | null;
@@ -123,7 +180,18 @@ export function coordinatorSetup(view: GroupView) {
       null,
       2,
     ),
-    'Read-only diagnostic: ' + shellWord(coordinator.helper) + ' inspect',
+    'coord=' + shellWord(coordinator.helper),
+    '"$coord" inspect',
+    ...(view.profiles
+      ? [
+          'Create-and-assign uses prepared absolute directories under approved profile roots. One managed writer per Git worktree. Use a stable creation key and "creation KEY" for status.',
+          'Approved profiles: ' + JSON.stringify(view.profiles ?? []),
+          'Contract v2: report TASK REVISION reads JSON on stdin: status (ready/result/question/blocked), behavior, branch, worktree, commit (full SHA or null), tests, evidence, dependencies, blockers. Keep values short. A records acceptance.',
+          'Use help on first use, a contract change or an error. Use compact THREAD KEY only at a task boundary; Codex manages automatic compaction.',
+        ]
+      : [
+          'Update the local service for create-and-assign and explicit compaction. Use the installed helper help for its current contract.',
+        ]),
     'Commands and worker reporting contract: ' + shellWord(coordinator.helper) + ' help',
     'Operator guide: ' + view.service + '/coordination.md',
   ].join('\n');

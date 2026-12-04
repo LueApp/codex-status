@@ -444,7 +444,11 @@ export async function buildApp(config: AppConfig) {
     } catch (error) {
       if (error instanceof DirectoryError || error instanceof UploadError)
         return reply.code(400).send({ error: error.message });
-      if (error instanceof ExecutionCapacityError || error instanceof ExecutionSessionConflictError)
+      if (
+        error instanceof CoordinationError ||
+        error instanceof ExecutionCapacityError ||
+        error instanceof ExecutionSessionConflictError
+      )
         return reply.code(409).send({ error: error.message });
       return reply.code(409).send({
         error: 'Launch conflict. Check existing runs before retrying.',

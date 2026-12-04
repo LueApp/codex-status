@@ -126,6 +126,15 @@ if (args[0] === 'app-server') {
         });
         break;
       case 'thread/read':
+        if (
+          process.env.CODEX_STATUS_FIXTURE_COORD_ROOT &&
+          fs.existsSync(
+            join(process.env.CODEX_STATUS_FIXTURE_COORD_ROOT, 'unavailable-' + params.threadId),
+          )
+        ) {
+          send({ id: request.id, error: { code: -32000, message: 'Thread unavailable' } });
+          break;
+        }
         respond(request, {
           thread: {
             id: params.threadId,
@@ -141,7 +150,7 @@ if (args[0] === 'app-server') {
         });
         break;
       case 'thread/start':
-        threadId = id;
+        threadId = process.env.CODEX_STATUS_FIXTURE_COORD_ROOT ? randomUUID() : id;
         cwd = params.cwd ?? cwd;
         sandbox = params.sandbox;
         selectedModel = params.model ?? 'fixture-model';
@@ -149,8 +158,10 @@ if (args[0] === 'app-server') {
         resumed = false;
         respond(request, {
           thread: { id: threadId, cwd, name: 'Fixture task' },
+          sandbox: { type: sandbox === 'read-only' ? 'readOnly' : 'workspaceWrite' },
           model: params.model ?? 'fixture-model',
-          reasoningEffort: null,
+          reasoningEffort: params.config?.model_reasoning_effort ?? null,
+          approvalPolicy: params.approvalPolicy,
           ...(selectedServiceTier !== undefined ? { serviceTier: selectedServiceTier } : {}),
         });
         send({
@@ -197,7 +208,13 @@ if (args[0] === 'app-server') {
         selectedServiceTier = params.serviceTier;
         resumed = true;
         respond(request, {
-          thread: { id: threadId, cwd, name: 'Fixture saved session', turns: [] },
+          thread: {
+            id: threadId,
+            cwd,
+            name: 'Fixture saved session',
+            turns: [],
+            path: join(cwd || '/tmp', 'fixture-session.jsonl'),
+          },
           sandbox: {
             type:
               sandbox === 'danger-full-access'
@@ -207,10 +224,45 @@ if (args[0] === 'app-server') {
                   : 'workspaceWrite',
           },
           model: params.model ?? 'fixture-model',
-          reasoningEffort: null,
+          reasoningEffort: params.config?.model_reasoning_effort ?? null,
+          approvalPolicy: params.approvalPolicy,
           ...(selectedServiceTier !== undefined ? { serviceTier: selectedServiceTier } : {}),
         });
         break;
+      case 'thread/compact/start': {
+        activeTurn = randomUUID();
+        respond(request, {});
+        send({
+          method: 'turn/started',
+          params: { threadId, turn: { id: activeTurn, status: 'inProgress' } },
+        });
+        const total = {
+          inputTokens: 108,
+          outputTokens: 24,
+          cachedInputTokens: 52,
+          reasoningOutputTokens: 6,
+          totalTokens: 132,
+        };
+        send({
+          method: 'thread/tokenUsage/updated',
+          params: { threadId, turnId: activeTurn, tokenUsage: { total, last: total } },
+        });
+        const confirmed = !fs.existsSync(join(cwd, 'unconfirmed-compaction'));
+        send({
+          method: 'item/completed',
+          params: {
+            threadId,
+            turnId: confirmed ? activeTurn : randomUUID(),
+            item: { id: randomUUID(), type: 'contextCompaction' },
+          },
+        });
+        send({
+          method: 'turn/completed',
+          params: { threadId, turn: { id: activeTurn, status: 'completed' } },
+        });
+        activeTurn = null;
+        break;
+      }
       case 'turn/start': {
         attempts++;
         recordTurn(request);
@@ -226,6 +278,24 @@ if (args[0] === 'app-server') {
           method: 'turn/started',
           params: { threadId, turn: { id: activeTurn, status: 'inProgress' } },
         });
+        if (process.env.CODEX_STATUS_FIXTURE_COORD_ROOT) {
+          const total = {
+            totalTokens: 50,
+            inputTokens: 40,
+            cachedInputTokens: 8,
+            outputTokens: 10,
+            reasoningOutputTokens: 3,
+          };
+          for (const turnId of [randomUUID(), activeTurn, activeTurn])
+            send({
+              method: 'thread/tokenUsage/updated',
+              params: {
+                threadId,
+                turnId,
+                tokenUsage: { total, last: total, modelContextWindow: 10000 },
+              },
+            });
+        }
         if (coordinationHelper && prompt.startsWith('FIXTURE_DISPATCH ')) {
           const recipient = prompt.split(/\s+/)[1];
           const receipt = require('node:child_process').spawnSync(

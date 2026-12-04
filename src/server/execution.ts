@@ -40,7 +40,21 @@ export class ExecutionSessionConflictError extends Error {
     );
   }
 }
+type CoordinatedLaunch = {
+  group: string;
+  guard: () => void;
+  role?: string;
+  reporting?: string;
+  sequences?: number[];
+  authorizeMaintenance?: () => void;
+  creation?: {
+    thread: string | null;
+    retry: boolean;
+    gate: (phase: string, thread: string | null, record: ExecutionRecord) => void;
+  };
+};
 export class Executions {
+  guardWorkspace?: (input: ExecutionRequest, cwd: string) => void;
   private readonly maxConcurrentRuns: number;
   private children = new Set<ChildProcess>();
   private controls = new Map<
@@ -223,16 +237,26 @@ export class Executions {
     const parsed = runSettingsSchema.safeParse(row && JSON.parse(row.json as string).runSettings);
     return parsed.success ? parsed.data : null;
   }
-  async launch(input: ExecutionRequest, coordination?: { group: string; guard: () => void }) {
+  async launch(input: ExecutionRequest, coordination?: CoordinatedLaunch) {
     if (!this.config.enabled) throw new Error('Execution is disabled on this service');
     const digest = createHash('sha256').update(JSON.stringify(input)).digest('hex');
-    const existing = this.store.db
-      .prepare('SELECT digest,json FROM executions WHERE id=?')
-      .get(input.id);
-    if (existing) {
-      if (existing.digest !== digest) throw new Error('Request ID conflict');
-      return JSON.parse(existing.json as string) as ExecutionRecord;
-    }
+    const reserved = () => {
+      const row = this.store.db
+        .prepare('SELECT digest,json FROM executions WHERE id=?')
+        .get(input.id);
+      if (!row) return null;
+      if (row.digest !== digest) throw new Error('Request ID conflict');
+      const record = JSON.parse(String(row.json)) as ExecutionRecord;
+      if (
+        coordination?.creation?.retry &&
+        !record.turnStarted &&
+        !['starting', 'running'].includes(record.status)
+      )
+        return null;
+      return record;
+    };
+    const existing = reserved();
+    if (existing) return existing;
     this.checkSession(input);
     if (this.children.size >= this.maxConcurrentRuns)
       throw new ExecutionCapacityError(this.maxConcurrentRuns);
@@ -249,16 +273,13 @@ export class Executions {
     const cwd = await workingDirectory(requestedDirectory ?? '');
     // Filesystem/session lookup yields. Re-check identity and capacity before
     // reserving a run so concurrent retries cannot launch duplicate processes.
-    const raced = this.store.db
-      .prepare('SELECT digest,json FROM executions WHERE id=?')
-      .get(input.id);
-    if (raced) {
-      if (raced.digest !== digest) throw new Error('Request ID conflict');
-      return JSON.parse(raced.json as string) as ExecutionRecord;
-    }
-    this.checkSession(input);
+    const raced = reserved();
+    if (raced) return raced;
     if (this.children.size >= this.maxConcurrentRuns)
       throw new ExecutionCapacityError(this.maxConcurrentRuns);
+    const resumeId = input.sessionId ?? coordination?.creation?.thread ?? undefined;
+    if (resumeId) this.checkSession({ ...input, mode: 'resume', sessionId: resumeId });
+    this.guardWorkspace?.(input, cwd);
     coordination?.guard();
     const attachments = saveAttachments(this.config.spoolPath, input.attachments);
     if (input.uploadIds?.length) {
@@ -286,14 +307,32 @@ export class Executions {
         sandbox: input.sandbox,
         ...(input.serviceTier ? { serviceTier: input.serviceTier } : {}),
       },
-      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+      ...(resumeId ? { sessionId: resumeId } : {}),
+      ...(coordination?.role
+        ? {
+            coordination: {
+              role: coordination.role,
+              group: coordination.group,
+              reporting: coordination.reporting ?? 'substantial',
+              sequences: coordination.sequences ?? [],
+            },
+          }
+        : {}),
     };
-    this.store.db
-      .prepare('INSERT INTO executions VALUES (?,?,?)')
-      .run(input.id, digest, JSON.stringify(record));
+    if (coordination?.creation?.retry) {
+      const updated = this.store.db
+        .prepare(
+          `UPDATE executions SET json=? WHERE id=? AND digest=? AND
+        json_extract(json,'$.status') NOT IN ('starting','running') AND coalesce(json_extract(json,'$.turnStarted'),0)=0`,
+        )
+        .run(JSON.stringify(record), input.id, digest);
+      if (!updated.changes) throw new ExecutionSessionConflictError();
+    } else
+      this.store.db
+        .prepare('INSERT INTO executions VALUES (?,?,?)')
+        .run(input.id, digest, JSON.stringify(record));
     const args = [
-      input.mode,
-      ...(input.mode === 'resume' ? [input.sessionId!] : []),
+      ...(resumeId ? ['resume', resumeId] : ['new']),
       '--cwd',
       cwd,
       ...(input.title ? ['--title', input.title] : []),
@@ -312,6 +351,8 @@ export class Executions {
     const compiled = existsSync(js);
     const env = {
       ...process.env,
+      CODEX_STATUS_CREATION: coordination?.creation ? '1' : '',
+      CODEX_STATUS_REPORTING: coordination?.reporting ?? '',
       CODEX_STATUS_ASSIGNED_GROUP: coordination?.group ?? '',
       COLLECTOR_ID: this.config.collectorId,
       COLLECTOR_TOKEN: this.config.collectorToken,
@@ -335,6 +376,7 @@ export class Executions {
       return record;
     }
     this.children.add(child);
+    let nativeRequestAuthorized = false;
     let stopped = false;
     let diagnostic = '',
       diagnosticOverflow = false;
@@ -350,6 +392,57 @@ export class Executions {
     child.stdin?.on('error', () => {});
     child.stdin?.end(prompt);
     child.on('message', (message: unknown) => {
+      if (
+        message &&
+        typeof message === 'object' &&
+        'type' in message &&
+        'taskId' in message &&
+        message.taskId === record.taskId
+      ) {
+        if (message.type === 'completed-native-turn') {
+          record.completionObserved = true;
+          this.save(record);
+        }
+        if (message.type === 'maintenance-gate' && coordination?.authorizeMaintenance) {
+          let ok = true;
+          try {
+            coordination.authorizeMaintenance();
+            nativeRequestAuthorized = true;
+          } catch {
+            ok = false;
+          }
+          if (child.connected)
+            child.send({ type: 'creation-result', phase: 'compact', ok }, () => {});
+        }
+        if (message.type === 'usage' && 'usage' in message) {
+          record.usage = message.usage as ExecutionRecord['usage'];
+          this.save(record);
+        }
+        if (
+          message.type === 'creation-gate' &&
+          'phase' in message &&
+          typeof message.phase === 'string' &&
+          'threadId' in message &&
+          coordination?.creation
+        ) {
+          let issue: string | undefined;
+          try {
+            coordination.creation.gate(
+              message.phase,
+              typeof message.threadId === 'string' ? message.threadId : null,
+              record,
+            );
+            if (message.phase === 'work') nativeRequestAuthorized = true;
+          } catch (e) {
+            issue = e instanceof Error ? e.message : 'Creation setup failed.';
+          }
+          if (child.connected)
+            child.send(
+              { type: 'creation-result', phase: message.phase, ok: !issue, issue },
+              () => {},
+            );
+        }
+      }
       if (message && typeof message === 'object' && 'type' in message && message.type === 'stopped')
         stopped = true;
       if (
@@ -426,7 +519,7 @@ export class Executions {
         typeof message.turnId === 'string'
       ) {
         const control = this.controls.get(record.id);
-        if (control) control.turnId = message.turnId;
+        if (control && coordination?.reporting !== 'compact') control.turnId = message.turnId;
         this.changed();
       }
       if (
@@ -470,12 +563,19 @@ export class Executions {
         return;
       }
       record.exitCode = code;
-      record.status = stopped ? 'stopped' : code === 0 ? 'ended' : 'failed';
+      record.status = stopped
+        ? 'stopped'
+        : code === null
+          ? 'unknown'
+          : code === 0
+            ? 'ended'
+            : 'failed';
       if (code !== 0 && !stopped)
         record.error = diagnosticOverflow
           ? 'Startup diagnostic exceeded its size limit. Check the service machine.'
           : redact(diagnostic).split(this.config.collectorToken).join('[REDACTED]').slice(-4000) ||
             'Codex could not start. Check its login and project directory on the service machine.';
+      if (nativeRequestAuthorized && !record.completionObserved) record.status = 'unknown';
       this.save(record);
     };
     child.on('error', () => finish(null));
