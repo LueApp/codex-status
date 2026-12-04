@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import WebSocket from 'ws';
 import { z } from 'zod';
 import type { Store } from './store.js';
 import { serviceOrigin } from '../shared/connection.js';
@@ -46,6 +47,7 @@ export class RemoteManager {
   private legacy = false;
   private socket?: WebSocket;
   private retry?: ReturnType<typeof setTimeout>;
+  private deadline?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>;
   private jobs = new Map<string, Job>();
   private running = false;
@@ -289,6 +291,7 @@ export class RemoteManager {
   stop() {
     this.running = false;
     clearTimeout(this.retry);
+    clearTimeout(this.deadline);
     clearInterval(this.heartbeat);
     const socket = this.socket;
     this.socket = undefined;
@@ -354,11 +357,28 @@ export class RemoteManager {
     const config = this.config;
     const url = new URL(`/remote/machines/${config.deviceId}/agent`, config.relayUrl);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-    const socket = new WebSocket(url);
+    const socket = new WebSocket(url, { maxPayload: REMOTE_FRAME_LIMIT });
     this.socket = socket;
-    let readyAt = 0,
-      lastPong = Date.now(),
-      ready = false;
+    const startedAt = Date.now();
+    let opened = false;
+    let readyAt: number | undefined;
+    let lastPong: number | undefined;
+    let timeoutReason: string | undefined;
+    let transportError: string | undefined;
+    const timeout = (reason: string) => {
+      timeoutReason = reason;
+      // A peer on a broken network may never acknowledge a WebSocket close.
+      socket.terminate();
+    };
+    const expectPong = () => {
+      clearTimeout(this.deadline);
+      // Start recovery before the relay's 35-second presence window expires.
+      this.deadline = setTimeout(() => timeout('Heartbeat timeout'), 30000);
+    };
+    this.deadline = setTimeout(
+      () => timeout(opened ? 'Handshake timed out' : 'Connection timed out'),
+      15000,
+    );
     const send = (message: unknown) => {
       if (socket.readyState !== WebSocket.OPEN || socket.bufferedAmount > REMOTE_FRAME_LIMIT * 2)
         throw new Error('Connection unavailable');
@@ -369,34 +389,39 @@ export class RemoteManager {
         socket.close();
         return;
       }
-      const openedAt = Date.now();
-      lastPong = openedAt;
+      opened = true;
       send({ type: 'hello', deviceId: config.deviceId, token: config.agentSecret });
-      this.heartbeat = setInterval(() => {
-        if (!ready && Date.now() - openedAt >= 15000) socket.close(1000, 'Handshake timed out');
-        else if (Date.now() - lastPong > 35000) socket.close(1000, 'Heartbeat timeout');
-        else if (socket.readyState === WebSocket.OPEN) socket.send('ping');
-      }, 10000);
     });
     socket.addEventListener('message', (event) => {
       if (this.socket !== socket || !this.running || this.config !== config) return;
       if (event.data === 'pong') {
-        lastPong = Date.now();
+        if (readyAt !== undefined) {
+          lastPong = Date.now();
+          expectPong();
+        }
         return;
       }
       try {
         if (typeof event.data !== 'string' || event.data.length > REMOTE_FRAME_LIMIT)
           throw new Error();
         const m = JSON.parse(event.data);
-        if (m.type === 'ready' && !ready) {
-          ready = true;
+        if (m.type === 'ready' && readyAt === undefined) {
           this.state = 'connected';
           this.error = undefined;
           readyAt = Date.now();
           this.connectedAt = new Date(readyAt).toISOString();
+          expectPong();
+          socket.send('ping');
+          this.heartbeat = setInterval(() => {
+            if (socket.readyState === WebSocket.OPEN) socket.send('ping');
+          }, 10000);
+          console.info(
+            'Remote relay connected',
+            JSON.stringify({ handshakeMs: readyAt - startedAt }),
+          );
           return;
         }
-        if (!ready) throw new Error();
+        if (readyAt === undefined) throw new Error();
         if (m.type === 'request') {
           if (
             typeof m.id !== 'string' ||
@@ -429,12 +454,17 @@ export class RemoteManager {
         socket.close(4002, 'Invalid relay message');
       }
     });
-    socket.addEventListener('error', () => {
+    socket.on('error', (error: NodeJS.ErrnoException) => {
+      if (this.socket !== socket) return;
+      // Only log system error codes or an HTTP status. Messages can contain private URLs.
+      const status = /^Unexpected server response: (\d{3})$/.exec(error.message);
+      transportError = status ? 'HTTP ' + status[1] : error.code;
       this.error = 'Cannot connect to the relay. Retrying automatically.';
     });
     socket.addEventListener('close', (event) => {
       if (this.socket !== socket) return;
       this.socket = undefined;
+      clearTimeout(this.deadline);
       clearInterval(this.heartbeat);
       for (const job of this.jobs.values()) {
         job.abort.abort();
@@ -449,28 +479,45 @@ export class RemoteManager {
           'Machine credentials rejected',
           'Re-pair this PC with an account',
         ].includes(event.reason);
-      const reason = [
-        'Remote access revoked',
-        'Machine credentials rejected',
-        'Handshake timed out',
-        'Heartbeat timeout',
-        'Authentication required',
-        'Transfer limit reached',
-        'Invalid relay message',
-        'PC reconnected',
-      ].includes(event.reason)
-        ? event.reason
-        : 'Relay connection closed';
-      this.lastDisconnect = { at: new Date().toISOString(), code: event.code, reason };
-      if (terminal) {
+      const reason =
+        timeoutReason ??
+        ([
+          'Remote access revoked',
+          'Machine credentials rejected',
+          'Re-pair this PC with an account',
+          'Handshake timed out',
+          'Heartbeat timeout',
+          'Authentication required',
+          'Transfer limit reached',
+          'Invalid relay message',
+          'PC reconnected',
+        ].includes(event.reason)
+          ? event.reason
+          : 'Relay connection closed');
+      const now = Date.now();
+      this.lastDisconnect = { at: new Date(now).toISOString(), code: event.code, reason };
+      if (readyAt !== undefined && now - readyAt >= 35000) this.backoff = 1000;
+      const retryMs = terminal ? null : this.backoff + Math.floor(Math.random() * 300);
+      console.warn(
+        'Remote relay disconnected',
+        JSON.stringify({
+          phase: readyAt !== undefined ? 'connected' : opened ? 'handshake' : 'connecting',
+          code: event.code,
+          reason,
+          transportError,
+          connectedMs: readyAt === undefined ? undefined : now - readyAt,
+          lastPongAgeMs: lastPong === undefined ? null : now - lastPong,
+          retryMs,
+        }),
+      );
+      if (retryMs === null) {
         this.state = 'revoked';
         this.error = 'Remote access was revoked or rejected. Disable it here and pair again.';
         return;
       }
       if (this.running && this.config) {
-        if (readyAt && Date.now() - readyAt >= 35000) this.backoff = 1000;
         this.error = reason + '. Reconnecting automatically.';
-        this.retry = setTimeout(() => this.connect(), this.backoff + Math.random() * 300);
+        this.retry = setTimeout(() => this.connect(), retryMs);
         this.backoff = Math.min(this.backoff * 2, 30000);
       }
     });

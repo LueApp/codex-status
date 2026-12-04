@@ -12,6 +12,7 @@ import {
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { request as httpRequest } from 'node:http';
+import type { Socket } from 'node:net';
 import { RemoteManager } from '../src/server/remote.js';
 import { Store } from '../src/server/store.js';
 import { WebSocketServer } from 'ws';
@@ -1037,11 +1038,7 @@ test(
   },
 );
 
-test('an older relay handshake timeout reconnects with the pairing intact, and explicit revocation stops retries', async () => {
-  const ws = new WebSocketServer({ host: '127.0.0.1', port: 0 });
-  await new Promise<void>((resolve) => ws.once('listening', resolve));
-  const store = new Store(':memory:');
-  let attempts = 0;
+function pairedRemote(store: Store, ws: WebSocketServer) {
   const address = ws.address() as { port: number };
   const config = {
     version: 2,
@@ -1053,7 +1050,110 @@ test('an older relay handshake timeout reconnects with the pairing intact, and e
   const create = () => new RemoteManager(store, () => config.relayUrl, 'fixture', 'Test PC');
   create();
   store.db.prepare('INSERT INTO remote_control VALUES (1,?)').run(JSON.stringify(config));
-  const manager = create();
+  return create();
+}
+
+test(
+  'a silent relay is replaced during upgrade, authentication and heartbeat loss',
+  { timeout: 20000 },
+  async (t) => {
+    let upgrades = 0;
+    let hellos = 0;
+    let answerPings = true;
+    let stalledUpgrade: Socket | undefined;
+    let peerPaused = false;
+    let pongs = 0;
+    const ws = new WebSocketServer({
+      host: '127.0.0.1',
+      port: 0,
+      verifyClient(info, accept) {
+        if (++upgrades > 1) accept(true);
+        else stalledUpgrade = info.req.socket;
+      },
+    });
+    await new Promise<void>((resolve) => ws.once('listening', resolve));
+    ws.on('connection', (socket) =>
+      socket.on('message', (data) => {
+        if (data.toString() === 'ping') {
+          if (answerPings) {
+            socket.send('pong');
+            pongs++;
+          } else {
+            // The peer can no longer reply, even to a graceful close.
+            socket.pause();
+            peerPaused = true;
+          }
+        } else if (++hellos > 1) {
+          socket.send(JSON.stringify({ type: 'ready' }));
+        }
+      }),
+    );
+    const store = new Store(':memory:');
+    const manager = pairedRemote(store, ws);
+    const warnings = t.mock.method(console, 'warn', () => {});
+    t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: Date.now() });
+    try {
+      manager.start();
+      await until(() => upgrades === 1, 'first upgrade did not start');
+      t.mock.timers.tick(15000);
+      await until(
+        () => manager.status().lastDisconnect?.reason === 'Connection timed out',
+        'upgrade did not time out',
+      );
+      t.mock.timers.tick(1300);
+      await until(() => hellos === 1, 'next socket did not send hello');
+      t.mock.timers.tick(15000);
+      await until(
+        () => manager.status().lastDisconnect?.reason === 'Handshake timed out',
+        'hello did not time out',
+      );
+      t.mock.timers.tick(2300);
+      await until(() => pongs === 1, 'first heartbeat did not arrive on ready');
+      for (let i = 0; i < 4; i++) {
+        t.mock.timers.tick(10000);
+        await until(() => pongs === i + 2, 'healthy heartbeat was interrupted');
+      }
+      answerPings = false;
+      t.mock.timers.tick(10000);
+      await until(() => peerPaused, 'peer did not stop reading');
+      t.mock.timers.tick(20000);
+      await until(
+        () => manager.status().lastDisconnect?.reason === 'Heartbeat timeout',
+        'unresponsive connection was retained',
+      );
+      answerPings = true;
+      t.mock.timers.tick(1300);
+      await until(
+        () => manager.status().state === 'connected',
+        'did not recover after heartbeat loss',
+      );
+      assert.equal(upgrades, 4);
+      const diagnostics = warnings.mock.calls.map(({ arguments: args }) =>
+        JSON.parse(String(args[1])),
+      );
+      assert.deepEqual(
+        diagnostics.map((d) => d.phase),
+        ['connecting', 'handshake', 'connected'],
+      );
+      assert.equal(diagnostics[2].lastPongAgeMs, 30000);
+      assert.ok(diagnostics[2].retryMs >= 1000 && diagnostics[2].retryMs < 1300);
+    } finally {
+      manager.stop();
+      stalledUpgrade?.destroy();
+      for (const socket of ws.clients) socket.terminate();
+      t.mock.timers.reset();
+      await new Promise<void>((resolve) => ws.close(() => resolve()));
+      store.close();
+    }
+  },
+);
+
+test('an older relay handshake timeout reconnects with the pairing intact, and explicit revocation stops retries', async () => {
+  const ws = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise<void>((resolve) => ws.once('listening', resolve));
+  const store = new Store(':memory:');
+  const manager = pairedRemote(store, ws);
+  let attempts = 0;
   ws.on('connection', (socket) =>
     socket.once('message', () => {
       if (++attempts === 1) socket.close(1008, 'Authentication required');

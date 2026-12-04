@@ -22,6 +22,14 @@ systemctl --user start codex-status.service codex-status-collector.service
 
 Keep the PC awake and online. Closing the website does not stop the service or Codex tasks. OS sleep/user-session policies can stop connectivity; the tool does not wake a sleeping PC or change power settings.
 
+If the website repeatedly shows the PC as **Offline**, open **Machines → Remote access** on the PC to see the last disconnect and reconnection time. With service 0.20.1 or later, use the local journal to see earlier incidents:
+
+```bash
+journalctl --user -u codex-status.service --since today -o short-iso --grep='Remote relay'
+```
+
+Each disconnect records which stage failed, the WebSocket close code, the age of the last heartbeat reply, and the scheduled retry delay in milliseconds. A `null` heartbeat age means the connection never received a reply. A transport error code or HTTP status appears when available. A subsequent `Remote relay connected` entry confirms recovery. Compare these timestamps with the PC's network or suspend journal to investigate a particular outage.
+
 Choose **Rename [PC]** in the account's remote machine list to give a paired PC a recognizable name, such as **Office PC** or **Home laptop**. Enter a name of up to 100 characters and choose **Save name**. The name is shared across browsers signed in to that account and can be changed while the PC is offline. It changes the account display name; the operating-system hostname and recorded task history stay intact.
 
 Choose **All PCs overview** on the account page or in a remotely connected dashboard to work with all paired PCs together. Each card shows its account PC name. **View details**, **Follow up**, **Send live input**, **Stop**, and **Done/Reopen** use the same controls as a single-PC dashboard and stay in the combined view. **New task on [PC]** starts a task on that PC. The **Sessions** tab lists saved conversations grouped by PC, with history and reply controls in the same page. Model settings, folders, response images, and attachment transfers always use the PC that owns the selected session; switching cards cannot redirect an in-progress request or upload. Search, PC/location filters, reading preferences, and desktop notifications remain available.
