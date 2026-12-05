@@ -43,9 +43,17 @@ export async function loadSessionCatalog(
   const search = (params.get('search') ?? '').trim().toLocaleLowerCase();
   const folder = params.get('folder');
   const matching = sessions.filter((session) => {
-    const text = [session.title, session.preview, session.project, session.cwd, session.id].join(
-      ' ',
-    );
+    const text = [
+      session.title,
+      session.preview,
+      session.project,
+      session.cwd,
+      session.id,
+      session.source,
+      session.subagent?.nickname,
+      session.subagent?.path,
+      session.subagent?.parentThreadId,
+    ].join(' ');
     return (
       (!folder || (session.cwd || session.project) === folder) &&
       text.toLocaleLowerCase().includes(search)

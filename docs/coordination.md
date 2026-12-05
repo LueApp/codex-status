@@ -25,6 +25,12 @@ Manual replies to A and automatic coordinator returns can then use A’s enrolle
 
 The operator endpoint is `POST /api/coordination/workspace` with `{ "action": "claim", "group": "<group UUID>", "coordinator": "<native A thread UUID>", "cwd": "<physical enrolled directory>" }`. Use `"action": "release"` with the same identifiers to undo it. The group view exposes `coordinatorWorkspace`, and the authenticated reply-settings lookup for A exposes `replyWorkspace` and `replySettings`.
 
+## Find and use a native subagent
+
+Open **Sessions** on the parent’s machine and search for `subagent`, a worker nickname, its agent path, or the native parent thread ID. **View session** opens saved history and shows the parent thread. The collector uses App Server ancestry queries to discover persisted descendants, including archived ones, on its regular catalog sync. In the parent conversation, ask for the worker by name or agent path and describe the follow-up you want.
+
+For a Codex Status assignment with FIFO delivery, structured reports and acceptance, open **Overview → Manage enrollment** to see A’s enrolled recipients. Ask A to submit the real assignment using the recipient’s native thread ID and an available enrolled workspace. Native subagent discovery is read-only and starts zero turns. A Status-managed creation requires an operator-approved role profile and a prepared directory.
+
 ## Local helper
 
 The executable named `coordinate` lives under `<absolute collector spool path>.coordination/<native thread ID>/<group UUID>/`. Use the quoted absolute path supplied by the dashboard or the current resume, from any working directory. Each executable sets `CODEX_STATUS_COORD_CONFIG` internally and invokes the installed Node helper with a sibling mode-0600 runtime file. The service authenticates the sender against a hash. Prompts, setup blocks and command arguments contain no bearer token.

@@ -7,7 +7,7 @@ import { Spool } from '../src/collector/spool.js';
 import { execArguments } from '../src/collector/exec-runner.js';
 import { ExecAdapter } from '../src/collector/adapter.js';
 import { CatalogRpc } from '../src/collector/app-server.js';
-import { historyPage, sessionSummary } from '../src/collector/catalog.js';
+import { SessionCatalog, historyPage, sessionSummary } from '../src/collector/catalog.js';
 import { createAuth } from '../src/server/auth.js';
 import { allowedRemoteRequest } from '../src/shared/remote.js';
 import { buildApp } from '../src/server/app.js';
@@ -518,5 +518,62 @@ test('session catalog and read-only history jobs enforce viewer/collector authen
     );
   } finally {
     await app.close();
+  }
+});
+
+test('saved subagents hidden from the global list are paged by ancestry and searchable in Sessions', async () => {
+  const parent = randomUUID(),
+    child = randomUUID(),
+    nested = randomUUID();
+  const root = { id: parent, parentThreadId: null, name: 'Coordinator', source: 'vscode' };
+  const worker = {
+    id: child,
+    parentThreadId: parent,
+    agentNickname: 'Tesla',
+    source: { subAgent: { thread_spawn: { agent_path: '/root/private-testing' } } },
+  };
+  const grandchild = {
+    id: nested,
+    name: 'Explicit name',
+    source: {
+      subAgent: { thread_spawn: { parent_thread_id: child, agent_nickname: 'Locke' } },
+    },
+  };
+  const reader = new SessionCatalog('fixture', (text) => text.replaceAll('private', 'redacted'));
+  const store = new Store(':memory:'),
+    catalog = new SessionStore(store);
+  const calls: object[] = [];
+  reader.rpc.connect = async () => {};
+  reader.rpc.request = async (method, params: any) => {
+    assert.equal(method, 'thread/list');
+    calls.push(params);
+    if (!params.ancestorThreadId) return { data: params.archived ? [root] : [], nextCursor: null };
+    assert.equal(params.ancestorThreadId, parent);
+    if (params.archived) return { data: [grandchild], nextCursor: null };
+    return params.cursor
+      ? { data: [worker], nextCursor: null }
+      : { data: [worker], nextCursor: 'more' };
+  };
+  try {
+    let imported = 0;
+    for await (const batch of reader.scan()) {
+      catalog.ingest('local', batch.scanId, batch.sessions, batch.final);
+      imported += batch.sessions.length;
+    }
+    assert.equal(imported, 3);
+    assert.equal(calls.length, 5);
+    const search = (query: string, archived: 'all' | 'yes' | 'no' = 'all') =>
+      catalog.list(query, 'local', archived, null).sessions;
+    assert.equal(search('subagent').length, 2);
+    assert.equal(search('/root/redacted-testing', 'no')[0]?.id, child);
+    assert.equal(search('private-testing').length, 0);
+    assert.equal(search('Tesla')[0]?.subagent?.parentThreadId, parent);
+    assert.equal(search('Locke', 'yes')[0]?.title, 'Explicit name');
+    assert.equal(search('Locke', 'yes')[0]?.subagent?.parentThreadId, child);
+    assert.ok(search(parent).some((s) => s.id === child));
+    assert.equal(search('Tesla')[0]?.monitoredTaskId, null);
+  } finally {
+    reader.close();
+    store.close();
   }
 });

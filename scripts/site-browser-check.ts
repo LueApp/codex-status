@@ -93,6 +93,19 @@ catalog.ingest(
         at: new Date().toISOString(),
       },
     },
+    {
+      id: randomUUID(),
+      title: 'Tesla',
+      preview: 'Inspect the recording',
+      source: 'subAgent',
+      subagent: { parentThreadId: sessionId, nickname: 'Tesla', path: '/root/recording' },
+      project: 'fixture-project',
+      machine: 'demo-laptop',
+      archived: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      cwd: '/work/recording',
+    },
   ],
   true,
 );
@@ -715,6 +728,14 @@ try {
   await page.getByRole('button', { name: 'Close run form', exact: true }).click();
   await page.getByRole('button', { name: 'Sessions', exact: true }).click();
   const sessionRow = page.locator('.session-row').filter({ hasText: '/work/saved project' });
+  await page.getByRole('textbox', { name: 'Search sessions' }).fill('subagent');
+  await expect(page.locator('.session-row')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Tesla', exact: true }).click();
+  await expect(page.getByText(/Send follow-ups through its parent conversation/)).toContainText(
+    sessionId,
+  );
+  await page.getByRole('button', { name: 'Close session' }).click();
+  await page.getByRole('textbox', { name: 'Search sessions' }).fill('');
   await sessionRow.getByRole('button', { name: 'Rename', exact: true }).click();
   const sessionName = sessionRow.getByRole('textbox', { name: 'Session name' });
   await expect(sessionName).toHaveValue('Review from Overview');

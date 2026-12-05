@@ -31,6 +31,13 @@ export const sessionSchema = z.object({
   cwd: z.string().max(4000).nullable().optional(),
   machine: z.string().max(500),
   source: z.string().max(100),
+  subagent: z
+    .object({
+      parentThreadId: sessionIdSchema,
+      nickname: z.string().max(500).optional(),
+      path: z.string().max(500).optional(),
+    })
+    .optional(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
   archived: z.boolean(),

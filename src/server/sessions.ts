@@ -134,7 +134,7 @@ export class SessionStore {
       "COALESCE(NULLIF(json_extract(json,'$.cwd'),''), json_extract(json,'$.project'))";
     search = search.trim();
     const catalog = 'sessions LEFT JOIN session_names USING (collector,id)';
-    const filter = `(?='' OR collector=?) AND (?='all' OR json_extract(json,'$.archived')=?) AND (?='' OR ${folderPath}=?) AND (?='' OR (COALESCE(name,'') || ' ' || json_extract(json,'$.title') || ' ' || json_extract(json,'$.preview') || ' ' || json_extract(json,'$.project') || ' ' || COALESCE(json_extract(json,'$.cwd'),'') || ' ' || id || ' ' || COALESCE((SELECT json_extract(t.json,'$.title') FROM tasks t WHERE t.collector=sessions.collector AND json_extract(t.json,'$.threadId')=sessions.id ORDER BY t.created DESC LIMIT 1),'')) LIKE ? ESCAPE '\\')`;
+    const filter = `(?='' OR collector=?) AND (?='all' OR json_extract(json,'$.archived')=?) AND (?='' OR ${folderPath}=?) AND (?='' OR (COALESCE(name,'') || ' ' || json_extract(json,'$.title') || ' ' || json_extract(json,'$.preview') || ' ' || json_extract(json,'$.project') || ' ' || COALESCE(json_extract(json,'$.cwd'),'') || ' ' || id || ' ' || coalesce(json_extract(json,'$.source'),'') || ' ' || coalesce(json_extract(json,'$.subagent.nickname'),'') || ' ' || coalesce(json_extract(json,'$.subagent.path'),'') || ' ' || coalesce(json_extract(json,'$.subagent.parentThreadId'),'') || ' ' || COALESCE((SELECT json_extract(t.json,'$.title') FROM tasks t WHERE t.collector=sessions.collector AND json_extract(t.json,'$.threadId')=sessions.id ORDER BY t.created DESC LIMIT 1),'')) LIKE ? ESCAPE '\\')`;
     const args = [
       collector,
       collector,

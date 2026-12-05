@@ -69,6 +69,13 @@ function SessionHistory({
             />
           )}
           <p>{session.project}</p>
+          {session.subagent && (
+            <p>
+              Native subagent {session.subagent.path && <code>{session.subagent.path}</code>}. Send
+              follow-ups through its parent conversation{' '}
+              <code>{session.subagent.parentThreadId}</code>.
+            </p>
+          )}
         </header>
         <div className="detail-body">
           <section className="detail-summary">
@@ -278,7 +285,8 @@ export function Sessions({
         </button>
       </div>
       <p className="muted" id="session-search-help">
-        Search titles, previews, folder paths, and session IDs across all saved sessions.
+        Search titles, previews, folders or session IDs. Search “subagent” to find native workers,
+        or use a worker’s nickname, agent path or parent thread ID.
       </p>
       <div className="list-caption">
         <span>{page ? `${page.total} sessions` : 'Loading sessions…'}</span>
@@ -321,7 +329,11 @@ export function Sessions({
               <span>
                 {machineName ?? s.machine} / {s.project}
               </span>
-              <span>{s.source}</span>
+              <span>
+                {s.subagent
+                  ? ['Native subagent', s.subagent.path].filter(Boolean).join(' · ')
+                  : s.source}
+              </span>
               <time>Updated {new Date(s.updatedAt).toLocaleString()}</time>
               <button onClick={() => setSelected(s)}>View session →</button>
               {onResume && s.collectorId === executionCollectorId && (

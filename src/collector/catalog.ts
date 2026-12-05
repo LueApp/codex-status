@@ -36,9 +36,24 @@ export function sessionSummary(
 ): SavedSession {
   const preview = redact(userPrompt(typeof raw.preview === 'string' ? raw.preview : '', true));
   const name = redact(userPrompt(typeof raw.name === 'string' ? raw.name : ''));
+  const spawn = raw.source?.subAgent?.thread_spawn;
+  const parent = raw.parentThreadId ?? spawn?.parent_thread_id;
+  const nickname = raw.agentNickname ?? spawn?.agent_nickname;
+  const subagent =
+    typeof parent === 'string' && parent
+      ? {
+          parentThreadId: parent,
+          nickname:
+            typeof nickname === 'string' ? redact(nickname).trim().slice(0, 500) : undefined,
+          path:
+            typeof spawn?.agent_path === 'string'
+              ? redact(spawn.agent_path).slice(0, 500)
+              : undefined,
+        }
+      : undefined;
   return sessionSchema.parse({
     id: raw.id,
-    title: sessionTitle(name, preview),
+    title: sessionTitle(name || subagent?.nickname || subagent?.path, preview),
     preview: preview.slice(0, 1000),
     project: redact(
       basename(typeof raw.cwd === 'string' ? raw.cwd : '') || 'Unknown project',
@@ -46,6 +61,7 @@ export function sessionSummary(
     cwd: typeof raw.cwd === 'string' ? redact(raw.cwd).slice(0, 4000) : null,
     machine,
     source: typeof raw.source === 'string' ? raw.source : 'subAgent',
+    ...(subagent ? { subagent } : {}),
     createdAt: at(raw.createdAt) ?? new Date(0).toISOString(),
     updatedAt: at(raw.updatedAt) ?? new Date(0).toISOString(),
     archived,
@@ -201,9 +217,7 @@ export class SessionCatalog {
   ) {
     this.rpc = new CatalogRpc(env);
   }
-  async *scan() {
-    await this.rpc.connect();
-    const scanId = randomUUID();
+  private async *listPages(ancestorThreadId?: string) {
     for (const archived of [false, true]) {
       let cursor: string | null = null;
       const seenCursors = new Set<string>();
@@ -212,29 +226,51 @@ export class SessionCatalog {
           cursor,
           limit: 100,
           modelProviders: [],
-          sourceKinds: ALL_SESSION_SOURCES,
+          sourceKinds: ancestorThreadId ? ['subAgentThreadSpawn'] : ALL_SESSION_SOURCES,
+          ...(ancestorThreadId ? { ancestorThreadId, useStateDbOnly: true } : {}),
           archived,
           sortKey: 'created_at',
           sortDirection: 'desc',
         });
         if (!Array.isArray(result?.data))
           throw new Error('Unsupported Codex session list response');
-        const sessions: SavedSession[] = result.data.map((raw: any) => {
-          const settings = this.settings.read(raw);
-          return {
-            ...sessionSummary(raw, archived, this.machine, this.redact),
-            ...(settings?.workingDirectory ? { cwd: this.redact(settings.workingDirectory) } : {}),
-            modelSettings: sanitize(settings, this.redact),
-            metrics: this.metrics.read(raw),
-          };
-        });
-        for (let offset = 0; offset < sessions.length; offset += 50)
-          yield { scanId, sessions: sessions.slice(offset, offset + 50), final: false };
+        yield { rows: result.data as any[], archived };
         cursor = typeof result.nextCursor === 'string' ? result.nextCursor : null;
         if (cursor && seenCursors.has(cursor))
           throw new Error('Codex repeated a session list cursor');
         if (cursor) seenCursors.add(cursor);
       } while (cursor);
+    }
+  }
+  async *scan() {
+    await this.rpc.connect();
+    const scanId = randomUUID(),
+      seen = new Set<string>();
+    // Current App Server hides spawned threads in unscoped listings, even with
+    // an explicit source filter. One ancestry query covers all depths. Older
+    // servers without parent metadata continue to use their flat catalog.
+    const scopes: (string | undefined)[] = [undefined];
+    for (const ancestor of scopes) {
+      for await (const { rows, archived } of this.listPages(ancestor)) {
+        const sessions: SavedSession[] = [];
+        for (const raw of rows) {
+          if (seen.has(raw.id)) continue;
+          const summary = sessionSummary(raw, archived, this.machine, this.redact);
+          if (ancestor && !summary.subagent) continue;
+          seen.add(summary.id);
+          if (!ancestor && raw.parentThreadId === null && !summary.subagent)
+            scopes.push(summary.id);
+          const settings = this.settings.read(raw);
+          sessions.push({
+            ...summary,
+            ...(settings?.workingDirectory ? { cwd: this.redact(settings.workingDirectory) } : {}),
+            modelSettings: sanitize(settings, this.redact),
+            metrics: this.metrics.read(raw),
+          });
+        }
+        for (let offset = 0; offset < sessions.length; offset += 50)
+          yield { scanId, sessions: sessions.slice(offset, offset + 50), final: false };
+      }
     }
     yield { scanId, sessions: [], final: true };
   }
