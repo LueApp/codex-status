@@ -215,6 +215,7 @@ export class CatalogRpc {
       | 'thread/list'
       | 'thread/read'
       | 'thread/turns/list'
+      | 'thread/items/list'
       | 'model/list'
       | 'config/read',
     params: unknown,
@@ -225,6 +226,7 @@ export class CatalogRpc {
         'thread/list',
         'thread/read',
         'thread/turns/list',
+        'thread/items/list',
         'model/list',
         'config/read',
       ].includes(method)

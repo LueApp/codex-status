@@ -1,5 +1,7 @@
 import { basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import type { Spool } from './spool.js';
+import { readWorkerActivity } from './worker-activity.js';
 import { CatalogRpc } from './app-server.js';
 import { SessionSettingsReader } from './session-settings.js';
 import { SessionMetricsReader } from './session-metrics.js';
@@ -214,6 +216,7 @@ export class SessionCatalog {
     private machine: string,
     private redact: (text: string) => string,
     env?: NodeJS.ProcessEnv,
+    private spool?: Pick<Spool, 'liveChild'>,
   ) {
     this.rpc = new CatalogRpc(env);
   }
@@ -257,6 +260,13 @@ export class SessionCatalog {
           if (seen.has(raw.id)) continue;
           const summary = sessionSummary(raw, archived, this.machine, this.redact);
           if (ancestor && !summary.subagent) continue;
+          if (summary.subagent)
+            summary.subagent.activity = await readWorkerActivity(
+              this.rpc,
+              raw,
+              this.redact,
+              this.spool?.liveChild(summary.subagent.parentThreadId, summary.id),
+            );
           seen.add(summary.id);
           if (!ancestor && raw.parentThreadId === null && !summary.subagent)
             scopes.push(summary.id);

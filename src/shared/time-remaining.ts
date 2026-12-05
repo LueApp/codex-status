@@ -77,8 +77,12 @@ export function formatReportTiming(timing: ReportTiming, now: number) {
   if (timing.missing) reasons.push(`${timing.missing} without a current estimate`);
   if (timing.firstExpiry && now > timing.firstExpiry) reasons.push('worker estimate overdue');
   if (reasons.length) return 'ETA unavailable · ' + reasons.join(' · ');
-  const upper = Math.ceil((timing.latest - now) / 60000);
-  const lower = Math.ceil((timing.earliest - now) / 60000);
+  return formatRemainingRange(timing.earliest, timing.latest, now);
+}
+
+export function formatRemainingRange(earliest: number, latest: number, now: number) {
+  const upper = Math.ceil((latest - now) / 60000);
+  const lower = Math.ceil((earliest - now) / 60000);
   if (upper <= 1) return 'Within 1 min';
   if (lower <= 1) return `Within ${upper} min`;
   return lower === upper ? `About ${upper} min` : `About ${lower}–${upper} min`;

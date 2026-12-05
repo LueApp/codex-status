@@ -8,6 +8,7 @@ import { messageQuestionSchema, questionAnswer } from '../shared/questions.js';
 import { ActiveSessionRpc, codexEnvironment } from './app-server.js';
 import { sanitize } from './redact.js';
 import { ExecutionUsage, SessionMetricsReader } from './session-metrics.js';
+import { readActiveChildren } from './worker-activity.js';
 import { Spool } from './spool.js';
 import { monitoredPrompt } from './progress-instructions.js';
 import { parsePlanReport } from './plan-report.js';
@@ -325,7 +326,33 @@ export async function runActive(options: {
   let sawPlan = false;
   let compactSent = false;
   let compactEvidence: string | null = null;
+  let workerTimer: ReturnType<typeof setInterval> | undefined;
+  let checkingWorkers = false;
+  const checkWorkers = async () => {
+    if (!threadId || checkingWorkers) return;
+    checkingWorkers = true;
+    const parent = threadId,
+      at = Date.now();
+    try {
+      const children = await readActiveChildren(rpc, parent);
+      spool.recordActiveChildren(taskId, parent, children, at);
+    } catch {
+      // Saved turn evidence remains available on older servers or disconnect.
+    } finally {
+      checkingWorkers = false;
+    }
+  };
   rpc.onNotification = (method, params) => {
+    if (
+      !workerTimer &&
+      threadId &&
+      params.threadId === threadId &&
+      ['item/started', 'item/completed'].includes(method) &&
+      ['collabAgentToolCall', 'subAgentActivity'].includes(params.item?.type)
+    ) {
+      void checkWorkers();
+      workerTimer = setInterval(checkWorkers, 20000);
+    }
     if (
       compactSent &&
       threadId &&
@@ -760,6 +787,7 @@ export async function runActive(options: {
     process.exitCode = 1;
   } finally {
     clearInterval(lease);
+    clearInterval(workerTimer);
     process.off('message', control);
     process.off('disconnect', parentDisconnected);
     rpc.close();

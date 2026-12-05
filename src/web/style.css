@@ -3216,3 +3216,17 @@ pre.command {
 }
 .native-workers li > button:hover { border-color: #70927c; }
 .native-workers li code, .native-workers li small { font-size: 12px; }
+
+.native-workers .worker-status {
+  width: fit-content;
+  border-radius: 4px;
+  padding: 2px 5px;
+  background: #e4eae7;
+  color: #263c32;
+  font-size: 13px;
+  font-weight: 600;
+}
+.native-workers .worker-status[data-state="running"] { background: #d4eada; color: #124328; }
+.native-workers .worker-status:is([data-state="waitingForInput"], [data-state="waitingForApproval"], [data-state="interrupted"]) { background: #f7e9cf; color: #644414; }
+.native-workers .worker-status[data-state="failed"] { background: #f5dfdc; color: #702b24; }
+.native-workers .worker-estimate { font-size: 13px; }

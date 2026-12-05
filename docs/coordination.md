@@ -29,9 +29,23 @@ The operator endpoint is `POST /api/coordination/workspace` with `{ "action": "c
 
 In **Overview**, the coordinator card lists its **Native workers**. **Manage enrollment** shows the same workers above **Enrolled participants**. Select a name to read its saved history. The list shows the last saved update and marks archived sessions. It refreshes from the machine’s catalog every minute. Native workers receive follow-ups through their parent. Enrollment controls and automatic assignment delivery apply to the enrolled roster.
 
+Each native worker card shows its latest turn status and **Time remaining**. A completed, failed or interrupted turn shows its end time. Completion describes that turn only. During a monitored turn that uses native workers, the parent’s App Server supplies live running, waiting-for-input and waiting-for-approval states. A saved start without a confirmed end is labeled **Turn started · end unconfirmed**. An older collector or an unreadable turn shows **Status unavailable**.
+
+For an estimate, ask the worker to include a standalone `Time remaining: about 5–10 minutes` line in an ordinary progress update when it can estimate the work. The collector checks up to 48 recent items from the current turn. The dashboard counts down a reported range from the original message timestamp, marks an expired range overdue, and shows **No recent worker estimate** when none was found. An overdue catalog refresh hides the estimate for an open turn. Reading these cards starts zero model turns.
+
 Open **Sessions** on the parent’s machine and search for `subagent`, a worker nickname, its agent path, or the native parent thread ID. **View session** opens saved history and shows the parent thread. The collector uses App Server ancestry queries to discover persisted descendants, including archived ones, on its regular catalog sync. In the parent conversation, ask for the worker by name or agent path and describe the follow-up you want.
 
 For a Codex Status assignment with FIFO delivery, structured reports and acceptance, open **Overview → Manage enrollment** to see A’s enrolled recipients. Ask A to submit the real assignment using the recipient’s native thread ID and an available enrolled workspace. Native subagent discovery is read-only and starts zero turns. A Status-managed creation requires an operator-approved role profile and a prepared directory.
+
+### Runtime logs on the collector machine
+
+Each native worker has a Codex rollout, normally under `~/.codex/sessions/YYYY/MM/DD/rollout-…-<native-thread-id>.jsonl`. Use the worker’s saved history in the dashboard, or locate its original file with `find ~/.codex/sessions -name "*-<native-thread-id>.jsonl"`. Codex Status service and collector diagnostics go to the systemd user journal:
+
+```sh
+journalctl --user -u codex-status.service -u codex-status-collector.service --since today
+```
+
+The private service setting `DB_PATH` points to the dashboard’s recorded events. The collector’s `SPOOL_PATH` points to its local delivery queue. A project’s own build and validation logs stay at the evidence paths supplied by its worker.
 
 ## Local helper
 

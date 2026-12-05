@@ -193,6 +193,7 @@ export function coordinatorSetup(view: GroupView) {
       : [
           'Update the local service for create-and-assign and explicit compaction. Use the installed helper help for its current contract.',
         ]),
+    'When delegating native work, request a standalone Time remaining: ... line in ordinary progress updates when the worker can give an estimate.',
     'Commands and worker reporting contract: ' + shellWord(coordinator.helper) + ' help',
     'Operator guide: ' + view.service + '/coordination.md',
   ].join('\n');

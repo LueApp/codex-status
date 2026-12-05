@@ -125,6 +125,22 @@ if (args[0] === 'app-server') {
           },
         });
         break;
+      case 'thread/list':
+        respond(request, {
+          data:
+            params.parentThreadId === threadId &&
+            activePrompt.startsWith('WAIT_FOR_STOP_WITH_WORKER')
+              ? [
+                  {
+                    id: 'fixture-child',
+                    parentThreadId: threadId,
+                    status: { type: 'active', activeFlags: ['waitingOnUserInput'] },
+                  },
+                ]
+              : [],
+          nextCursor: null,
+        });
+        break;
       case 'thread/read':
         if (
           process.env.CODEX_STATUS_FIXTURE_COORD_ROOT &&
@@ -278,6 +294,20 @@ if (args[0] === 'app-server') {
           method: 'turn/started',
           params: { threadId, turn: { id: activeTurn, status: 'inProgress' } },
         });
+        if (prompt.startsWith('WAIT_FOR_STOP_WITH_WORKER'))
+          send({
+            method: 'item/completed',
+            params: {
+              threadId,
+              turnId: activeTurn,
+              item: {
+                id: 'spawn',
+                type: 'collabAgentToolCall',
+                tool: 'spawnAgent',
+                receiverThreadIds: ['fixture-child'],
+              },
+            },
+          });
         if (process.env.CODEX_STATUS_FIXTURE_COORD_ROOT) {
           const total = {
             totalTokens: 50,

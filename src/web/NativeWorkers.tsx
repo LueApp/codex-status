@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import type { SessionRow } from '../shared/sessions.js';
 import { useApiClient } from './ApiContext.js';
+import { displayWorkerActivity } from './worker-activity.js';
 import { SessionHistory } from './SessionHistory.js';
 import { loadNativeWorkers, type CatalogPage } from './session-catalog.js';
 
@@ -22,6 +23,12 @@ function WorkerList({ collector, parent }: { collector: string; parent: string }
   const [workers, setWorkers] = useState<SessionRow[]>([]);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!workers.length) return;
+    const timer = setInterval(() => setNow(Date.now()), 15000);
+    return () => clearInterval(timer);
+  }, [workers.length]);
   const [selected, setSelected] = useState<SessionRow | null>(null);
   useEffect(() => {
     if (!available) return;
@@ -33,6 +40,7 @@ function WorkerList({ collector, parent }: { collector: string; parent: string }
           api<CatalogPage>('/api/sessions?' + query, { signal: abort.signal }),
         );
         if (!abort.signal.aborted) {
+          setNow(Date.now());
           setWorkers(rows);
           setError('');
         }
@@ -66,25 +74,51 @@ function WorkerList({ collector, parent }: { collector: string; parent: string }
         </p>
       )}
       <ul>
-        {workers.map((worker) => (
-          <li key={worker.id}>
-            <button
-              type="button"
-              disabled={!available}
-              onClick={() => setSelected(worker)}
-              aria-label={'Open saved history for ' + worker.title}
-            >
-              <strong>{worker.title}</strong>
-              {worker.subagent?.path && <code>{worker.subagent.path}</code>}
-              <small>
-                {worker.archived ? 'Archived · ' : ''}Updated{' '}
-                <time dateTime={worker.updatedAt}>
-                  {new Date(worker.updatedAt).toLocaleString()}
-                </time>
-              </small>
-            </button>
-          </li>
-        ))}
+        {workers.map((worker) => {
+          const activity = worker.subagent?.activity;
+          const { status, remaining } = displayWorkerActivity(activity, now);
+          const timestamp = activity?.endedAt ?? activity?.checkedAt ?? worker.updatedAt;
+          const descriptionId = titleId + '-' + worker.id;
+          return (
+            <li key={worker.id}>
+              <button
+                type="button"
+                disabled={!available}
+                onClick={() => setSelected(worker)}
+                aria-label={'Open saved history for ' + worker.title}
+                aria-describedby={descriptionId + '-state ' + descriptionId + '-eta'}
+              >
+                <strong>{worker.title}</strong>
+                {worker.subagent?.path && <code>{worker.subagent.path}</code>}
+                <span
+                  id={descriptionId + '-state'}
+                  className="worker-status"
+                  data-state={activity?.state}
+                >
+                  {status}
+                </span>
+                <span
+                  id={descriptionId + '-eta'}
+                  className="worker-estimate"
+                  title={
+                    activity?.estimate
+                      ? [activity.estimate.text, activity.estimate.reportedAt]
+                          .filter(Boolean)
+                          .join(' · ')
+                      : undefined
+                  }
+                >
+                  Time remaining: {remaining}
+                </span>
+                <small>
+                  {worker.archived ? 'Archived · ' : ''}
+                  {activity?.endedAt ? 'Ended' : activity ? 'Checked' : 'Updated'}{' '}
+                  <time dateTime={timestamp}>{new Date(timestamp).toLocaleString()}</time>
+                </small>
+              </button>
+            </li>
+          );
+        })}
       </ul>
       {selected && <SessionHistory session={selected} onClose={() => setSelected(null)} />}
     </section>

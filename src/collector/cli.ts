@@ -105,7 +105,9 @@ async function main() {
     }
     if (command === 'daemon') {
       const catalog =
-        process.env.SYNC_SESSIONS === '0' ? null : new SessionCatalog(machine, redact);
+        process.env.SYNC_SESSIONS === '0'
+          ? null
+          : new SessionCatalog(machine, redact, undefined, spool);
       let stopping = false,
         failures = 0,
         heartbeatAt = 0,

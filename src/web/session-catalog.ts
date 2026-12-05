@@ -110,9 +110,14 @@ export async function loadNativeWorkers(
     cursors.add(cursor);
     query.set('cursor', cursor);
   }
+  const active = (session: SessionRow) =>
+    ['running', 'waitingForApproval', 'waitingForInput', 'open'].includes(
+      session.subagent?.activity?.state ?? '',
+    );
   return [...workers.values()].sort(
     (a, b) =>
       Number(a.archived) - Number(b.archived) ||
+      Number(active(b)) - Number(active(a)) ||
       b.updatedAt.localeCompare(a.updatedAt) ||
       a.id.localeCompare(b.id),
   );

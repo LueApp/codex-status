@@ -583,7 +583,16 @@ try {
         title: 'Native fixture worker',
         preview: 'Read the design fixture.',
         source: 'subAgent',
-        subagent: { parentThreadId: threads[0], path: '/root/fixture-design' },
+        subagent: {
+          parentThreadId: threads[0],
+          path: '/root/fixture-design',
+          activity: {
+            state: 'running',
+            checkedAt: new Date().toISOString(),
+            turnId: 'fixture-active',
+            estimate: { text: 'about 8–12 minutes', reportedAt: new Date().toISOString() },
+          },
+        },
       },
       {
         ...savedCoordinator,
@@ -700,6 +709,10 @@ try {
   await expect(
     coordinatorCard.getByRole('button', { name: 'Open saved history for Native fixture worker' }),
   ).toBeVisible();
+  await expect(coordinatorCard.locator('.native-workers')).toContainText('In progress');
+  await expect(coordinatorCard.locator('.worker-estimate')).toHaveText(
+    /Time remaining: About .+ min/,
+  );
   await expect(
     group
       .locator('[data-participant-role="worker"]')
@@ -744,6 +757,8 @@ try {
   const nativeButton = enrollment.getByRole('button', {
     name: 'Open saved history for Native fixture worker',
   });
+  await expect(nativeButton).toContainText('In progress');
+  await expect(nativeButton).toContainText(/Time remaining: About .+ min/);
   await nativeButton.click();
   const childDialog = page.getByRole('dialog', { name: 'Native fixture worker', exact: true });
   await expect(childDialog).toContainText('/root/fixture-design');

@@ -545,6 +545,8 @@ test('saved subagents hidden from the global list are paged by ancestry and sear
   const calls: object[] = [];
   reader.rpc.connect = async () => {};
   reader.rpc.request = async (method, params: any) => {
+    if (method === 'thread/turns/list')
+      return { data: [{ id: 'turn', status: 'completed', completedAt: 1750000000 }] };
     assert.equal(method, 'thread/list');
     calls.push(params);
     if (!params.ancestorThreadId) return { data: params.archived ? [root] : [], nextCursor: null };
@@ -572,6 +574,7 @@ test('saved subagents hidden from the global list are paged by ancestry and sear
     assert.equal(search('Locke', 'yes')[0]?.subagent?.parentThreadId, child);
     assert.ok(search(parent).some((s) => s.id === child));
     assert.equal(search('Tesla')[0]?.monitoredTaskId, null);
+    assert.equal(search('Tesla')[0]?.subagent?.activity?.state, 'completed');
   } finally {
     reader.close();
     store.close();

@@ -3,6 +3,7 @@ import { mkdirSync, chmodSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { eventSchema, type EventData, type TaskEvent } from '../shared/events.js';
+import type { LiveWorkerStatus } from './worker-activity.js';
 import { launcherIdentity } from './launcher-identity.js';
 export class SessionOwned extends Error {}
 export class ReviewConflict extends Error {}
@@ -23,6 +24,7 @@ export class Spool {
       CREATE INDEX IF NOT EXISTS queue_task ON queue(task,seq);
       CREATE TABLE IF NOT EXISTS run_threads (thread TEXT PRIMARY KEY, task TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS uncertain_runs(task TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS native_worker_status (task TEXT PRIMARY KEY, parent TEXT NOT NULL, at INTEGER NOT NULL, children TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS run_owners (task TEXT PRIMARY KEY, pid INTEGER NOT NULL, identity TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS thread_directories (thread TEXT PRIMARY KEY, cwd TEXT NOT NULL, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS task_reviews (request TEXT PRIMARY KEY, task TEXT NOT NULL, action TEXT NOT NULL, expected_seq INTEGER NOT NULL, event TEXT NOT NULL);
@@ -149,7 +151,34 @@ export class Spool {
       )
       .run(threadId, cwd, at);
   }
+  recordActiveChildren(
+    task: string,
+    parent: string,
+    children: Record<string, LiveWorkerStatus['state']>,
+    at: number,
+  ) {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO native_worker_status
+      SELECT r.id, t.thread, ?, ? FROM runs r JOIN run_threads t ON t.task=r.id JOIN run_owners o ON o.task=r.id
+      WHERE r.id=? AND t.thread=? AND r.active=1 AND o.pid=?`,
+      )
+      .run(at, JSON.stringify(children), task, parent, process.pid);
+  }
+  liveChild(parent: string, child: string): LiveWorkerStatus | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT s.task, s.at, s.children FROM run_threads t JOIN native_worker_status s ON s.task=t.task AND s.parent=t.thread
+      WHERE t.thread=? AND s.at>=?`,
+      )
+      .get(parent, Date.now() - 60000);
+    if (!row || !this.hasLiveOwner(String(row.task))) return;
+    const children = JSON.parse(String(row.children));
+    if (!Object.hasOwn(children, child)) return;
+    return { state: children[child], checkedAt: new Date(Number(row.at)).toISOString() };
+  }
   private rememberOwner(taskId: string) {
+    this.db.prepare('DELETE FROM native_worker_status WHERE task=?').run(taskId);
     const identity = launcherIdentity(process.pid);
     if (identity)
       this.db
@@ -243,6 +272,7 @@ export class Spool {
     this.db.prepare('UPDATE runs SET lease=? WHERE id=? AND active=1').run(Date.now(), id);
   }
   finish(id: string) {
+    this.db.prepare('DELETE FROM native_worker_status WHERE task=?').run(id);
     this.db.prepare('UPDATE runs SET active=0 WHERE id=?').run(id);
     this.db.prepare('DELETE FROM run_owners WHERE task=?').run(id);
   }

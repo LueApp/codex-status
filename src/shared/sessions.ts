@@ -23,6 +23,27 @@ export const sessionIdSchema = z
   .min(1)
   .max(200)
   .regex(/^[a-zA-Z0-9_-]+$/);
+export const workerActivitySchema = z.object({
+  state: z.enum([
+    'running',
+    'waitingForInput',
+    'waitingForApproval',
+    'completed',
+    'failed',
+    'interrupted',
+    'open',
+    'noTurn',
+    'unknown',
+  ]),
+  checkedAt: z.string().datetime(),
+  turnId: sessionIdSchema.optional(),
+  endedAt: z.string().datetime().optional(),
+  estimate: z
+    .object({ text: z.string().max(240), reportedAt: z.string().datetime().nullable() })
+    .optional(),
+});
+export type WorkerActivity = z.infer<typeof workerActivitySchema>;
+
 export const sessionSchema = z.object({
   id: sessionIdSchema,
   title: z.string().max(500),
@@ -34,6 +55,7 @@ export const sessionSchema = z.object({
   subagent: z
     .object({
       parentThreadId: sessionIdSchema,
+      activity: workerActivitySchema.optional(),
       nickname: z.string().max(500).optional(),
       path: z.string().max(500).optional(),
     })

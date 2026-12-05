@@ -64,7 +64,7 @@ test(
           mode: 'resume',
           cwd: dir,
           skipGitRepoCheck: true,
-          prompt: 'WAIT_FOR_STOP',
+          prompt: 'WAIT_FOR_STOP_WITH_WORKER',
         },
       });
     const stop = (id: string) =>
@@ -88,6 +88,9 @@ test(
       await until(async () => (await records())[0].status === 'running');
       const active = (await records())[0];
       assert.ok(active.taskId);
+      await until(
+        async () => spool.liveChild(sessionId, 'fixture-child')?.state === 'waitingForInput',
+      );
       const before = spool.batch();
       // Reproduce the original inconsistent state left by an older collector.
       spool.db.prepare('UPDATE runs SET active=0,lease=0 WHERE id=?').run(active.taskId);
@@ -101,6 +104,7 @@ test(
       assert.equal((await records())[0].status, 'running');
       await stop(active.id);
       await until(async () => (await records())[0].status === 'stopped');
+      assert.equal(spool.liveChild(sessionId, 'fixture-child'), undefined);
       const next = await launch(randomUUID(), sessionId);
       assert.equal(
         next.statusCode,
