@@ -18,6 +18,9 @@ import {
 import { PreviewWebSockets } from './preview-ws.js';
 import { PreviewSlots, PreviewSlotError } from './preview-slots.js';
 import { PREVIEW_LIFETIME } from '../src/shared/preview.js';
+
+const DEFAULT_DAILY_RELAY_BYTES = 2 * 1024 ** 3;
+
 interface Pending {
   preview: boolean;
   socket: WebSocket;
@@ -87,7 +90,7 @@ export class MachineRelay implements DurableObject {
       this.usage = { day, bytes: 0 };
     }
     this.usage.bytes += bytes;
-    if (this.usage.bytes > limit(this.env.DAILY_RELAY_BYTES, 268435456)) {
+    if (this.usage.bytes > limit(this.env.DAILY_RELAY_BYTES, DEFAULT_DAILY_RELAY_BYTES)) {
       await this.ctx.storage.put('usage', this.usage);
       throw new RelayLimit(
         'Daily transfer limit reached. Resets at midnight UTC.',
@@ -165,7 +168,7 @@ export class MachineRelay implements DurableObject {
       return json({
         online: !!this.socket(),
         bytesUsed: this.usage.day === Math.floor(Date.now() / 86400000) ? this.usage.bytes : 0,
-        bytesLimit: limit(this.env.DAILY_RELAY_BYTES, 268435456),
+        bytesLimit: limit(this.env.DAILY_RELAY_BYTES, DEFAULT_DAILY_RELAY_BYTES),
       });
     if (path === '/internal/agent' && req.headers.get('Upgrade')?.toLowerCase() === 'websocket') {
       if (this.ctx.getWebSockets().filter((s) => !s.deserializeAttachment()?.device).length >= 2)

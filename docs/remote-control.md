@@ -130,7 +130,7 @@ Defaults are deliberately bounded. Adjust the non-secret values in `wrangler.rem
 | Pairing claims                                   | 10/minute and 20/day/account                        |
 | OAuth requests                                   | 15/minute/IP and 2,000/day total                    |
 | In-flight API calls per machine                  | 8                                                   |
-| Transfer per machine (`DAILY_RELAY_BYTES`)       | 256 MiB/day                                         |
+| Transfer per machine (`DAILY_RELAY_BYTES`)       | 2 GiB/day                                           |
 | Request / response body                          | 256 KiB / 32 MiB                                    |
 
 Daily counters reset at midnight UTC and survive restarts. Transfer quota counts relayed request bodies and response chunks, persisted before forwarding; it excludes protocol overhead. It can conservatively charge data whose delivery is interrupted. Existing users can still sign in when new-account capacity is full. These are application limits, not a hard ceiling on all Cloudflare charges or a replacement for infrastructure abuse protection.

@@ -32,7 +32,7 @@
     "MAX_MACHINES": "300",
     "MAX_MACHINES_PER_USER": "3",
     "DAILY_RELAY_REQUESTS": "50000",
-    "DAILY_RELAY_BYTES": "268435456",
+    "DAILY_RELAY_BYTES": "2147483648",
     "BLOCKED_GITHUB_IDS": "",
   },
   "observability": { "enabled": false },

@@ -110,7 +110,7 @@ On Linux service **0.8.0+**, copy files or folders normally in your file manager
 
 The service starts automatically through its existing user-service setup. Clipboard access becomes available after desktop login, including after a reboot; the reader obtains fresh graphical-session settings on demand without restarting active Codex runs. Supported Linux builds include a reader for their build architecture and use the desktop's Wayland data-control or X11 libraries. Unsupported desktops or unavailable clipboard access report an error and preserve your draft. Source builds need a C compiler; installed users do not.
 
-Update both the machine service and remote relay for this upload protocol. Remote account request and byte quotas still apply, including base64 transport overhead: the default 256 MiB daily relay quota can stop a transfer below the 256 MiB file limit. Older services retain the inline attachment flow (eight files totaling 4 MiB per message).
+Update both the machine service and remote relay for this upload protocol. Remote account request and byte quotas still apply, including base64 transport overhead: uploads count toward the 2 GiB daily relay quota for each machine, including when a file is within the 256 MiB per-file limit. Older services retain the inline attachment flow (eight files totaling 4 MiB per message).
 
 A paired browser or local password login has operator access. When `EXECUTION_ENABLED=1`, use **New task** to specify a directory on the connected machine and a prompt. Open a saved session and choose **Resume from browser** to continue it. The bypass checkbox is **off by default** and explicitly passes `--dangerously-bypass-approvals-and-sandbox` when selected.
 
