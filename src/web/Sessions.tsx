@@ -1,154 +1,17 @@
-import { ThreadIdentity } from './ThreadIdentity.js';
+import { SessionHistory } from './SessionHistory.js';
 import { EnrollmentButton } from './CoordinationPanel.js';
 import { RenameSession } from './RenameSession.js';
-import { useEffect, useRef, useState } from 'react';
-import { ConversationHistory } from './ConversationHistory.js';
+import { useEffect, useState } from 'react';
 import { useApiClient } from './ApiContext.js';
 import type { Collector } from '../shared/events.js';
-import type { SessionRow, HistoryPage } from '../shared/sessions.js';
+import type { SessionRow } from '../shared/sessions.js';
 import { settingsSummary } from './ModelSettings.js';
-import { SessionInformation } from './SessionInformation.js';
 import { LocationPicker } from './LocationPicker.js';
 import {
   loadSessionCatalog,
   type CatalogPage,
   type CatalogCursor as Cursor,
 } from './session-catalog.js';
-
-function SessionHistory({
-  session,
-  canCoordinate,
-  onClose,
-  onTask,
-  onResume,
-}: {
-  session: SessionRow;
-  canCoordinate?: boolean;
-  onClose: () => void;
-  onTask: (id: string) => void;
-  onResume?: () => void;
-}) {
-  const { connectionLabel, connectionScope, machineName } = useApiClient();
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [page, setPage] = useState<HistoryPage | null>(null);
-  const [error, setError] = useState('');
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
-  const command = `npm run collector -- resume ${session.id} --prompt-file follow-up.txt`;
-  return (
-    <dialog
-      ref={dialog}
-      className="task-dialog reading-dialog"
-      onCancel={onClose}
-      aria-labelledby="session-title"
-      onClick={(e) => {
-        if (e.target === dialog.current) onClose();
-      }}
-    >
-      <div className="detail-shell">
-        <header className="detail-header">
-          <div className="detail-top">
-            <span className="eyebrow">SAVED SESSION · {machineName ?? session.machine}</span>
-            <button className="icon-button" onClick={onClose} aria-label="Close session">
-              ✕
-            </button>
-          </div>
-          <h2 id="session-title">{session.title}</h2>
-          {connectionLabel && <p className="connection-route">{connectionLabel}</p>}
-          <span className="badge">
-            {session.archived ? 'Archived' : 'Saved'} · {session.source}
-          </span>
-          {canCoordinate && (
-            <EnrollmentButton
-              key={connectionScope() + session.id}
-              session={{ thread: session.id, title: session.title }}
-            />
-          )}
-          <p>{session.project}</p>
-          {session.subagent && (
-            <p>
-              Native subagent {session.subagent.path && <code>{session.subagent.path}</code>}. Send
-              follow-ups through its parent conversation{' '}
-              <code>{session.subagent.parentThreadId}</code>.
-            </p>
-          )}
-        </header>
-        <div className="detail-body">
-          <section className="detail-summary">
-            <ThreadIdentity
-              threadId={session.id}
-              machine={session.machine}
-              collector={session.collectorId}
-              cwd={session.cwd ?? session.modelSettings?.workingDirectory}
-            />
-            <SessionInformation
-              session={{ ...session, machine: machineName ?? session.machine }}
-              metrics={page?.metrics === undefined ? session.metrics : page.metrics}
-            />
-            <p>
-              Saved history is a snapshot. It does not establish whether another Codex terminal is
-              active.
-            </p>
-            <div className="session-actions">
-              {onResume && (
-                <button
-                  onClick={() => {
-                    onClose();
-                    onResume();
-                  }}
-                >
-                  Resume from browser
-                </button>
-              )}
-              {session.monitoredTaskId && (
-                <button
-                  onClick={() => {
-                    onClose();
-                    onTask(session.monitoredTaskId!);
-                  }}
-                >
-                  Open monitored task
-                </button>
-              )}
-              <button
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(command);
-                    setCopied(true);
-                  } catch {
-                    setError('Clipboard unavailable. Copy the displayed command manually.');
-                  }
-                }}
-              >
-                {copied ? 'Copied' : 'Copy resume command'}
-              </button>
-            </div>
-            <pre className="command">{command}</pre>
-            <small>
-              Run on {machineName ?? session.machine} with a follow-up prompt file. Add Codex flags
-              after --, including --dangerously-bypass-approvals-and-sandbox when desired.
-            </small>
-          </section>
-          {error && (
-            <p className="warning" role="alert">
-              {error}
-            </p>
-          )}
-          <ConversationHistory
-            key={`${session.collectorId}:${session.id}`}
-            collectorId={session.collectorId}
-            sessionId={session.id}
-            onPage={setPage}
-          />
-        </div>
-      </div>
-    </dialog>
-  );
-}
 
 function tokenUsage(total: number | null | undefined) {
   return total == null ? 'Unavailable' : total.toLocaleString();
@@ -168,7 +31,7 @@ export function Sessions({
   executionCollectorId?: string;
   activeTaskIds?: string[];
 }) {
-  const { api, machineName } = useApiClient();
+  const { api, machineName, connectionScope } = useApiClient();
   const [page, setPage] = useState<CatalogPage | null>(null);
   const [cursor, setCursor] = useState<Cursor | null>(null);
   const [search, setSearch] = useState('');
@@ -381,7 +244,15 @@ export function Sessions({
       {selected && (
         <SessionHistory
           session={selected}
-          canCoordinate={canCoordinate && selected.collectorId === executionCollectorId}
+          enrollment={
+            canCoordinate &&
+            selected.collectorId === executionCollectorId && (
+              <EnrollmentButton
+                key={connectionScope() + selected.id}
+                session={{ thread: selected.id, title: selected.title }}
+              />
+            )
+          }
           onClose={() => setSelected(null)}
           onTask={onTask}
           onResume={

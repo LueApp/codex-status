@@ -27,6 +27,8 @@ The operator endpoint is `POST /api/coordination/workspace` with `{ "action": "c
 
 ## Find and use a native subagent
 
+In **Overview**, the coordinator card lists its **Native workers**. **Manage enrollment** shows the same workers above **Enrolled participants**. Select a name to read its saved history. The list shows the last saved update and marks archived sessions. It refreshes from the machine’s catalog every minute. Native workers receive follow-ups through their parent. Enrollment controls and automatic assignment delivery apply to the enrolled roster.
+
 Open **Sessions** on the parent’s machine and search for `subagent`, a worker nickname, its agent path, or the native parent thread ID. **View session** opens saved history and shows the parent thread. The collector uses App Server ancestry queries to discover persisted descendants, including archived ones, on its regular catalog sync. In the parent conversation, ask for the worker by name or agent path and describe the follow-up you want.
 
 For a Codex Status assignment with FIFO delivery, structured reports and acceptance, open **Overview → Manage enrollment** to see A’s enrolled recipients. Ask A to submit the real assignment using the recipient’s native thread ID and an available enrolled workspace. Native subagent discovery is read-only and starts zero turns. A Status-managed creation requires an operator-approved role profile and a prepared directory.

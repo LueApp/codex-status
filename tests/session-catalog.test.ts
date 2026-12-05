@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadSessionCatalog, type CatalogPage } from '../src/web/session-catalog.js';
+import {
+  loadNativeWorkers,
+  loadSessionCatalog,
+  type CatalogPage,
+} from '../src/web/session-catalog.js';
 import type { SessionRow } from '../src/shared/sessions.js';
 
 const sessions: SessionRow[] = Array.from({ length: 85 }, (_, i) => ({
@@ -88,6 +92,44 @@ test('new services keep server pagination and cancellation errors propagate', as
   );
   await assert.rejects(
     loadSessionCatalog(query(), async () => legacy(query())),
+    /repeated a page/,
+  );
+});
+
+test('native worker list pages the exact machine and parent, ignoring text matches and duplicate entries', async () => {
+  const child = { ...sessions[0], subagent: { parentThreadId: 'coordinator' } };
+  const archived = { ...child, id: 'older', archived: true };
+  const newest = { ...child, id: 'newest', updatedAt: new Date(9000).toISOString() };
+  const cursor = { created: child.createdAt, collector: 'pc', id: child.id };
+  const results = await loadNativeWorkers('pc', 'coordinator', async (params) => {
+    assert.equal(params.get('collector'), 'pc');
+    assert.equal(params.get('search'), 'coordinator');
+    assert.equal(params.get('archived'), 'all');
+    const next = params.get('cursor');
+    if (next) assert.deepEqual(JSON.parse(next), cursor);
+    return {
+      sessions: next
+        ? [child, newest]
+        : [
+            archived,
+            child,
+            sessions[1],
+            { ...child, collectorId: 'other', title: 'Foreign' },
+            { ...child, subagent: { parentThreadId: 'someone-else' }, title: 'Wrong parent' },
+          ],
+      total: 6,
+      syncs: [],
+      nextCursor: next ? null : cursor,
+    };
+  });
+  assert.deepEqual(results, [newest, child, archived]);
+  await assert.rejects(
+    loadNativeWorkers('pc', 'coordinator', async () => ({
+      sessions: [],
+      total: 1,
+      syncs: [],
+      nextCursor: cursor,
+    })),
     /repeated a page/,
   );
 });

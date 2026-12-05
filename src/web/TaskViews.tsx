@@ -1,3 +1,4 @@
+import { NativeWorkers } from './NativeWorkers.js';
 import { formatReportTiming } from '../shared/time-remaining.js';
 import { ThreadIdentity } from './ThreadIdentity.js';
 import { EnrollmentButton } from './CoordinationPanel.js';
@@ -269,6 +270,9 @@ export function TaskCard({
             {t.latestProgress ?? 'Waiting for a meaningful progress update.'}
           </Markdown>
         </p>
+      )}
+      {t.coordination?.role === 'coordinator' && (
+        <NativeWorkers collector={t.collectorId} parent={t.coordination.coordinator} />
       )}
       <TaskQuestions
         task={t}

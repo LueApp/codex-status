@@ -579,6 +579,14 @@ try {
       savedCoordinator,
       {
         ...savedCoordinator,
+        id: randomUUID(),
+        title: 'Native fixture worker',
+        preview: 'Read the design fixture.',
+        source: 'subAgent',
+        subagent: { parentThreadId: threads[0], path: '/root/fixture-design' },
+      },
+      {
+        ...savedCoordinator,
         id: threads[2],
         title: 'Integration fixture',
         metrics: {
@@ -690,6 +698,9 @@ try {
   );
   await expect(group.locator('.participant-card .milestones')).toHaveCount(0);
   await expect(
+    coordinatorCard.getByRole('button', { name: 'Open saved history for Native fixture worker' }),
+  ).toBeVisible();
+  await expect(
     group
       .locator('[data-participant-role="worker"]')
       .getByText('Session tokens: Unavailable', { exact: true }),
@@ -730,6 +741,16 @@ try {
   await workspace.selectOption('remote:' + b.id);
   await manageB.click();
   await chooseGroup.selectOption(firstGroup!);
+  const nativeButton = enrollment.getByRole('button', {
+    name: 'Open saved history for Native fixture worker',
+  });
+  await nativeButton.click();
+  const childDialog = page.getByRole('dialog', { name: 'Native fixture worker', exact: true });
+  await expect(childDialog).toContainText('/root/fixture-design');
+  await page.keyboard.press('Escape');
+  await expect(childDialog).toHaveCount(0);
+  await expect(enrollment).toBeVisible();
+  await expect(enrollment.getByRole('heading', { name: 'Enrolled participants' })).toBeVisible();
   await enrollment.getByRole('button', { name: 'Resume dispatch' }).click();
   await expect(enrollment).toContainText('Dispatch enabled');
   page.once('dialog', (dialog) => dialog.accept());

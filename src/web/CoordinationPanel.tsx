@@ -1,3 +1,4 @@
+import { NativeWorkers } from './NativeWorkers.js';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -450,6 +451,9 @@ export function CoordinationPanel({
               This session is enrolled as <strong>{member.role}</strong>.
             </p>
           )}
+          {view.coordinator && (
+            <NativeWorkers collector={view.collector} parent={view.coordinator} />
+          )}
           {view.supportsMemberAddition &&
             !view.issue &&
             (view.participants.length >= maxParticipants ? (
@@ -512,6 +516,7 @@ export function CoordinationPanel({
           >
             Revoke group
           </button>
+          <h4>Enrolled participants</h4>
           {view.participants.map((p) => (
             <div key={p.thread}>
               <strong>{p.role}</strong> <code>{p.thread}</code>{' '}

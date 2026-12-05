@@ -87,3 +87,33 @@ export async function loadSessionCatalog(
     syncs: page.syncs,
   };
 }
+
+export async function loadNativeWorkers(
+  collector: string,
+  parent: string,
+  read: (params: URLSearchParams) => Promise<CatalogPage>,
+) {
+  const query = new URLSearchParams({ collector, search: parent, archived: 'all' });
+  const workers = new Map<string, SessionRow>();
+  const cursors = new Set<string>();
+  while (true) {
+    const page = await read(query);
+    for (const session of page.sessions) {
+      // Catalog search also matches mentions of the ID in titles and previews.
+      if (session.collectorId === collector && session.subagent?.parentThreadId === parent)
+        workers.set(session.id, session);
+    }
+    if (!page.nextCursor) break;
+    const cursor = JSON.stringify(page.nextCursor);
+    if (cursors.has(cursor))
+      throw new Error('The session catalog repeated a page. Refresh the list.');
+    cursors.add(cursor);
+    query.set('cursor', cursor);
+  }
+  return [...workers.values()].sort(
+    (a, b) =>
+      Number(a.archived) - Number(b.archived) ||
+      b.updatedAt.localeCompare(a.updatedAt) ||
+      a.id.localeCompare(b.id),
+  );
+}
