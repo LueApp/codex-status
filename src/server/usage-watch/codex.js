@@ -30,7 +30,20 @@ export function codexEnv(home) {
   ]) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }
-  return { ...env, CODEX_HOME: home, RUST_LOG: 'off' };
+  if (home) env.CODEX_HOME = home;
+  else {
+    // The machine profile uses the CLI's configured home and credential store.
+    for (const key of [
+      'CODEX_HOME',
+      'DBUS_SESSION_BUS_ADDRESS',
+      'XDG_CONFIG_HOME',
+      'XDG_DATA_HOME',
+      'XDG_STATE_HOME',
+      'XDG_CACHE_HOME',
+    ])
+      if (process.env[key] !== undefined) env[key] = process.env[key];
+  }
+  return { ...env, RUST_LOG: 'off' };
 }
 export const codexOverrides = [
   '-c',
@@ -45,11 +58,15 @@ export class RpcClient {
     this.id = 0;
     this.buffer = '';
     this.closed = false;
-    this.child = spawn(bin, ['app-server', '--listen', 'stdio://', ...codexOverrides], {
-      cwd: home,
-      env: codexEnv(home),
-      stdio: ['pipe', 'pipe', 'ignore'],
-    });
+    this.child = spawn(
+      bin,
+      ['app-server', '--listen', 'stdio://', ...(home ? codexOverrides : [])],
+      {
+        cwd: home ?? undefined,
+        env: codexEnv(home),
+        stdio: ['pipe', 'pipe', 'ignore'],
+      },
+    );
     this.child.stdin.on('error', () => this.fail(new MonitorError('refresh_failed')));
     this.child.on('error', () => this.fail(new MonitorError('cli_unavailable')));
     this.child.on('exit', () => this.fail(new MonitorError('refresh_failed')));

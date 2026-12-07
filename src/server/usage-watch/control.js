@@ -98,6 +98,8 @@ export class ControlPanel {
   account(id) {
     const account = this.collector.states.find((a) => a.id === id);
     if (!account) throw new ControlError('Account not found.', 404);
+    if (account.source === 'machine')
+      throw new ControlError('The Codex CLI on this PC manages this account.', 409);
     return account;
   }
   changeAccount(id, body) {

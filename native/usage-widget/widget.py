@@ -65,6 +65,8 @@ def reset_credit_lines(account, data, online, now):
         lines.append("Last known count · waiting for a fresh reading")
     elif account.get("resetAutomationError"):
         lines.append("Auto-use blocked · cannot save or read local retry history")
+    elif account.get("source") == "machine":
+        lines.append("Manage resets in Codex on this PC")
     elif data.get("demo"):
         lines.append("Demo only · no resets will be used")
     elif data.get("paused"):
@@ -975,10 +977,11 @@ class UsageBall(QWidget):
             resets = self.label("", "font-size:10px; color:#ddbf8b; margin-top:5px;")
             self.reset_labels.append((resets, account))
             rows.addWidget(resets)
-            use_reset = QPushButton("Use reset")
-            use_reset.clicked.connect(lambda checked=False, account_id=account.get("id"): self.manual_reset(account_id))
-            self.reset_buttons.append((use_reset, account))
-            rows.addWidget(use_reset, alignment=Qt.AlignmentFlag.AlignLeft)
+            if account.get("source") != "machine":
+                use_reset = QPushButton("Use reset")
+                use_reset.clicked.connect(lambda checked=False, account_id=account.get("id"): self.manual_reset(account_id))
+                self.reset_buttons.append((use_reset, account))
+                rows.addWidget(use_reset, alignment=Qt.AlignmentFlag.AlignLeft)
             for bucket in quota_buckets(account):
                 name = bucket.get("name") or bucket.get("id")
                 rows.addWidget(self.label("Codex" if name == "codex" else name, "color:#a5bbad; font-size:10px; margin-top:5px;"))

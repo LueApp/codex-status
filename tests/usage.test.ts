@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdtempSync,
+  mkdirSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -67,6 +76,19 @@ test('existing watcher readings isolate missing, stale and malformed caches, pre
 
 test('authenticated usage API supports device login, quota reads, confirmed reset, settings and restart', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'status-usage-'));
+  const profile = join(dir, 'cli-profile');
+  mkdirSync(profile);
+  writeFileSync(join(profile, 'signed-in'), 'chatgpt');
+  symlinkSync(resolve('tests/fixtures/usage-codex.cjs'), join(dir, 'codex'));
+  const oldPath = process.env.PATH;
+  const oldHome = process.env.CODEX_HOME;
+  process.env.PATH = dir + ':' + oldPath;
+  process.env.CODEX_HOME = profile;
+  t.after(() => {
+    process.env.PATH = oldPath;
+    if (oldHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = oldHome;
+  });
   const options = {
     mode: 'local' as const,
     dbPath: ':memory:',
@@ -75,10 +97,6 @@ test('authenticated usage API supports device login, quota reads, confirmed rese
     collectors: { local: randomUUID() },
     usage: { directory: dir, watch: { config: join(dir, 'missing'), data: join(dir, 'absent') } },
   };
-  writeFileSync(
-    join(dir, 'config.json'),
-    JSON.stringify({ codexBin: resolve('tests/fixtures/usage-codex.cjs') }),
-  );
   let { app } = await buildApp(options);
   t.after(async () => {
     await app.close();
@@ -119,11 +137,25 @@ test('authenticated usage API supports device login, quota reads, confirmed rese
     assert.fail('Expected usage state did not arrive');
   }
   assert.equal((await state()).settings.autoUseResetCredits, false);
+  const automatic = (await until((s) => s.accounts[0]?.lastSuccessAt != null)).accounts[0];
+  assert.equal(automatic.source, 'machine');
+  assert.equal(automatic.buckets[0].windows[0].remainingPercent, 28);
+  assert.equal(automatic.canReset, false);
+  assert.equal(existsSync(join(dir, 'config.json')), false);
+  assert.equal(existsSync(join(dir, 'accounts')), false);
+  assert.equal((await call('/login', { accountId: automatic.id })).statusCode, 409);
+  assert.equal((await call('/reset', { accountId: automatic.id })).statusCode, 409);
+  for (const action of ['remove', 'rename'])
+    assert.equal(
+      (await call('/accounts/' + automatic.id, { action, alias: 'Other' })).statusCode,
+      409,
+    );
   assert.equal((await call('/settings', { codexBin: 'other' })).statusCode, 400);
   await call('/pause', { paused: true });
   const added = await call('/accounts', { alias: '  Lab  ' });
   assert.equal(added.statusCode, 200);
   const { id, alias } = added.json();
+  const managed = (s: UsageSnapshot) => s.accounts.find((a) => a.id === id)!;
   assert.equal(alias, 'Lab');
   const home = join(dir, 'accounts', id);
   assert.equal((await call('/login', { accountId: id })).json().status, 'starting');
@@ -135,31 +167,44 @@ test('authenticated usage API supports device login, quota reads, confirmed rese
   await until((s) => s.login?.status === 'completed');
   assert.equal((await state()).login?.userCode, undefined);
   await call('/pause', { paused: false });
-  const account = (await until((s) => s.accounts[0]?.canReset)).accounts[0];
+  const account = managed(await until((s) => managed(s)?.canReset));
   assert.equal(account.buckets[0].windows[0].remainingPercent, 28);
   assert.equal(account.buckets[0].windows[1].remainingPercent, null);
   assert.equal(account.buckets[1].windows[0].remainingPercent, 0);
   assert.ok(!JSON.stringify(account).includes('private@example.test'));
   assert.equal(existsSync(join(home, 'redeemed')), false);
   assert.equal((await call('/reset', { accountId: id })).statusCode, 202);
-  await until(
-    (s) => s.accounts[0]?.resetCredits?.availableCount === 0 && !s.accounts[0].refreshing,
-  );
+  await until((s) => managed(s)?.resetCredits?.availableCount === 0 && !managed(s).refreshing);
   assert.equal((await call('/reset', { accountId: id })).statusCode, 409);
-  assert.equal((await state()).accounts[0].buckets[0].windows[0].remainingPercent, 100);
+  assert.equal(managed(await state()).buckets[0].windows[0].remainingPercent, 100);
   assert.equal((await call('/refresh', {})).statusCode, 200);
   assert.equal((await call('/refresh', {})).statusCode, 429);
   await call('/accounts/' + id, { action: 'rename', alias: 'Renamed' });
-  await call('/settings', { pollIntervalSeconds: 600 });
+  await call('/settings', {
+    pollIntervalSeconds: 600,
+    autoUseResetCredits: true,
+    retryBaseSeconds: 1,
+    manualCooldownSeconds: 1,
+  });
   await app.close();
+  writeFileSync(join(profile, 'signed-in'), 'api');
   ({ app } = await buildApp(options));
   const restored = await state();
-  assert.equal(restored.accounts[0].alias, 'Renamed');
+  assert.equal(managed(restored).alias, 'Renamed');
   assert.equal(restored.settings.pollIntervalSeconds, 600);
-  assert.equal(restored.accounts[0].buckets[0].windows[0].remainingPercent, 100);
-  await until((s) => !s.accounts[0].refreshing);
+  assert.equal(managed(restored).buckets[0].windows[0].remainingPercent, 100);
+  await until((s) => !managed(s).refreshing);
   assert.equal((await call('/accounts/' + id, { action: 'remove' })).statusCode, 200);
-  assert.deepEqual((await state()).accounts, []);
+  const machine = (s: UsageSnapshot) => s.accounts.find((a) => a.source === 'machine')!;
+  assert.match(machine(await until((s) => !!machine(s)?.message)).message!, /codex login/);
+  rmSync(join(profile, 'signed-in'));
+  await until((s) => (machine(s) as { status?: string }).status === 'login_required');
+  writeFileSync(join(profile, 'signed-in'), 'chatgpt');
+  const signedIn = await until((s) => machine(s).lastSuccessAt !== null && !machine(s).refreshing);
+  assert.equal(signedIn.accounts.length, 1);
+  assert.equal(machine(signedIn).canReset, false);
+  assert.equal(machine(signedIn).resetCredits?.availableCount, 1);
+  assert.deepEqual(readdirSync(profile), ['signed-in']);
   assert.ok(existsSync(join(home, 'signed-in')));
 });
 

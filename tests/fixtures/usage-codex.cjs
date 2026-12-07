@@ -1,9 +1,12 @@
 #!/usr/bin/env node
-// A private account home doubles as fixture storage. No network or real login.
+// Test homes double as fixture storage. No network or real login.
 const fs = require('node:fs');
+const path = require('node:path');
 const input = require('node:readline').createInterface({ input: process.stdin });
+const managed = process.argv.includes('cli_auth_credentials_store="file"');
+const home = process.env.CODEX_HOME || path.join(process.env.HOME, '.codex');
 if (
-  process.env.CODEX_HOME !== process.cwd() ||
+  (managed ? home !== process.cwd() : process.argv.includes('-c')) ||
   process.env.VIEWER_PASSWORD ||
   process.env.OPENAI_API_KEY
 )
@@ -18,7 +21,7 @@ input.on('line', (line) => {
     case 'initialized':
       return;
     case 'account/login/start':
-      if (params.type !== 'chatgptDeviceCode') process.exit(1);
+      if (!managed || params.type !== 'chatgptDeviceCode') process.exit(1);
       reply({
         loginId: 'fixture',
         verificationUrl: 'https://auth.openai.com/codex/device',
@@ -33,12 +36,18 @@ input.on('line', (line) => {
       return;
     case 'account/read':
       return reply({
-        account: fs.existsSync('signed-in')
-          ? { type: 'chatgpt', email: 'private@example.test' }
+        account: fs.existsSync(path.join(home, 'signed-in'))
+          ? {
+              type:
+                fs.readFileSync(path.join(home, 'signed-in'), 'utf8') === 'api'
+                  ? 'apiKey'
+                  : 'chatgpt',
+              email: 'private@example.test',
+            }
           : null,
       });
     case 'account/rateLimits/read': {
-      const used = fs.existsSync('redeemed');
+      const used = fs.existsSync(path.join(home, 'redeemed'));
       return reply({
         rateLimitsByLimitId: {
           codex: {
@@ -65,7 +74,7 @@ input.on('line', (line) => {
       });
     }
     case 'account/rateLimitResetCredit/consume':
-      if (params.creditId !== 'soon' || !params.idempotencyKey) process.exit(1);
+      if (!managed || params.creditId !== 'soon' || !params.idempotencyKey) process.exit(1);
       fs.writeFileSync('redeemed', params.idempotencyKey, { flag: 'wx' });
       return reply({ outcome: 'reset' });
     default:

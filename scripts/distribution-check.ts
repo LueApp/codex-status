@@ -165,7 +165,9 @@ try {
     return res.json();
   };
   const usage = await api('/api/usage');
-  assert.deepEqual(usage.accounts, []);
+  assert.equal(usage.accounts.length, 1);
+  assert.equal(usage.accounts[0].source, 'machine');
+  assert.equal(usage.accounts[0].canReset, false);
   if (process.platform === 'linux') {
     for (const file of ['widget.py', 'status_client.py', 'install.py'])
       assert.ok(existsSync(join(dir, 'app/native-dist/usage-widget', file)));

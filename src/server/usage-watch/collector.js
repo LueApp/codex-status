@@ -34,8 +34,12 @@ export class Collector {
     this.lastManual = -Infinity;
     this.jobs = new Set();
     this.abort = new AbortController();
-    this.states = config.accounts.map((account) => this.createState(account));
+    this.states = [
+      this.createState({ id: '@machine', alias: 'This PC’s Codex account', source: 'machine' }),
+      ...config.accounts.map((account) => this.createState(account)),
+    ];
     for (const state of this.states) {
+      if (!state.home) continue;
       try {
         const cached = JSON.parse(
           fs.readFileSync(path.join(state.home, 'usage-cache.json'), 'utf8'),
@@ -52,13 +56,14 @@ export class Collector {
     }
   }
   createState(account) {
-    const home = this.stateDir ? accountHome(this.stateDir, account.id) : null;
+    const machine = account.source === 'machine';
+    const home = !machine && this.stateDir ? accountHome(this.stateDir, account.id) : null;
     return {
       ...account,
       home,
       buckets: [],
       resetCredits: null,
-      resetTracker: new ResetTracker(home, this.now),
+      resetTracker: machine ? null : new ResetTracker(home, this.now),
       lastSuccessAt: null,
       lastAttemptAt: null,
       nextPollAt: 0,
@@ -85,7 +90,7 @@ export class Collector {
       if (this.active >= this.config.maxConcurrentAccounts) break;
       if (state.refreshing || state.loginPending || this.paused) continue;
       const creditAt = this.config.autoUseResetCredits
-        ? state.resetTracker.dueAt(state.resetCredits)
+        ? (state.resetTracker?.dueAt(state.resetCredits) ?? Infinity)
         : Infinity;
       const creditDue = creditAt <= now;
       const elapsed = now - (state.lastAttemptAt ?? -Infinity);
@@ -119,7 +124,7 @@ export class Collector {
     try {
       const { buckets, resetCredits } = await this.read(this.config, state.home, this.abort.signal);
       state.resetCredits = resetCredits;
-      state.resetTracker.observe(resetCredits);
+      state.resetTracker?.observe(resetCredits);
       state.buckets = buckets;
       state.lastSuccessAt = this.now();
       state.error = null;
@@ -130,6 +135,7 @@ export class Collector {
       );
       state.resetAttempts = new Set([...state.resetAttempts].filter((key) => validResets.has(key)));
       if (
+        state.resetTracker &&
         (manualReset || this.config.autoUseResetCredits) &&
         !this.stopped &&
         !this.paused &&
@@ -154,7 +160,7 @@ export class Collector {
           state.lastSuccessAt = this.now();
         }
       }
-      if (this.stateDir) {
+      if (state.home) {
         const limits = {
           rateLimitsByLimitId: Object.fromEntries(
             state.buckets.map((b) => [
@@ -192,12 +198,22 @@ export class Collector {
       }
     } catch (error) {
       state.error = Object.hasOwn(ERROR_TEXT, error.kind) ? error.kind : 'refresh_failed';
+      if (
+        state.source === 'machine' &&
+        ['login_required', 'unsupported_auth'].includes(state.error)
+      ) {
+        state.buckets = [];
+        state.resetCredits = null;
+        state.lastSuccessAt = null;
+        state.resetAttempts.clear();
+      }
       state.failures++;
       state.nextPollAt = this.now() + retryDelay(this.config, state.failures, this.random);
       // A known expiring credit deserves another read before a long normal
       // backoff would let it expire. Redemption still requires a fresh success.
       if (
         this.config.autoUseResetCredits &&
+        state.resetTracker &&
         state.resetTracker.dueAt(state.resetCredits) <= this.now()
       )
         state.nextPollAt = Math.min(state.nextPollAt, this.now() + 30);
@@ -210,6 +226,7 @@ export class Collector {
     return (
       !this.paused &&
       !this.stopped &&
+      !!state.resetTracker &&
       !state.refreshing &&
       !state.loginPending &&
       !state.error &&
@@ -257,10 +274,11 @@ export class Collector {
       accounts: this.states.map((s) => ({
         id: s.id,
         alias: s.alias,
+        source: s.source ?? 'managed',
         buckets: s.buckets,
         resetCredits: s.resetCredits,
-        resetActivity: s.resetTracker.data.notice,
-        resetAutomationError: s.resetTracker.error,
+        resetActivity: s.resetTracker?.data.notice ?? null,
+        resetAutomationError: s.resetTracker?.error ?? null,
         lastSuccessAt: s.lastSuccessAt,
         lastAttemptAt: s.lastAttemptAt,
         nextPollAt: s.nextPollAt,
@@ -271,7 +289,12 @@ export class Collector {
           s.lastSuccessAt === null ||
           !!s.error ||
           now - s.lastSuccessAt >= this.config.staleAfterSeconds,
-        message: s.error ? ERROR_TEXT[s.error] : null,
+        message:
+          s.source === 'machine' && ['login_required', 'unsupported_auth'].includes(s.error)
+            ? 'Run codex login on this PC and sign in with ChatGPT. Usage will appear automatically.'
+            : s.error
+              ? ERROR_TEXT[s.error]
+              : null,
       })),
     };
   }

@@ -14,6 +14,9 @@ const dir = mkdtempSync(join(tmpdir(), 'codex-browser-'));
 const password = randomUUID();
 const usageDirectory = join(dir, 'usage');
 mkdirSync(usageDirectory);
+process.env.CODEX_HOME = join(dir, 'cli-profile');
+mkdirSync(process.env.CODEX_HOME);
+writeFileSync(join(process.env.CODEX_HOME, 'signed-in'), 'chatgpt');
 writeFileSync(
   join(usageDirectory, 'config.json'),
   JSON.stringify({ codexBin: resolve('tests/fixtures/usage-codex.cjs') }),
@@ -262,6 +265,9 @@ try {
   await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
   await page.getByRole('button', { name: 'Usage', exact: true }).click();
   const usage = page.locator('.usage-page:visible');
+  const machineAccount = usage.locator('article').filter({ hasText: 'This PC’s Codex account' });
+  await expect(machineAccount).toContainText('28% left');
+  await expect(machineAccount.getByRole('button')).toHaveCount(0);
   await expect(usage.getByRole('heading', { name: 'Existing account' })).toBeVisible();
   await expect(usage).toContainText('Stale reading');
   await expect(usage).toContainText('58% left');
@@ -276,7 +282,7 @@ try {
     true,
   );
   await page.setViewportSize({ width: 1440, height: 1050 });
-  await usage.getByLabel('Account name', { exact: true }).fill('New account');
+  await usage.getByLabel('Additional account name', { exact: true }).fill('New account');
   await usage.getByRole('button', { name: 'Add account' }).click();
   const newAccount = usage
     .locator('article')

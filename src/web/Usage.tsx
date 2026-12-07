@@ -174,7 +174,7 @@ function Preferences({
             name="autoUseResetCredits"
             defaultChecked={settings.autoUseResetCredits}
           />{' '}
-          Automatically use eligible reset chances five minutes before expiry
+          Automatically use eligible reset chances for added accounts five minutes before expiry
         </label>
         <button disabled={busy}>Save settings</button>
       </form>
@@ -389,7 +389,7 @@ export function Usage({ manage }: { manage: boolean }) {
                 }}
               >
                 <label>
-                  Account name{' '}
+                  Additional account name{' '}
                   <input
                     value={alias}
                     onChange={(e) => setAlias(e.target.value)}
@@ -463,7 +463,7 @@ export function Usage({ manage }: { manage: boolean }) {
                     low={state.settings.lowAllowancePercent}
                     now={state.serverTime}
                   />
-                  {controls && (
+                  {controls && account.source !== 'machine' && (
                     <AccountControls
                       key={account.alias}
                       account={account}

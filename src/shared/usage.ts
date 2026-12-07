@@ -7,6 +7,7 @@ export interface UsageWindow {
 export interface UsageAccount {
   id: string;
   alias: string;
+  source?: 'machine' | 'managed';
   buckets: {
     id: string;
     name: string;
