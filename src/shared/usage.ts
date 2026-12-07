@@ -49,6 +49,7 @@ export interface UsageSnapshot {
   serverTime: number;
   manualAvailableAt: number;
   settings: UsageSettings;
+  desktopWidget?: boolean;
   login?: UsageLogin;
   watch: {
     port: number | null;

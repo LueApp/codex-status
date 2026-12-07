@@ -6,11 +6,19 @@ Target website: **https://codex-status.lue-app.com**. Cloudflare deployment is c
 
 ## Account usage
 
-Open **Usage** on a connected machine to see Codex subscription allowance, reset times, and earned reset chances for each ChatGPT account. Existing Codex Usage Watch accounts appear automatically from their saved readings in the standard XDG configuration and data directories. Their settings, sign-in, and desktop widgets remain in Usage Watch. A saved reading includes its timestamp and becomes stale after the watcher's configured threshold.
+On a Linux PC with a systemd user session, Node.js 24.15+ (24.x), and a signed-in Codex CLI:
 
-To monitor accounts directly in Codex Status, choose **Add account**, then **Sign in**, and enter the device code at the ChatGPT verification page. The installed service runs the polling engine adapted from [Codex Usage Watch](https://github.com/LueApp/codex-usage-watch) and keeps its own private account homes, quota caches, settings, and reset journals in the `usage/` directory beside the dashboard database. It starts polling configured accounts at service startup and keeps the last successful reading when Codex is unavailable. Removing an account retains its private login files on that machine.
+1. Open [Codex Status](https://codex-status.lue-app.com) on that PC. Choose **Install with web2local** and approve the installer, or choose **Download installer**, run `bash ~/Downloads/codex-status-install.sh`, and leave the tab open until it connects.
+2. To track subscription allowance, open **Usage → Codex Status accounts**. Enter an account name such as “Personal”, choose **Add account**, then **Sign in**. Open the ChatGPT verification page, check which account is selected, and enter the displayed device code. Repeat for any other subscriptions.
+3. Wait for the first reading. Each card shows the remaining percentage and reset time for every quota window Codex reports. A stale card shows the time of the last successful reading. The service refreshes every three minutes by default, including while the browser is closed.
+4. Use **Polling and reset settings** to change the interval or low-allowance warning. **Use reset** asks for confirmation before spending an eligible reset chance. Automatic use five minutes before expiry is opt-in for newly configured installations.
+5. For a floating Linux monitor, open **Linux desktop mini ball → Enable mini ball** on a direct connection to the installed service. It requires a graphical session and Python 3 with PyQt6. Hover to see quotas, drag the ball to reposition it, or pin the panel. It can refresh usage, use an eligible reset, and show desktop expiry reminders. **Disable mini ball** turns off the viewer and its autostart. Account polling continues.
 
-Machine operators can adjust polling, pause reads, use a reset chance, or opt into automatically using eligible resets five minutes before expiry. Automatic use starts disabled for Status-managed accounts. Through the paired-PC relay, **Usage** shows readings for each supported PC. Use a direct connection to manage accounts or resets. Monitoring is available on installations with local execution enabled and a Codex CLI supporting account rate limits.
+For everyday work, choose **+ New task** to start a run, **Overview** to follow its progress, and **Sessions** to reopen a conversation. Runs use the machine’s regular Codex CLI login. Each Usage account has its own sign-in for monitoring.
+
+Codex Status owns sign-in, quota polling, reset handling, and settings for the accounts you add. It keeps their private homes, caches, and reset journals in `usage/` beside its dashboard database. Removing an account from monitoring retains its saved login on the PC. The Linux mini ball uses the machine’s authenticated Status API. Paired PCs show their readings through **Usage**; account changes and widget setup use a direct connection.
+
+A separate **Usage Watch accounts** section appears only if a previous installation is detected. Those cards display saved readings from that installation. Confirm a fresh reading under **Codex Status accounts** before uninstalling a previous watcher.
 
 ## How it works
 

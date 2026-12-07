@@ -9,6 +9,7 @@ import { existingReadings, watchPaths } from './usage-watch/existing.js';
 
 export interface UsageConfig {
   directory: string;
+  configureWidget?: (action: 'enable' | 'disable') => Promise<{ ok: boolean; message: string }>;
   watch?: ReturnType<typeof watchPaths>;
 }
 
@@ -20,6 +21,10 @@ export function usageRoutes(
     isRemote: (req: FastifyRequest) => boolean;
   },
 ) {
+  const canUseWidget = (req: FastifyRequest) =>
+    !!options.configureWidget &&
+    !auth.isRemote(req) &&
+    ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.ip);
   const file = join(options.directory, 'config.json');
   function start() {
     let input = {};
@@ -72,11 +77,23 @@ export function usageRoutes(
       return {
         ...state,
         settings: control.settings(),
+        desktopWidget: canUseWidget(req),
         login: auth.isRemote(req) ? undefined : control.loginStatus(),
         watch: await existingReadings(options.watch ?? watchPaths(), state.serverTime),
       };
     });
     const post = { bodyLimit: 4096 };
+    routes.post('/api/usage/widget', post, async (req, reply) => {
+      if (!canUseWidget(req) || !options.configureWidget)
+        return reply
+          .code(403)
+          .send({ error: 'Use a direct connection to the installed Linux service.' });
+      const { action } = z.strictObject({ action: z.enum(['enable', 'disable']) }).parse(req.body);
+      const result = await options.configureWidget(action);
+      return result.ok
+        ? { message: result.message }
+        : reply.code(409).send({ error: result.message });
+    });
     routes.post('/api/usage/refresh', post, async (_req, reply) => {
       const result = running().collector.manualRefresh();
       if (!result.accepted)

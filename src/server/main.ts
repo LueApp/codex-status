@@ -1,4 +1,5 @@
 import { resolve, dirname } from 'node:path';
+import { installedUsageWidget } from './usage-widget.js';
 import { buildApp } from './app.js';
 import { seedDemo, demoHeartbeat } from './demo-data.js';
 
@@ -48,7 +49,10 @@ const { app, store } = await buildApp({
   pairingPath: process.env.PAIRING_PATH,
   usage:
     process.env.EXECUTION_ENABLED === '1'
-      ? { directory: resolve(dirname(process.env.DB_PATH ?? './data/dashboard.sqlite'), 'usage') }
+      ? {
+          directory: resolve(dirname(process.env.DB_PATH ?? './data/dashboard.sqlite'), 'usage'),
+          configureWidget: mode === 'local' ? installedUsageWidget() : undefined,
+        }
       : undefined,
   execution: {
     enabled: process.env.EXECUTION_ENABLED === '1',

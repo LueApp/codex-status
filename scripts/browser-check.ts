@@ -41,7 +41,14 @@ const { app, store } = await buildApp({
   collectors: { test: randomUUID() },
   dbPath: join(dir, 'test.sqlite'),
   webRoot: resolve('web-dist'),
-  usage: { directory: usageDirectory, watch },
+  usage: {
+    directory: usageDirectory,
+    watch,
+    configureWidget: async (action) => ({
+      ok: true,
+      message: action === 'enable' ? 'Fixture widget connected.' : 'Fixture widget disabled.',
+    }),
+  },
 });
 seedDemo(store);
 const previewId = 'd0000000-0000-4000-8000-000000000001';
@@ -258,6 +265,12 @@ try {
   await expect(usage.getByRole('heading', { name: 'Existing account' })).toBeVisible();
   await expect(usage).toContainText('Stale reading');
   await expect(usage).toContainText('58% left');
+  await usage.getByText('Linux desktop mini ball', { exact: true }).click();
+  await usage.getByRole('button', { name: 'Enable mini ball' }).click();
+  await expect(usage).toContainText('Fixture widget connected.');
+  await usage.getByRole('button', { name: 'Disable mini ball' }).click();
+  await expect(usage).toContainText('Fixture widget disabled.');
+  await usage.getByText('Linux desktop mini ball', { exact: true }).click();
   await page.setViewportSize({ width: 320, height: 790 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,

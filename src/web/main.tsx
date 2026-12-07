@@ -51,8 +51,7 @@ function focusReadingEnabled() {
 function App() {
   const [allPCs, setAllPCs] = useState(
     () =>
-      accountOverviewSelected() ||
-      !!selectedRemoteMachine() ||
+      (location.hash !== '#usage' && (accountOverviewSelected() || !!selectedRemoteMachine())) ||
       location.hash === '#all-pcs' ||
       /^#pc=[a-f0-9]{32}$/.test(location.hash),
   );
@@ -87,7 +86,7 @@ function App() {
   const offset = useRef(0);
   const observation = useRef({ server: 0, received: 0 });
   const [view, setView] = useState('active');
-  const [section, setSection] = useState('tasks');
+  const [section, setSection] = useState(() => (location.hash === '#usage' ? 'usage' : 'tasks'));
   const [query, setQuery] = useState('');
   const [machine, setMachine] = useState('all');
   const [taskLocation, setTaskLocation] = useState('');
@@ -319,7 +318,13 @@ function App() {
     previousTarget.current = target();
     setMatchedLocalName(undefined);
     window.scrollTo(0, 0);
-    setSection(remoteSetup ? 'machines' : 'tasks');
+    setSection(
+      remoteSetup
+        ? 'machines'
+        : location.hash === '#usage' && next.canViewUsage
+          ? 'usage'
+          : 'tasks',
+    );
     setView('active');
     setQuery('');
     setMachine('all');

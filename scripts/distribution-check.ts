@@ -166,6 +166,15 @@ try {
   };
   const usage = await api('/api/usage');
   assert.deepEqual(usage.accounts, []);
+  if (process.platform === 'linux') {
+    for (const file of ['widget.py', 'status_client.py', 'install.py'])
+      assert.ok(existsSync(join(dir, 'app/native-dist/usage-widget', file)));
+    assert.equal(
+      usage.desktopWidget,
+      false,
+      'An isolated install must not control the user’s default desktop service',
+    );
+  }
   assert.deepEqual(usage.watch.accounts, []);
   assert.equal(usage.settings.autoUseResetCredits, false);
   const participants = [

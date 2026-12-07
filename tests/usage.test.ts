@@ -97,7 +97,13 @@ test('authenticated usage API supports device login, quota reads, confirmed rese
   assert.equal((await call('', undefined, viewer)).statusCode, 403);
   assert.equal((await call('/accounts', { alias: 'denied' }, viewer)).statusCode, 403);
   assert.equal(allowedRemoteRequest('GET', '/api/usage'), true);
-  for (const path of ['/api/usage/login', '/api/usage/reset', '/api/usage/settings'])
+  assert.equal((await call('/widget', { action: 'enable' })).statusCode, 403);
+  for (const path of [
+    '/api/usage/login',
+    '/api/usage/reset',
+    '/api/usage/settings',
+    '/api/usage/widget',
+  ])
     for (const method of ['POST', 'GET']) assert.equal(allowedRemoteRequest(method, path), false);
   async function state() {
     const response = await call('');

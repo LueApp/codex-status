@@ -254,6 +254,7 @@ export function Usage({ manage }: { manage: boolean }) {
   const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [widgetMessage, setWidgetMessage] = useState('');
   const [alias, setAlias] = useState('');
   useEffect(() => {
     const abort = new AbortController();
@@ -305,6 +306,27 @@ export function Usage({ manage }: { manage: boolean }) {
       setRevision((value) => value + 1);
     }
   };
+  async function configureWidget(action: 'enable' | 'disable') {
+    setBusy(true);
+    setWidgetMessage(
+      action === 'enable'
+        ? 'Opening the mini ball on the service machine…'
+        : 'Closing the mini ball…',
+    );
+    try {
+      const result = await api<{ message: string }>('/api/usage/widget', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+        signal: AbortSignal.timeout(30000),
+      });
+      setWidgetMessage(result.message);
+    } catch (error) {
+      setWidgetMessage((error as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   const login = state?.login;
   const loginActive = !!login && ['starting', 'pending'].includes(login.status);
   const controls = manage && !readError;
@@ -453,6 +475,24 @@ export function Usage({ manage }: { manage: boolean }) {
                 </article>
               ))}
             </div>
+            {controls && state.desktopWidget && (
+              <details className="usage-settings">
+                <summary>Linux desktop mini ball</summary>
+                <p>
+                  Show account allowances and reset reminders on this machine’s desktop. Requires
+                  PyQt6.
+                </p>
+                <div className="usage-controls">
+                  <button disabled={busy} onClick={() => void configureWidget('enable')}>
+                    Enable mini ball
+                  </button>
+                  <button disabled={busy} onClick={() => void configureWidget('disable')}>
+                    Disable mini ball
+                  </button>
+                </div>
+                {widgetMessage && <p role="status">{widgetMessage}</p>}
+              </details>
+            )}
             {controls && (
               <Preferences
                 key={JSON.stringify(state.settings)}
