@@ -1,3 +1,4 @@
+import { usageRoutes, type UsageConfig } from './usage-routes.js';
 import { Coordination, CoordinationError } from './coordination.js';
 import { coordinationRoutes } from './coordination-routes.js';
 import Fastify from 'fastify';
@@ -58,6 +59,7 @@ export interface AppConfig extends AuthConfig {
   pairingPath?: string;
   execution?: ExecutionConfig;
   clipboard?: ClipboardReader;
+  usage?: UsageConfig;
 }
 export async function buildApp(config: AppConfig) {
   const sessionCookie = (token: string) =>
@@ -253,10 +255,13 @@ export async function buildApp(config: AppConfig) {
     () => (app.server.address() as { port?: number } | null)?.port ?? 4310,
   );
   previewRoutes(app, auth, previews);
+  if (config.usage) usageRoutes(app, config.usage, auth);
   app.get('/api/auth', async (req) => ({
     version: serviceVersion,
     authenticated: await auth.viewer(req),
     mode: config.mode,
+    canViewUsage: !!config.usage && (await auth.operator(req)),
+    canManageUsage: !!config.usage && !auth.isRemote(req) && (await auth.operator(req)),
     canExecute: !!config.execution?.enabled && (await auth.operator(req)),
     canConfigureModels: !!config.execution?.enabled && (await auth.operator(req)),
     canBrowseDirectories: !!config.execution?.enabled && (await auth.operator(req)),

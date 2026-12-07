@@ -1,5 +1,5 @@
 import { chromium, expect, type Locator } from '@playwright/test';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -12,6 +12,28 @@ import { preferenceFormula, qpFormula } from '../tests/fixtures/math.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'codex-browser-'));
 const password = randomUUID();
+const usageDirectory = join(dir, 'usage');
+mkdirSync(usageDirectory);
+writeFileSync(
+  join(usageDirectory, 'config.json'),
+  JSON.stringify({ codexBin: resolve('tests/fixtures/usage-codex.cjs') }),
+);
+const watch = { config: join(dir, 'watch.json'), data: join(dir, 'watch-accounts') };
+mkdirSync(join(watch.data, 'legacy'), { recursive: true });
+writeFileSync(
+  watch.config,
+  JSON.stringify({ accounts: [{ id: 'legacy', alias: 'Existing account' }] }),
+);
+writeFileSync(
+  join(watch.data, 'legacy', 'usage-cache.json'),
+  JSON.stringify({
+    lastSuccessAt: Date.now() / 1000 - 480,
+    limits: {
+      rateLimits: { limitName: 'Codex', primary: { usedPercent: 42, windowDurationMins: 90 } },
+    },
+    resetCredits: { availableCount: 2 },
+  }),
+);
 const { app, store } = await buildApp({
   mode: 'local',
   viewerPassword: password,
@@ -19,6 +41,7 @@ const { app, store } = await buildApp({
   collectors: { test: randomUUID() },
   dbPath: join(dir, 'test.sqlite'),
   webRoot: resolve('web-dist'),
+  usage: { directory: usageDirectory, watch },
 });
 seedDemo(store);
 const previewId = 'd0000000-0000-4000-8000-000000000001';
@@ -230,6 +253,33 @@ try {
   await page.getByLabel('Dashboard password').fill(password);
   await page.getByRole('button', { name: 'Open dashboard' }).click();
   await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
+  await page.getByRole('button', { name: 'Usage', exact: true }).click();
+  const usage = page.locator('.usage-page:visible');
+  await expect(usage.getByRole('heading', { name: 'Existing account' })).toBeVisible();
+  await expect(usage).toContainText('Stale reading');
+  await expect(usage).toContainText('58% left');
+  await page.setViewportSize({ width: 320, height: 790 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await page.setViewportSize({ width: 1440, height: 1050 });
+  await usage.getByLabel('Account name', { exact: true }).fill('New account');
+  await usage.getByRole('button', { name: 'Add account' }).click();
+  const newAccount = usage
+    .locator('article')
+    .filter({ has: page.getByRole('heading', { name: 'New account', exact: true }) });
+  await expect(newAccount).toBeVisible();
+  await usage.getByRole('button', { name: 'Pause polling' }).click();
+  await expect(usage).toContainText('Codex Status polling is paused.');
+  await newAccount.getByRole('button', { name: 'Sign in' }).click();
+  await expect(usage.getByText('FIXTURE-CODE')).toBeVisible();
+  await usage.getByRole('button', { name: 'Cancel sign-in' }).click();
+  await expect(usage.getByText('FIXTURE-CODE')).toHaveCount(0);
+  await newAccount.getByText('Manage account', { exact: true }).click();
+  await newAccount.getByRole('button', { name: 'Remove', exact: true }).click();
+  await newAccount.getByRole('button', { name: 'Confirm remove' }).click();
+  await expect(newAccount).toHaveCount(0);
+  await page.getByRole('button', { name: /^Overview/ }).click();
   await page.getByText('Reading preferences', { exact: true }).click();
   const focusReading = page.getByRole('checkbox', { name: 'Focus reading for responses' });
   await expect(focusReading).toBeChecked();

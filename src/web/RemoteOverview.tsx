@@ -17,6 +17,7 @@ import { localMachineAddresses } from './local-machines.js';
 import { GroupedTasks, withGroupContext } from './GroupedTasks.js';
 import { Icon, TaskCard, TaskDetail } from './TaskViews.js';
 import { RunForm, taskResumeTarget, type ResumeTarget } from './RunForm.js';
+import { Usage } from './Usage.js';
 import { Sessions } from './Sessions.js';
 import { LocationPicker } from './LocationPicker.js';
 import { DesktopNotifications } from './DesktopNotifications.js';
@@ -465,6 +466,15 @@ export function RemoteOverview({
             </svg>
             Sessions
           </button>
+          {machines.some((machine) => machine.auth?.canViewUsage) && (
+            <button
+              title="Usage"
+              className={section === 'usage' ? 'nav-active' : ''}
+              onClick={() => setSection('usage')}
+            >
+              <Icon name="pulse" size={18} /> Usage
+            </button>
+          )}
           <button onClick={onManage}>
             <svg
               width="18"
@@ -491,7 +501,7 @@ export function RemoteOverview({
               machines={machines}
             />
             <span>/</span>
-            {section === 'tasks' ? 'Overview' : 'Sessions'}
+            {section === 'tasks' ? 'Overview' : section === 'usage' ? 'Usage' : 'Sessions'}
           </div>
           <span
             className={`feed-status ${overview && !error ? 'polling' : 'reconnecting'}`}
@@ -540,10 +550,16 @@ export function RemoteOverview({
                 {machineFilter === 'all'
                   ? section === 'tasks'
                     ? 'Your work, across PCs.'
-                    : 'Your sessions, across PCs.'
-                  : `${workspaceName} · ${section === 'tasks' ? 'Overview' : 'Sessions'}`}
+                    : section === 'usage'
+                      ? 'Account usage across PCs'
+                      : 'Your sessions, across PCs.'
+                  : `${workspaceName} · ${section === 'tasks' ? 'Overview' : section === 'usage' ? 'Usage' : 'Sessions'}`}
               </h1>
-              <p>Work with sessions from every PC here. Each action stays on its session’s PC.</p>
+              <p>
+                {section === 'usage'
+                  ? 'Subscription allowance and reset times reported by each machine.'
+                  : 'Work with sessions from every PC here. Each action stays on its session’s PC.'}
+              </p>
             </div>
             {machineFilter !== 'all' &&
               machines.find((machine) => machine.id === machineFilter)?.auth?.canExecute && (
@@ -816,6 +832,26 @@ export function RemoteOverview({
               )}
             </>
           </Activity>
+          {section === 'usage' &&
+            machines
+              .filter((machine) => machineFilter === 'all' || machine.id === machineFilter)
+              .map((machine) => (
+                <section key={machine.id} className="account-sessions">
+                  <h2>{machine.name}</h2>
+                  {machine.auth?.canViewUsage && clientFor(machine).isAvailable() ? (
+                    <ApiProvider
+                      key={overview!.user.id + clientFor(machine).connectionScope()}
+                      value={clientFor(machine)}
+                    >
+                      <Usage manage={!!machine.auth.canManageUsage} />
+                    </ApiProvider>
+                  ) : (
+                    <p className="muted">
+                      {machine.error ?? 'Usage monitoring is unavailable on this PC.'}
+                    </p>
+                  )}
+                </section>
+              ))}
           <Activity mode={section === 'sessions' ? 'visible' : 'hidden'}>
             {machines.map((machine) => (
               <Activity

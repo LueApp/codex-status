@@ -242,6 +242,8 @@ export interface AuthState {
   mode: string;
   version?: string;
   canExecute?: boolean;
+  canViewUsage?: boolean;
+  canManageUsage?: boolean;
   canConfigureModels?: boolean;
   canBrowseDirectories?: boolean;
   canSkipGitRepoCheck?: boolean;

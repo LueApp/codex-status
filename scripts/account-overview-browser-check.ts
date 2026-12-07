@@ -20,6 +20,10 @@ const errors: string[] = [];
 try {
   for (const name of ['PC A', 'PC B']) {
     const pc = await buildApp({
+      usage: {
+        directory: join(dir, name, 'usage'),
+        watch: { config: join(dir, name, 'watch.json'), data: join(dir, name, 'accounts') },
+      },
       dbPath: ':memory:',
       mode: 'local',
       viewerPassword: randomUUID(),
@@ -114,6 +118,12 @@ try {
   await expect(badge).toHaveText('Collector online');
   await expect(isolated.getByRole('button', { name: /Manage enrollment/ })).toHaveCount(0);
   expect(counts[1]).toBe(0);
+  await isolated.getByRole('button', { name: 'Usage', exact: true }).click();
+  await expect(
+    isolated.getByText('Use a direct machine connection to add accounts.'),
+  ).toBeVisible();
+  await expect(isolated.getByRole('button', { name: 'Add account' })).toHaveCount(0);
+  await isolated.getByRole('button', { name: /^Overview/ }).click();
   const singleReads = counts[0];
   await isolated.getByRole('combobox', { name: 'Workspace', exact: true }).selectOption('all');
   await expect(isolated.locator('.feed-status:visible')).toContainText('PC B transfer limit.');

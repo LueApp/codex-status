@@ -20,6 +20,7 @@ export function allowedRemoteRequest(method: string, path: string) {
         '/api/events',
         '/api/executions',
         '/api/sessions',
+        '/api/usage',
       ].includes(pathname)
     )
       return true;

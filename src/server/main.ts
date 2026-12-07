@@ -1,4 +1,4 @@
-import { resolve } from 'node:path';
+import { resolve, dirname } from 'node:path';
 import { buildApp } from './app.js';
 import { seedDemo, demoHeartbeat } from './demo-data.js';
 
@@ -46,6 +46,10 @@ const { app, store } = await buildApp({
   allowedHosts: JSON.parse(process.env.ALLOWED_HOSTS ?? '[]'),
   operatorEmails: JSON.parse(process.env.OPERATOR_EMAILS ?? '[]'),
   pairingPath: process.env.PAIRING_PATH,
+  usage:
+    process.env.EXECUTION_ENABLED === '1'
+      ? { directory: resolve(dirname(process.env.DB_PATH ?? './data/dashboard.sqlite'), 'usage') }
+      : undefined,
   execution: {
     enabled: process.env.EXECUTION_ENABLED === '1',
     maxConcurrentRuns:

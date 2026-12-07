@@ -31,6 +31,7 @@ import { accountApi, accountOverviewSelected, selectAccountOverview } from './re
 import { ApiProvider } from './ApiContext.js';
 import { WorkspaceSwitcher, type WorkspaceNavigation } from './WorkspaceSwitcher.js';
 import { RunForm, taskResumeTarget, type ResumeTarget } from './RunForm.js';
+import { Usage } from './Usage.js';
 import { Sessions } from './Sessions.js';
 import { LocationPicker } from './LocationPicker.js';
 import { followUpAction, isOpenTask, reviewAction } from './task-actions.js';
@@ -548,11 +549,13 @@ function App() {
                 {[
                   ['tasks', 'grid', 'Overview'],
                   ['sessions', 'terminal', 'Sessions'],
+                  ...(auth.canViewUsage ? [['usage', 'pulse', 'Usage']] : []),
                   ['machines', 'machine', 'Machines'],
                   ['guide', 'book', 'Connection guide'],
                 ].map(([key, icon, label]) => (
                   <button
                     key={key}
+                    title={label}
                     className={section === key ? 'nav-active' : ''}
                     onClick={() => setSection(key)}
                   >
@@ -596,7 +599,9 @@ function App() {
                         ? 'Machines'
                         : section === 'sessions'
                           ? 'Sessions'
-                          : 'Connection guide'}
+                          : section === 'usage'
+                            ? 'Usage'
+                            : 'Connection guide'}
                   </strong>
                 </div>
                 <span className={`feed-status ${feed}`} role="status">
@@ -675,7 +680,9 @@ function App() {
                           ? 'Every machine, connected.'
                           : section === 'sessions'
                             ? 'All your Codex sessions.'
-                            : 'Bring your tasks into view.'}
+                            : section === 'usage'
+                              ? 'Account usage'
+                              : 'Bring your tasks into view.'}
                     </h1>
                     <p>
                       {section === 'tasks'
@@ -684,7 +691,9 @@ function App() {
                           ? 'Collector connectivity is independent of task activity.'
                           : section === 'sessions'
                             ? 'Browse saved conversations across every connected machine.'
-                            : 'Launch locally. Follow along from anywhere.'}
+                            : section === 'usage'
+                              ? 'Subscription allowance and reset times on this machine.'
+                              : 'Launch locally. Follow along from anywhere.'}
                     </p>
                   </div>
                   {(auth.canExecute || (section === 'tasks' && auth.canCoordinate)) && (
@@ -970,6 +979,9 @@ function App() {
                     }}
                   />
                 </Activity>
+                {section === 'usage' && auth.canViewUsage && (
+                  <Usage key={displayClient.connectionScope()} manage={!!auth.canManageUsage} />
+                )}
                 {section === 'machines' ? (
                   <div className="machine-grid">
                     {auth.canCoordinate && (

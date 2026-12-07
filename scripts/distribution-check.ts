@@ -164,6 +164,10 @@ try {
     assert.equal(res.status, 200);
     return res.json();
   };
+  const usage = await api('/api/usage');
+  assert.deepEqual(usage.accounts, []);
+  assert.deepEqual(usage.watch.accounts, []);
+  assert.equal(usage.settings.autoUseResetCredits, false);
   const participants = [
     { thread: randomUUID(), role: 'coordinator' },
     { thread: randomUUID(), role: 'worker' },

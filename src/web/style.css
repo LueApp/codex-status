@@ -3230,3 +3230,128 @@ pre.command {
 .native-workers .worker-status:is([data-state="waitingForInput"], [data-state="waitingForApproval"], [data-state="interrupted"]) { background: #f7e9cf; color: #644414; }
 .native-workers .worker-status[data-state="failed"] { background: #f5dfdc; color: #702b24; }
 .native-workers .worker-estimate { font-size: 13px; }
+
+@media (max-width: 380px) {
+  .sidebar .brand,
+  .sidebar .brand-light {
+    font-size: 0;
+    gap: 0;
+    margin: 0;
+  }
+  .sidebar .brand-mark {
+    margin: 0;
+  }
+}
+.usage-credits small { display: block; }
+.usage-page section + section {
+  margin-top: 2rem;
+}
+.usage-page h2 {
+  font-size: 1.25rem;
+}
+.usage-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 14px;
+  align-items: start;
+}
+.usage-grid h3,
+.usage-grid h4 {
+  margin: 0 0 0.4rem;
+  overflow-wrap: anywhere;
+}
+.usage-grid header span,
+.usage-grid small {
+  font-size: 0.82rem;
+}
+.usage-bucket,
+.usage-credits,
+.usage-settings {
+  margin-top: 1rem;
+  border-top: 1px solid var(--line, #dededb);
+  padding-top: 0.8rem;
+}
+.usage-bucket h4 small {
+  display: inline;
+  margin-left: 0.4rem;
+  font-weight: 400;
+}
+.usage-window {
+  margin: 0.75rem 0;
+}
+.usage-window div {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.usage-window progress {
+  display: block;
+  width: 100%;
+  height: 0.55rem;
+  margin: 0.4rem 0;
+  accent-color: var(--accent, #387364);
+}
+.usage-page button,
+.usage-settings summary,
+.usage-controls summary {
+  cursor: pointer;
+}
+.usage-page button {
+  border: 1px solid var(--line, #dededb);
+  border-radius: 6px;
+  padding: 0.4rem 0.7rem;
+  background: white;
+  color: inherit;
+  font: inherit;
+}
+.usage-page button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.usage-page input:not([type="checkbox"]) {
+  max-width: 100%;
+  border: 1px solid var(--line, #dededb);
+  border-radius: 5px;
+  padding: 0.4rem;
+  font: inherit;
+}
+.usage-add,
+.usage-controls,
+.usage-controls form,
+.usage-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.7rem 0;
+}
+.usage-controls details {
+  flex-basis: 100%;
+}
+.usage-login {
+  margin: 1rem 0;
+  padding: 1rem;
+  background: #f2f6ef;
+  border-radius: 0.5rem;
+}
+.usage-login button {
+  margin-left: 0.5rem;
+}
+.usage-settings form {
+  display: grid;
+  gap: 0.8rem;
+  max-width: 32rem;
+  margin: 1rem 0;
+}
+.usage-settings label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.usage-settings input[type="number"] {
+  width: 7rem;
+}
+.usage-settings .usage-check {
+  justify-content: flex-start;
+}

@@ -4,6 +4,14 @@ A public introduction and installer that becomes your private Codex dashboard wh
 
 Target website: **https://codex-status.lue-app.com**. Cloudflare deployment is configured by the owner in its dashboard; this repository does not deploy itself.
 
+## Account usage
+
+Open **Usage** on a connected machine to see Codex subscription allowance, reset times, and earned reset chances for each ChatGPT account. Existing Codex Usage Watch accounts appear automatically from their saved readings in the standard XDG configuration and data directories. Their settings, sign-in, and desktop widgets remain in Usage Watch. A saved reading includes its timestamp and becomes stale after the watcher's configured threshold.
+
+To monitor accounts directly in Codex Status, choose **Add account**, then **Sign in**, and enter the device code at the ChatGPT verification page. The installed service runs the polling engine adapted from [Codex Usage Watch](https://github.com/LueApp/codex-usage-watch) and keeps its own private account homes, quota caches, settings, and reset journals in the `usage/` directory beside the dashboard database. It starts polling configured accounts at service startup and keeps the last successful reading when Codex is unavailable. Removing an account retains its private login files on that machine.
+
+Machine operators can adjust polling, pause reads, use a reset chance, or opt into automatically using eligible resets five minutes before expiry. Automatic use starts disabled for Status-managed accounts. Through the paired-PC relay, **Usage** shows readings for each supported PC. Use a direct connection to manage accounts or resets. Monitoring is available on installations with local execution enabled and a Codex CLI supporting account rate limits.
+
 ## How it works
 
 1. Open the website. With web2local running on the Codex machine, click **Install with web2local** or **Start / connect existing service** and approve the native dialogs.
