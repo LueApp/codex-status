@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 
-const [origin, expectedPort, expectedDevice] = process.argv.slice(2);
+const [origin, expectedPort, expectedDevice, expectedVersion] = process.argv.slice(2);
 const root = process.env.CODEX_STATUS_INSTALL_ROOT;
 const config = root ? join(root, 'config') : join(homedir(), '.config/codex-status');
 const app = root ? join(root, 'app') : join(homedir(), '.local/lib/codex-status');
@@ -28,6 +28,15 @@ try {
   if (expectedPort && String(service.PORT || 4310) !== expectedPort)
     throw new Error('The selected port does not match the installed service on this PC.');
   const db = lockDatabase(service.DB_PATH);
+  if (expectedVersion) {
+    const { newerVersion } = await import('../dist/shared/service-version.js');
+    const installed = JSON.parse(readFileSync(join(app, 'package.json'), 'utf8')).version;
+    const staged = JSON.parse(
+      readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+    ).version;
+    if (staged !== expectedVersion || !newerVersion(staged, installed))
+      throw new Error('The published or installed version changed. Check for updates again.');
+  }
   if (
     expectedDevice &&
     !db

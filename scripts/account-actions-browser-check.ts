@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import packageJson from '../package.json' with { type: 'json' };
 import type { GroupView } from '../src/shared/coordination.js';
+import type { ServiceUpdateReceipt } from '../src/shared/service-version.js';
 import { execFile, execFileSync } from 'node:child_process';
 import { buildApp, type AppConfig } from '../src/server/app.js';
 import { Spool } from '../src/collector/spool.js';
@@ -42,6 +43,9 @@ const pcs: {
 const summaryKey = join(dir, 'summary-key');
 writeFileSync(summaryKey, 'fixture-key', { mode: 0o600 });
 const summaryCalls: string[] = [];
+const relayUpdates: { name: string; id: string; version: string }[] = [];
+let relayReceipt: ServiceUpdateReceipt | null = null;
+let remoteVersion = '0.24.0';
 let ticks = 0;
 const collector = setInterval(() => {
   for (const { pc, spool } of pcs) {
@@ -67,6 +71,21 @@ try {
       viewerPassword: randomUUID(),
       sessionSecret: randomUUID(),
       collectors: { local: token },
+      serviceUpdater: {
+        status: () => relayReceipt,
+        async start(identity, version) {
+          relayUpdates.push({ name, id: identity.id, version });
+          relayReceipt =
+            relayUpdates.length === 1
+              ? {
+                  version,
+                  state: 'failed',
+                  message: 'Finish active runs on this PC before updating.',
+                }
+              : { version, state: 'installing' };
+          return relayReceipt;
+        },
+      },
       runSummary: {
         keyFile: summaryKey,
         model: 'fixture',
@@ -202,7 +221,7 @@ try {
   );
   await page.route(`${relay.origin}/remote/machines/${b.id}/api/health`, (route) =>
     route.fulfill({
-      json: { service: 'codex-status', version: '0.24.0' },
+      json: { service: 'codex-status', version: remoteVersion },
     }),
   );
   await page.route('http://127.0.0.1:7878/**', async (route) => {
@@ -281,6 +300,10 @@ try {
   await officeUpdates.getByRole('checkbox').check();
   await expect(officeUpdates.getByRole('button', { name: 'Update with web2local' })).toBeDisabled();
   await expect(remoteUpdates.getByRole('button', { name: 'Update with web2local' })).toHaveCount(0);
+  const relayInstall = remoteUpdates.getByRole('button', {
+    name: `Install ${packageJson.version} on PC B`,
+  });
+  await expect(relayInstall).toBeDisabled();
   await expect(remoteUpdates.locator('pre')).toContainText(`--update '' '${b.id}'`);
   const installerDownload = page.waitForEvent('download');
   await remoteUpdates.getByRole('button', { name: 'Download update installer' }).click();
@@ -927,9 +950,46 @@ try {
   await expect(workspace).toHaveValue('all');
   await expect(page).toHaveURL(relay.origin + '/#all-pcs');
   expect(updateDeployments).toBe(1);
+  const updatePath = `/remote/machines/${b.id}/api/service-update`;
+  const request = { deviceId: b.id, version: packageJson.version };
+  expect(
+    (await post(relay.origin, updatePath, { ...request, deviceId: a.id }, cookie)).status,
+  ).toBe(409);
+  expect(
+    (await post(relay.origin, updatePath, { ...request, url: relay.origin }, cookie)).status,
+  ).toBe(400);
+  expect(relayUpdates).toHaveLength(0);
+  await relayInstall.click();
+  await expect(remoteUpdates.getByRole('alert')).toContainText('Finish active runs');
+  await relayInstall.click();
+  await expect(remoteUpdates.getByRole('status')).toContainText(
+    'Waiting for the service to reconnect',
+  );
+  await page.reload();
+  await expect(remoteUpdates.getByRole('status')).toContainText(
+    'Waiting for the service to reconnect',
+  );
+  b.pc.remote.stop();
+  await expect
+    .poll(async () => (await read(relay.origin, updatePath, cookie)).status)
+    .not.toBe(200);
+  await expect(remoteUpdates.getByRole('status')).toContainText(
+    'Waiting for the service to reconnect',
+  );
+  remoteVersion = packageJson.version;
+  relayReceipt = { version: packageJson.version, state: 'installed' };
+  b.pc.remote.start();
+  await expect(remoteUpdates.getByRole('status')).toContainText(
+    `Service ${remoteVersion} verified on PC B`,
+    { timeout: 30000 },
+  );
+  await expect(relayInstall).toHaveCount(0);
+  await expect(page).toHaveURL(relay.origin + '/#all-pcs');
+  expect(updateDeployments).toBe(1);
+  expect(relayUpdates).toEqual(Array(2).fill({ name: 'PC B', id: b.id, version: remoteVersion }));
   expect(errors).toEqual([]);
   console.log(
-    'Workspace/actions PASS: per-PC update detection, idle checks, account-scoped web2local update and targeted installer download, local/all/individual PC switching and scoped enrollment, Back/Forward, failed switch rollback, management return, task/session filters and draft retention, PC-specific images, simultaneous live drafts, steering/stopping identical execution IDs, reply/upload/settings routing, offline draft recovery, Done/Reopen, new tasks, saved sessions, and responsive layout. Real local relay/backends; Codex is a fixture.',
+    'Workspace/actions PASS: per-PC update detection, idle checks, account-scoped web2local update, relay-only one-click installation, failure and reconnect recovery, and targeted installer download, local/all/individual PC switching and scoped enrollment, Back/Forward, failed switch rollback, management return, task/session filters and draft retention, PC-specific images, simultaneous live drafts, steering/stopping identical execution IDs, reply/upload/settings routing, offline draft recovery, Done/Reopen, new tasks, saved sessions, and responsive layout. Real local relay/backends; Codex is a fixture.',
   );
 } finally {
   clearInterval(collector);

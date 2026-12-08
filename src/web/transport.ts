@@ -256,6 +256,7 @@ export interface AuthState {
   canSummarizeRuns?: boolean;
   canReviewTasks?: boolean;
   canManageRemote?: boolean;
+  canUpdateService?: boolean;
   canPairAccounts?: boolean;
   remote?: boolean;
   collectorId?: string;

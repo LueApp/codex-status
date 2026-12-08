@@ -1,6 +1,7 @@
 import { homedir } from 'node:os';
 import { resolve, dirname } from 'node:path';
 import { installedUsageWidget } from './usage-widget.js';
+import { installedServiceUpdater } from './service-update.js';
 import { buildApp } from './app.js';
 import { seedDemo, demoHeartbeat } from './demo-data.js';
 
@@ -35,6 +36,7 @@ if (
   );
 const { app, store } = await buildApp({
   mode,
+  serviceUpdater: mode === 'local' ? installedServiceUpdater() : undefined,
   dbPath: process.env.DB_PATH ?? './data/dashboard.sqlite',
   runSummary: {
     keyFile:

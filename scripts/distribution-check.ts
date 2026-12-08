@@ -3,6 +3,7 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  writeFileSync,
   appendFileSync,
   copyFileSync,
   chmodSync,
@@ -248,6 +249,61 @@ try {
     await assert.rejects(updatePC('', device), /active runs/);
     db.prepare('DELETE FROM executions WHERE id=?').run('update-guard');
     await updatePC('', device);
+    // Deliver the real published installer and archive through a fixture curl.
+    // The paired relay deliberately differs from the trusted release origin.
+    const downloads = resolve('site-dist/downloads');
+    const fixtureManifest = join(dir, 'fixture-manifest.json');
+    const fixtureCurl = join(dir, 'bin', 'curl');
+    writeFileSync(
+      fixtureCurl,
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const urls = args.filter(arg => arg.startsWith('http'));
+const prefix = 'https://codex-status.lue-app.com/downloads/';
+if (urls.length !== 1 || !['manifest.json','install.sh','runtime.tar.gz'].some(file => urls[0] === prefix + file)) process.exit(2);
+const file = urls[0].slice(prefix.length);
+const path = file === 'manifest.json' ? ${JSON.stringify(fixtureManifest)} : ${JSON.stringify(downloads)} + '/' + file;
+if (args.includes('-o')) fs.copyFileSync(path, args[args.indexOf('-o') + 1]);
+else process.stdout.write(fs.readFileSync(path));
+`,
+      { mode: 0o700 },
+    );
+    const receipt = join(dir, 'update-result.json');
+    const runRelayJob = (version: string) =>
+      promisify(execFile)(
+        process.execPath,
+        [join(dir, 'app/dist/server/service-update-job.js'), version, device, address, receipt],
+        {
+          env: {
+            ...process.env,
+            PATH: join(dir, 'bin') + ':' + process.env.PATH,
+            CODEX_STATUS_INSTALL_ROOT: dir,
+            CODEX_STATUS_NO_SERVICE: '1',
+          },
+        },
+      );
+    const updateResult = () => JSON.parse(readFileSync(receipt, 'utf8'));
+    writeFileSync(fixtureManifest, JSON.stringify({ ...manifest, sha256: '0'.repeat(64) }));
+    await assert.rejects(runRelayJob(manifest.version));
+    assert.match(updateResult().message, /checksum/);
+    copyFileSync(join(downloads, 'manifest.json'), fixtureManifest);
+    await assert.rejects(runRelayJob('99.0.0'));
+    assert.match(updateResult().message, /published version changed/);
+    await assert.rejects(runRelayJob(manifest.version));
+    assert.match(updateResult().message, /installed version changed/);
+    const installedPackage = join(dir, 'app/package.json');
+    writeFileSync(
+      installedPackage,
+      JSON.stringify({ ...JSON.parse(readFileSync(installedPackage, 'utf8')), version: '0.26.3' }),
+    );
+    spool.prepare('INSERT INTO runs(id,seq,active) VALUES(?,0,1)').run('relay-update-guard');
+    await assert.rejects(runRelayJob(manifest.version));
+    assert.match(updateResult().message, /Finish active runs/);
+    spool.prepare('DELETE FROM runs WHERE id=?').run('relay-update-guard');
+    await runRelayJob(manifest.version);
+    assert.equal(updateResult().state, 'installed');
+    assert.equal(JSON.parse(readFileSync(installedPackage, 'utf8')).version, manifest.version);
     assert.deepEqual(
       privateFiles.map((path) => readFileSync(path, 'utf8')),
       priorFiles,
@@ -263,7 +319,7 @@ try {
     db.close();
   }
   console.log(
-    'Distribution PASS: targeted updates, busy-machine refusal, preserved private configuration, installer/runtime hashes, web2local size limit, literal systemd environment paths, isolated-prefix installation, authenticated production runtime, native enrollment and installed helper inspection from outside the app directory. No user services were installed.',
+    'Distribution PASS: relay update job, published version and checksum verification, targeted updates, busy-machine refusal, preserved private configuration, installer/runtime hashes, web2local size limit, literal systemd environment paths, isolated-prefix installation, authenticated production runtime, native enrollment and installed helper inspection from outside the app directory. No user services were installed.',
   );
 } finally {
   service?.kill('SIGTERM');

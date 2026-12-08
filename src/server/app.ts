@@ -9,6 +9,8 @@ import { existsSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { RemoteManager, RemoteError } from './remote.js';
+import type { ServiceUpdater } from './service-update.js';
+import { releaseVersion } from '../shared/service-version.js';
 import { Previews } from './previews.js';
 import { previewRoutes } from './preview-routes.js';
 import { reviewRequest, reviewTask } from './task-review.js';
@@ -62,6 +64,7 @@ export interface AppConfig extends AuthConfig {
   execution?: ExecutionConfig;
   clipboard?: ClipboardReader;
   usage?: UsageConfig;
+  serviceUpdater?: ServiceUpdater;
   runSummary?: SummaryConfig;
 }
 export async function buildApp(config: AppConfig) {
@@ -284,6 +287,7 @@ export async function buildApp(config: AppConfig) {
     canSummarizeRuns: !!summaries && (await auth.operator(req)),
     canReviewTasks: !!config.execution && (await auth.operator(req)),
     canManageRemote: !auth.isRemote(req) && (await auth.operator(req)),
+    canUpdateService: !!config.serviceUpdater && auth.isRemote(req) && !!remote.identity(),
     canPairAccounts: !auth.isRemote(req) && (await auth.operator(req)),
     canPreview: await auth.operator(req),
     remote: auth.isRemote(req),
@@ -291,6 +295,27 @@ export async function buildApp(config: AppConfig) {
     machine: (await auth.viewer(req)) ? config.execution?.machine : undefined,
     accountMachine: (await auth.viewer(req)) ? remote.identity() : undefined,
   }));
+  app.route({
+    method: ['GET', 'POST'],
+    url: '/api/service-update',
+    async handler(req, reply) {
+      const identity = remote.identity();
+      if (!auth.isRemote(req) || !config.serviceUpdater || !identity)
+        return reply
+          .code(403)
+          .send({ error: 'A paired connection to an installed machine service is required.' });
+      if (req.method === 'GET') return { update: config.serviceUpdater.status(identity) };
+      const { deviceId, version } = z
+        .strictObject({
+          deviceId: z.string().regex(/^[a-f0-9]{32}$/),
+          version: z.string().regex(releaseVersion),
+        })
+        .parse(req.body);
+      if (deviceId !== identity.id)
+        return reply.code(409).send({ error: 'This request targets a different paired PC.' });
+      return reply.code(202).send({ update: await config.serviceUpdater.start(identity, version) });
+    },
+  });
   app.get('/api/remote-control', async (req, reply) => {
     if (!(await auth.operator(req)))
       return reply.code(403).send({ error: 'Local operator access required' });

@@ -467,11 +467,24 @@ test(
         '/api/snapshot',
         '/api/auth',
         '/api/health',
+        '/api/service-update',
         '/api/sessions',
         '/api/executions',
       ])
         assert.equal((await read(r.origin, control(idA, path), b)).status, 404);
       const health = await (await read(r.origin, control(idA, '/api/health'), a)).json();
+      assert.equal(
+        (
+          await post(
+            r.origin,
+            control(idA, '/api/service-update'),
+            { deviceId: idA, version: '1.0.0' },
+            b,
+          )
+        ).status,
+        404,
+      );
+      assert.equal((await read(r.origin, control(idA, '/api/service-update'), a)).status, 403);
       assert.equal(health.service, 'codex-status');
       assert.equal(typeof health.version, 'string');
       assert.equal(

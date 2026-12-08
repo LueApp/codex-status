@@ -66,11 +66,11 @@ umask 077
 install_tmp="$(mktemp -d)"
 trap 'rm -rf "$install_tmp"' EXIT
 command -v curl >/dev/null || { echo 'Install curl first.' >&2; exit 1; }
-curl --noproxy "\${NO_PROXY:-\${no_proxy:-}},127.0.0.1,localhost,::1" -fsS "\${1:?Website origin is required}/downloads/runtime.tar.gz" -o "$install_tmp/runtime.tar.gz"
+curl -q --connect-timeout 15 --max-time 300 --noproxy "\${NO_PROXY:-\${no_proxy:-}},127.0.0.1,localhost,::1" -fsS "\${1:?Website origin is required}/downloads/runtime.tar.gz" -o "$install_tmp/runtime.tar.gz"
 printf '%s  %s\\n' '${runtimeHash}' "$install_tmp/runtime.tar.gz" | sha256sum -c -
 tar -xzf "$install_tmp/runtime.tar.gz" -C "$install_tmp"
 if [[ "\${2:-}" == --update ]]; then
-  node "$install_tmp/scripts/update-machine.mjs" "$1" "\${3:-}" "\${4:-}"
+  node "$install_tmp/scripts/update-machine.mjs" "\${5:-$1}" "\${3:-}" "\${4:-}" "\${6:-}"
 else
   bash "$install_tmp/scripts/install-machine.sh" "\${1:-}" "\${2:-}" "\${3:-}"
 fi

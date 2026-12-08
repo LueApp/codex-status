@@ -16,6 +16,7 @@ export function allowedRemoteRequest(method: string, path: string) {
         '/api/coordination/candidates',
         '/api/auth',
         '/api/health',
+        '/api/service-update',
         '/api/snapshot',
         '/api/events',
         '/api/executions',
@@ -38,6 +39,7 @@ export function allowedRemoteRequest(method: string, path: string) {
       /^\/api\/executions\/[a-f0-9-]{36}\/(?:steer|answer)$/.test(pathname) ||
       /^\/api\/tasks\/[a-f0-9-]{36}\/(?:review|summary)$/.test(pathname) ||
       [
+        '/api/service-update',
         '/api/coordination/enroll',
         '/api/coordination/manage',
         '/api/coordination/workspace',

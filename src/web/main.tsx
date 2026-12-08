@@ -532,6 +532,8 @@ function App() {
             updateTargets={[
               {
                 key: String(connectionVersion),
+                name: auth.remote ? auth.machine : undefined,
+                deviceId: auth.remote ? auth.accountMachine?.id : undefined,
                 client: displayClient,
                 auth,
                 snapshot,
