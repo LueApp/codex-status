@@ -14,6 +14,7 @@ import {
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { monitoredPrompt } from '../src/collector/progress-instructions.js';
+import { userPrompt } from '../src/shared/titles.js';
 import { progressEvent } from '../src/collector/progress-event.js';
 import { extractNextCheckpointIn, extractTimeRemaining } from '../src/shared/time-remaining.js';
 import { ExecAdapter } from '../src/collector/adapter.js';
@@ -197,6 +198,7 @@ test('actual CLI new/resume transport requests progress by default and honors ex
   chmodSync(join(dir, 'bin', 'codex'), 0o700);
   const env = {
     ...process.env,
+    HOME: dir,
     PATH: join(dir, 'bin') + ':' + process.env.PATH,
     CODEX_STATUS_FIXTURE_CWD: dir,
     CODEX_STATUS_FIXTURE_RECORD: join(dir, 'calls'),
@@ -210,6 +212,8 @@ test('actual CLI new/resume transport requests progress by default and honors ex
   const original = 'A private task\nKeep $literal `code` and 中文 exactly.';
   const promptPath = join(dir, 'prompt.txt');
   writeFileSync(promptPath, original);
+  const preferences = join(dir, '.config', 'codex-status', 'launch-guidance.md');
+  mkdirSync(join(dir, '.config', 'codex-status'), { recursive: true });
   try {
     for (const [mode, enabled, source, machineDisabled] of [
       ['new', true, 'stdin', false],
@@ -217,6 +221,8 @@ test('actual CLI new/resume transport requests progress by default and honors ex
       ['resume', false, 'flag', false],
       ['resume', false, 'stdin', true],
     ] as const) {
+      const preference = `Check the ${mode} entry point and preserve literal $&.`;
+      writeFileSync(preferences, preference);
       const args = [
         '--import',
         'tsx',
@@ -242,12 +248,10 @@ test('actual CLI new/resume transport requests progress by default and honors ex
       assert.equal(code, 0);
       const call = JSON.parse(readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n').at(-1)!);
       assert.equal(call.progressRequested, enabled);
-      assert.equal(
-        call.promptHash,
-        createHash('sha256')
-          .update(monitoredPrompt(original, enabled, call.planRunId))
-          .digest('hex'),
-      );
+      const expected = monitoredPrompt(original, enabled, call.planRunId, dir);
+      assert.equal(expected.includes(preference), enabled);
+      assert.equal(userPrompt(expected), original);
+      assert.equal(call.promptHash, createHash('sha256').update(expected).digest('hex'));
       assert.ok(!JSON.stringify(call).includes(original));
       assert.ok(call.args.includes('--dangerously-bypass-approvals-and-sandbox'));
       if (mode === 'resume') assert.ok(call.args.includes(sessionId));

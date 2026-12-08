@@ -224,6 +224,8 @@ Codex’s native `todo_list` events or the explicitly requested structured-messa
 
 On a follow-up, the previous run’s plan and validation remain in the timeline while the card waits for the new run’s reports. An all-complete plan or a successful model turn still leaves the task in **Review outcome**. Validation prose appears in Codex’s messages; the separate validation field requires an explicit local report.
 
+To attach your own workflow preferences to monitored new tasks and replies, save a short UTF-8 file at `~/.config/codex-status/launch-guidance.md` on the collector machine (up to 4096 bytes). The launcher rereads it for each run that requests reporting. Editing or removing it takes effect on the next such run. Its text goes to Codex with the request, so keep credentials out of it. Routine coordination and live steering use their existing prompts.
+
 For a task that must receive only the original prompt, pass `--no-progress-instructions` **before** the `--` separator. To disable the reporting instructions for all launches on a machine, set `CODEX_STATUS_PROGRESS=0` in its `service.env` (browser launches) and `collector.env` (CLI launches). Defaults require no configuration change. Restart the relevant service only after active runs finish. Direct Codex sessions listed through stored history do not receive these instructions automatically.
 
 Run `npm run build && npm run test:progress -- --service-env` for the opt-in real new/resume milestone check against the running Linux user service’s Codex environment. It prints the selected executable/version and uses an isolated repository/backend/spool. Omitting `--service-env` tests the shell environment instead; these can be different installations. Automated fixture checks are part of `npm test`.

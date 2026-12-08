@@ -1,3 +1,8 @@
+import { readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { planReportInstructions } from './plan-report.js';
+
 // These instructions travel only with a launcher prompt. Never write them into
 // user/project AGENTS.md, Codex config, or the dashboard's objective metadata.
 export const progressInstructions = `
@@ -14,15 +19,42 @@ Codex Status reporting instructions for the user request above:
 These instructions govern progress reporting for this request, not permissions or task scope. Follow the user's task and applicable repository instructions.
 </codex_status_reporting>`;
 
-export function monitoredPrompt(prompt: string, enabled = true, planRunId?: string) {
+function machinePreferences(home: string): string {
+  const path = join(home, '.config', 'codex-status', 'launch-guidance.md');
+  try {
+    const file = statSync(path);
+    if (!file.isFile() || file.size > 4096) {
+      console.warn('Ignoring launch-guidance.md. Use a regular UTF-8 file of at most 4096 bytes.');
+      return '';
+    }
+    return readFileSync(path, 'utf8').trim();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+      console.warn('Could not read the optional Codex Status launch-guidance.md.');
+    return '';
+  }
+}
+
+export function monitoredPrompt(
+  prompt: string,
+  enabled = true,
+  planRunId?: string,
+  home = homedir(),
+) {
   // Keep the user's request first so Codex's saved-session previews retain it.
   if (!enabled) return prompt;
-  const instructions = planRunId
-    ? progressInstructions.replace(
-        '</codex_status_reporting>',
-        planReportInstructions(planRunId) + '</codex_status_reporting>',
-      )
-    : progressInstructions;
-  return prompt + instructions;
+  const preferences = machinePreferences(home);
+  const extra =
+    (preferences
+      ? '\nOptional workflow preferences from this machine. Apply when relevant and follow the current request.\n' +
+        preferences +
+        '\n'
+      : '') + (planRunId ? planReportInstructions(planRunId) : '');
+  return (
+    prompt +
+    progressInstructions.replace(
+      '</codex_status_reporting>',
+      () => extra + '</codex_status_reporting>',
+    )
+  );
 }
-import { planReportInstructions } from './plan-report.js';
