@@ -2520,16 +2520,9 @@ pre.command {
 .preview-link .warning {
   display: block;
 }
-.overview-machines {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  margin-bottom: 24px;
-}
 .overview-machines .info-card {
   display: grid;
   gap: 12px;
-  flex: 1 1 220px;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -2540,15 +2533,23 @@ pre.command {
 .remote-task {
   min-width: 0;
 }
-.remote-task-origin {
-  display: grid;
-  gap: 6px;
-  padding: 12px 16px;
-  overflow-wrap: anywhere;
-  font-size: 12px;
+.machine-choices {
+  margin: auto;
+  padding: 8px;
+  max-width: calc(100vw - 32px);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: white;
 }
-.remote-task-origin span {
-  color: #936c26;
+.machine-choices:popover-open {
+  display: grid;
+}
+.machine-choices button {
+  padding: 10px 14px;
+  text-align: left;
+}
+.machine-choices button:hover {
+  background: #edf5f1;
 }
 .pair-code-entry {
   margin-top: 24px;
@@ -3177,13 +3178,6 @@ pre.command {
 .participant-card .card-actions {
   flex-wrap: wrap;
 }
-.coordination-group .remote-task-origin {
-  display: flex;
-  flex-wrap: wrap;
-  padding: 3px 2px 6px;
-  font-size: 10px;
-}
-
 .native-workers {
   min-width: 0;
   margin: 12px 0;

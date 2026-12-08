@@ -188,6 +188,17 @@ try {
   await page.getByLabel('Dashboard password', { exact: true }).fill(a.password);
   await page.getByRole('button', { name: 'Open dashboard', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
+  await expect(page).toHaveURL(relay.origin + '/#dashboard');
+  const dashboardLabels = async () => ({
+    navigation: await page
+      .locator('.sidebar:visible nav button')
+      .evaluateAll((buttons) => buttons.map((button) => button.getAttribute('title'))),
+    stats: await page.locator('.stat-label:visible').allTextContents(),
+    views: await page
+      .locator('.view-tabs:visible button')
+      .evaluateAll((buttons) => buttons.map((button) => button.firstChild?.textContent)),
+  });
+  const localLabels = await dashboardLabels();
   const enrollment = page.getByRole('dialog', { name: 'Conversation enrollment' });
   const localEnrollment = page.getByRole('button', { name: 'Manage enrollment', exact: true });
   await localEnrollment.click();
@@ -213,8 +224,11 @@ try {
   const cardB = page.locator(`.remote-task[data-machine-id="${b.id}"]:visible`).first();
   await expect(cardA.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled();
   await expect(cardB.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled();
+  await expect(page).toHaveURL(relay.origin + '/#all-pcs');
+  await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
+  expect(await dashboardLabels()).toEqual(localLabels);
   await expect(cardA).toContainText('Office PC');
-  await expect(cardA.locator('.remote-task-origin')).toContainText('Local');
+  await expect(cardA.locator('.card-machine')).toContainText('Local');
   await expect(
     page
       .getByRole('combobox', { name: 'Workspace', exact: true })
@@ -435,6 +449,7 @@ try {
   await cardB.getByRole('button', { name: 'Reopen', exact: true }).click();
   await page.getByRole('button', { name: /^Active/ }).click();
   await expect(cardB).toBeVisible();
+  await page.getByRole('button', { name: '+ New task', exact: true }).click();
   await page.getByRole('button', { name: 'New task on PC B', exact: true }).click();
   await page.getByLabel('Working directory', { exact: true }).fill(b.cwd);
   await page.getByLabel('Task title', { exact: true }).fill('New B task');
@@ -593,7 +608,6 @@ try {
   }
   const beforeEnrollment = executionCount();
   const workspace = page.getByRole('combobox', { name: 'Workspace', exact: true });
-  const manageB = page.getByRole('button', { name: 'Manage enrollment on PC B', exact: true });
   const savedCoordinator = {
     id: threads[0],
     title: 'Enrollment coordinator fixture',
@@ -779,6 +793,7 @@ try {
   await page.getByRole('button', { name: 'Close details' }).click();
   await promisify(execFile)(helper, ['cancel', 'WAITING', '1']);
   await expect(coordinatorCard.locator('.badge')).toHaveText('Review outcome', { timeout: 30000 });
+  await page.getByRole('button', { name: 'Manage enrollment', exact: true }).click();
   await page.getByRole('button', { name: 'Manage enrollment on Office PC' }).click();
   await expect(enrollment).toContainText('Office PC · Local connection');
   await expect(
@@ -786,7 +801,7 @@ try {
   ).toBeDisabled();
   await page.keyboard.press('Escape');
   await workspace.selectOption('remote:' + b.id);
-  await manageB.click();
+  await page.getByRole('button', { name: 'Manage enrollment', exact: true }).click();
   await chooseGroup.selectOption(firstGroup!);
   const nativeButton = enrollment.getByRole('button', {
     name: 'Open saved history for Native fixture worker',
@@ -831,6 +846,15 @@ try {
   expect(enrollments[0].group).toBeUndefined();
   expect(enrollments[1].group).toBeTruthy();
   expect(enrollments[2].group).toBe(enrollments[1].group);
+  await page.goto(relay.origin + '/#dashboard');
+  await expect(page.getByRole('button', { name: 'Manage enrollment', exact: true })).toBeVisible();
+  await expect(page.locator('.remote-task:visible')).toHaveCount(0);
+  await page.goto(relay.origin + '/#all-pcs');
+  await expect(cardA).toBeVisible();
+  await expect(cardB).toBeVisible();
+  await page.reload();
+  await expect(workspace).toHaveValue('all');
+  await expect(cardB).toBeVisible();
   expect(errors).toEqual([]);
   console.log(
     'Workspace/actions PASS: local/all/individual PC switching and scoped enrollment, Back/Forward, failed switch rollback, management return, task/session filters and draft retention, PC-specific images, simultaneous live drafts, steering/stopping identical execution IDs, reply/upload/settings routing, offline draft recovery, Done/Reopen, new tasks, saved sessions, and responsive layout. Real local relay/backends; Codex is a fixture.',

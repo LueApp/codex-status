@@ -181,10 +181,17 @@ try {
     { times: 1 },
   );
   await page.getByRole('button', { name: 'All PCs overview', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Your work, across PCs.' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'PC B session', exact: true })).toBeVisible();
   await expect(page.locator('.remote-task:visible')).toHaveCount(2, { timeout: 20000 });
   await expect(page.getByRole('button', { name: 'PC A session', exact: true })).toBeVisible();
+  await expect(page).toHaveURL(relay.origin + '/#all-pcs');
+  const filter = page.getByRole('combobox', { name: 'Filter by machine' });
+  await filter.selectOption(ids[1]);
+  await expect(page.locator('.task-card:visible')).toHaveCount(1);
+  await expect(page.locator('.card-machine:visible')).toHaveText('PC B · Remote');
+  await expect(page).toHaveURL(relay.origin + '/#all-pcs');
+  await filter.selectOption('all');
   const firstCard = page.locator('.remote-task:visible').first();
   await expect(firstCard).toHaveAttribute('data-machine-id', ids[1]);
   pcs[0].store.ingest('local', [
@@ -229,6 +236,7 @@ try {
   await page.getByRole('button', { name: 'Close details', exact: true }).click();
   await expect(page.locator('.remote-task:visible')).toHaveCount(2);
   const officeSnapshot = `**/remote/machines/${ids[0]}/api/snapshot*`;
+  await page.getByRole('button', { name: 'Machines', exact: true }).click();
   const office = page.locator('.overview-machines article').filter({ hasText: 'Office PC' });
   const sessions = office.getByRole('button', { name: 'Sessions on Office PC' });
   await page.route(
@@ -242,6 +250,7 @@ try {
   expect(recovered.ok()).toBe(true);
   await expect(sessions).toBeEnabled();
   await expect(office).not.toContainText('Updates delayed');
+  await page.getByRole('button', { name: /^Overview/ }).click();
   pcs[0].remote.stop();
   const offlineTask = page.locator(`.remote-task[data-machine-id="${ids[0]}"]`);
   await expect(offlineTask).toContainText('Offline · Last received', { timeout: 20000 });

@@ -1,13 +1,7 @@
 import { CoordinationPanel, EnrollmentButton } from './CoordinationPanel.js';
 import React, { Activity, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import {
-  attention,
-  compareTaskAttention,
-  connection,
-  type Snapshot,
-  type Task,
-} from '../shared/events.js';
+import { attention, connection, type Snapshot, type Task } from '../shared/events.js';
 import 'katex/dist/katex.min.css';
 import './style.css';
 import './landing.css';
@@ -24,16 +18,16 @@ import {
 import { recoverAuthentication } from './auth-recovery.js';
 import { Landing } from './Landing.js';
 import { RemotePanel } from './RemoteControl.js';
-import { GroupedTasks, withGroupContext } from './GroupedTasks.js';
+import { Dashboard, type DashboardSection } from './Dashboard.js';
+import { DashboardTasks, defaultFilters, type TaskView } from './DashboardTasks.js';
 import { Icon, duration, TaskCard, TaskDetail } from './TaskViews.js';
 import { RemoteOverview } from './RemoteOverview.js';
 import { accountApi, accountOverviewSelected, selectAccountOverview } from './remote-account.js';
 import { ApiProvider } from './ApiContext.js';
-import { WorkspaceSwitcher, type WorkspaceNavigation } from './WorkspaceSwitcher.js';
+import type { WorkspaceNavigation } from './WorkspaceSwitcher.js';
 import { RunForm, taskResumeTarget, type ResumeTarget } from './RunForm.js';
 import { Usage } from './Usage.js';
 import { Sessions } from './Sessions.js';
-import { LocationPicker } from './LocationPicker.js';
 import { followUpAction, isOpenTask, reviewAction } from './task-actions.js';
 import { ServiceUpdate } from './ServiceUpdate.js';
 import { DesktopNotifications } from './DesktopNotifications.js';
@@ -51,7 +45,8 @@ function focusReadingEnabled() {
 function App() {
   const [allPCs, setAllPCs] = useState(
     () =>
-      (location.hash !== '#usage' && (accountOverviewSelected() || !!selectedRemoteMachine())) ||
+      (!['#dashboard', '#usage'].includes(location.hash) &&
+        (accountOverviewSelected() || !!selectedRemoteMachine())) ||
       location.hash === '#all-pcs' ||
       /^#pc=[a-f0-9]{32}$/.test(location.hash),
   );
@@ -85,11 +80,10 @@ function App() {
   const [clock, setClock] = useState(Date.now());
   const offset = useRef(0);
   const observation = useRef({ server: 0, received: 0 });
-  const [view, setView] = useState('active');
-  const [section, setSection] = useState(() => (location.hash === '#usage' ? 'usage' : 'tasks'));
-  const [query, setQuery] = useState('');
-  const [machine, setMachine] = useState('all');
-  const [taskLocation, setTaskLocation] = useState('');
+  const [filters, setFilters] = useState(defaultFilters);
+  const [section, setSection] = useState<DashboardSection>(() =>
+    location.hash === '#usage' ? 'usage' : 'tasks',
+  );
   const [selected, setSelected] = useState<string | null>(null);
   const [openedTask, setOpenedTask] = useState<Task | null>(null);
   const [taskError, setTaskError] = useState('');
@@ -111,7 +105,7 @@ function App() {
   const [replySentAt, setReplySentAt] = useState(0);
   const [reviewBusy, setReviewBusy] = useState<string | null>(null);
   const [reviewError, setReviewError] = useState<{ taskId: string; text: string } | null>(null);
-  const [reviewNotice, setReviewNotice] = useState<{ text: string; view: string } | null>(null);
+  const [reviewNotice, setReviewNotice] = useState<{ text: string; view: TaskView } | null>(null);
   const reviewRequests = useRef(
     new Map<string, { id: string; action: 'done' | 'reopen'; expectedSeq: number }>(),
   );
@@ -288,6 +282,8 @@ function App() {
         void navigateDirect
           .current(workspace.machine, false)
           .catch((cause) => setTaskError((cause as Error).message));
+      else if (location.hash === '#dashboard') returnLocal(false);
+      else if (location.hash === '#all-pcs') selectAccount('all', false);
       else setSetup(true);
     };
     window.addEventListener('popstate', pop);
@@ -325,10 +321,7 @@ function App() {
           ? 'usage'
           : 'tasks',
     );
-    setView('active');
-    setQuery('');
-    setMachine('all');
-    setTaskLocation('');
+    setFilters(defaultFilters);
     setAuth(next);
     setTaskError('');
     setLaunch(null);
@@ -344,6 +337,14 @@ function App() {
     if (writeHistory) rememberWorkspace('direct', previousTarget.current);
   };
   const showSetup = setup || (!allPCs && !!auth && !auth.authenticated);
+  const changeFocusReading = (enabled: boolean) => {
+    setFocusReading(enabled);
+    try {
+      localStorage.setItem(focusReadingKey, enabled ? '1' : '0');
+    } catch {
+      /* Optional. */
+    }
+  };
   const otherWorkspaces = (
     <>
       <Activity mode={allPCs && !showSetup ? 'visible' : 'hidden'}>
@@ -353,15 +354,7 @@ function App() {
             machineFilter={remoteMachine}
             onMachineFilterChange={(machine) => selectAccount(machine)}
             focusReading={focusReading}
-            onFocusReadingChange={(enabled) => {
-              setFocusReading(enabled);
-              try {
-                localStorage.setItem(focusReadingKey, enabled ? '1' : '0');
-              } catch {
-                /* Optional. */
-              }
-            }}
-            onManage={manageConnections}
+            onFocusReadingChange={changeFocusReading}
           />
         )}
       </Activity>
@@ -414,41 +407,6 @@ function App() {
     !['live', 'polling', 'idle'].includes(feed) || clock - observation.current.received > timeout;
   const observedAt = observation.current.server;
   const collectorFor = (t: Task) => collectors.find((c) => c.id === t.collectorId);
-  const active = tasks.filter(isOpenTask);
-  const needs = tasks.filter((t) =>
-    attention(t, stale ? undefined : collectorFor(t), observedAt, timeout),
-  );
-  const finished = tasks.filter((t) => ['completed', 'failed', 'interrupted'].includes(t.status));
-  const viewTasks = (
-    view === 'active'
-      ? active
-      : view === 'attention'
-        ? needs
-        : view === 'finished'
-          ? finished
-          : tasks
-  ).filter((t) => machine === 'all' || t.machine === machine);
-  const locationCounts = new Map<string, number>();
-  for (const task of viewTasks) {
-    const path = task.workingDirectory || task.project;
-    locationCounts.set(path, (locationCounts.get(path) ?? 0) + 1);
-  }
-  const list = viewTasks.filter(
-    (t) =>
-      (!taskLocation || (t.workingDirectory || t.project) === taskLocation) &&
-      `${t.title} ${t.objective} ${t.project} ${t.machine} ${t.workingDirectory ?? ''}`
-        .toLowerCase()
-        .includes(query.toLowerCase()),
-  );
-  const allCards = tasks
-    .map((task) => ({ task }))
-    .sort((a, b) => compareTaskAttention(a.task, b.task));
-  const matchedTasks = new Set(list);
-  const cards = withGroupContext(
-    allCards,
-    allCards.filter((e) => matchedTasks.has(e.task)),
-    view === 'active' && !query && !taskLocation,
-  );
   const selectedTask =
     tasks.find((t) => t.id === selected) ?? (openedTask?.id === selected ? openedTask : undefined);
   const selectedFollowUp = selectedTask ? followUpAction(selectedTask, auth) : null;
@@ -533,123 +491,35 @@ function App() {
       {otherWorkspaces}
       <Activity mode={!allPCs && !showSetup ? 'visible' : 'hidden'}>
         <ApiProvider value={displayClient}>
-          <div className={`app-shell${focusReading ? ' focus-reading' : ''}`}>
-            <aside className="sidebar">
-              <a
-                className="brand"
-                href="/"
-                aria-label="Codex Status home"
-                onClick={(event) => {
-                  event.preventDefault();
-                  setSection('tasks');
-                }}
-              >
-                <span className="brand-mark">
-                  <Icon name="pulse" />
-                </span>
-                codex<span className="brand-light">status</span>
-              </a>
-              <div className="workspace-label">PERSONAL WORKSPACE</div>
-              <nav>
-                {[
-                  ['tasks', 'grid', 'Overview'],
-                  ['sessions', 'terminal', 'Sessions'],
-                  ...(auth.canViewUsage ? [['usage', 'pulse', 'Usage']] : []),
-                  ['machines', 'machine', 'Machines'],
-                  ['guide', 'book', 'Connection guide'],
-                ].map(([key, icon, label]) => (
-                  <button
-                    key={key}
-                    title={label}
-                    className={section === key ? 'nav-active' : ''}
-                    onClick={() => setSection(key)}
-                  >
-                    <Icon name={icon} size={18} />
-                    {label}
-                    {key === 'tasks' && <span className="nav-count">{tasks.length}</span>}
-                  </button>
-                ))}
-              </nav>
-              <div className="sidebar-note">
-                <div className="note-icon">
-                  <Icon name="pulse" />
-                </div>
-                <strong>
-                  Less noise.
-                  <br />
-                  More perspective.
-                </strong>
-                <p>Your task summaries stay in place as the details arrive.</p>
-              </div>
-              <div className="sidebar-bottom">
-                <span className="avatar">P</span>
-                <div>
-                  Personal dashboard
-                  <small>{auth.canExecute ? 'Exec tasks & monitoring' : 'Monitoring only'}</small>
-                </div>
-              </div>
-            </aside>
-            <div className="main-shell">
-              <header className="topbar">
-                <div className="breadcrumb">
-                  <WorkspaceSwitcher
-                    value={'direct:' + previousTarget.current}
-                    navigation={navigation}
-                  />{' '}
-                  <span>/</span>
-                  <strong>
-                    {section === 'tasks'
-                      ? 'Overview'
-                      : section === 'machines'
-                        ? 'Machines'
-                        : section === 'sessions'
-                          ? 'Sessions'
-                          : section === 'usage'
-                            ? 'Usage'
-                            : 'Connection guide'}
-                  </strong>
-                </div>
-                <span className={`feed-status ${feed}`} role="status">
-                  <span className="dot" />
-                  {feed === 'live'
-                    ? 'Live updates'
-                    : feed === 'polling'
-                      ? 'Updates every 10 seconds'
-                      : feed === 'idle'
-                        ? 'Updates every 15 seconds'
-                        : feed.startsWith('limited:')
-                          ? feed.slice(8)
-                          : feed === 'paused'
-                            ? 'Updates paused while hidden'
-                            : feed === 'reconnecting'
-                              ? 'Reconnecting to dashboard'
-                              : 'Connecting…'}
-                </span>
-              </header>
-              <main>
-                <details className="reading-settings">
-                  <summary>Reading preferences</summary>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={focusReading}
-                      onChange={(event) => {
-                        const enabled = event.currentTarget.checked;
-                        setFocusReading(enabled);
-                        try {
-                          localStorage.setItem(focusReadingKey, enabled ? '1' : '0');
-                        } catch {
-                          /* The preference still applies until this page closes. */
-                        }
-                      }}
-                    />
-                    Focus reading for responses
-                  </label>
-                  <small>
-                    Clearer text, spacing, and existing emphasis in Codex responses. Saved in this
-                    browser.
-                  </small>
-                </details>
+          <Dashboard
+            section={section}
+            onSection={setSection}
+            workspace={{ value: 'direct:' + previousTarget.current, navigation }}
+            workspaceName="Personal workspace"
+            taskCount={tasks.length}
+            canExecute={!!auth.canExecute}
+            canViewUsage={!!auth.canViewUsage}
+            now={now}
+            feedState={feed}
+            feedLabel={
+              feed === 'live'
+                ? 'Live updates'
+                : feed === 'polling'
+                  ? 'Updates every 10 seconds'
+                  : feed === 'idle'
+                    ? 'Updates every 15 seconds'
+                    : feed.startsWith('limited:')
+                      ? feed.slice(8)
+                      : feed === 'paused'
+                        ? 'Updates paused while hidden'
+                        : feed === 'reconnecting'
+                          ? 'Reconnecting to dashboard'
+                          : 'Connecting…'
+            }
+            focusReading={focusReading}
+            onFocusReadingChange={changeFocusReading}
+            notifications={
+              <>
                 <DesktopNotifications
                   key={connectionVersion}
                   snapshot={snapshot}
@@ -675,437 +545,195 @@ function App() {
                     setConnectionVersion((value) => value + 1);
                   }}
                 />
-                <div className="page-heading">
-                  <div>
-                    <div className="eyebrow">CODEX AT A GLANCE</div>
-                    <h1>
-                      {section === 'tasks'
-                        ? 'Your work, in view.'
-                        : section === 'machines'
-                          ? 'Every machine, connected.'
-                          : section === 'sessions'
-                            ? 'All your Codex sessions.'
-                            : section === 'usage'
-                              ? 'Account usage'
-                              : 'Bring your tasks into view.'}
-                    </h1>
-                    <p>
-                      {section === 'tasks'
-                        ? 'The big picture, without the terminal noise.'
-                        : section === 'machines'
-                          ? 'Collector connectivity is independent of task activity.'
-                          : section === 'sessions'
-                            ? 'Browse saved conversations across every connected machine.'
-                            : section === 'usage'
-                              ? 'Subscription allowance and reset times on this machine.'
-                              : 'Launch locally. Follow along from anywhere.'}
-                    </p>
-                  </div>
-                  {(auth.canExecute || (section === 'tasks' && auth.canCoordinate)) && (
-                    <div className="page-actions">
-                      {section === 'tasks' && auth.canCoordinate && (
-                        <EnrollmentButton key={displayClient.connectionScope()} />
-                      )}
-                      {auth.canExecute && (
-                        <button className="new-task-button" onClick={() => setLaunch({})}>
-                          + New task
-                        </button>
-                      )}
-                    </div>
+              </>
+            }
+            actions={
+              (auth.canExecute || (section === 'tasks' && auth.canCoordinate)) && (
+                <>
+                  {section === 'tasks' && auth.canCoordinate && (
+                    <EnrollmentButton key={displayClient.connectionScope()} />
                   )}
-                  <div className="date-label">
-                    {new Date(now).toLocaleDateString(undefined, {
-                      weekday: 'short',
-                      month: 'short',
-                      day: 'numeric',
-                    })}
-                    <span>Personal workspace</span>
-                  </div>
-                </div>
-                {selected && !selectedTask && (
-                  <p className="setup-status">
-                    Waiting for task events from the collector…{' '}
-                    <button onClick={() => setSelected(null)}>Dismiss</button>
-                  </p>
-                )}
-                {taskError && <p className="warning">{taskError}</p>}
-                {reviewError &&
-                  !selected &&
-                  !list.some((task) => task.id === reviewError.taskId) && (
-                    <p className="warning" role="alert">
-                      {reviewError.text}
-                    </p>
+                  {auth.canExecute && (
+                    <button className="new-task-button" onClick={() => setLaunch({})}>
+                      + New task
+                    </button>
                   )}
-                {reviewNotice && (
-                  <div className="review-notice" role="status">
-                    <span>{reviewNotice.text}</span>
-                    <button
-                      onClick={() => {
-                        setSection('tasks');
-                        setView(reviewNotice.view);
-                        setQuery('');
-                        setMachine('all');
-                        setTaskLocation('');
-                        setReviewNotice(null);
-                      }}
-                    >
-                      {reviewNotice.view === 'finished' ? 'View Finished' : 'View Active'}
-                    </button>
-                    <button
-                      aria-label="Dismiss review notice"
-                      onClick={() => setReviewNotice(null)}
-                    >
-                      ×
-                    </button>
-                  </div>
-                )}
-                {feed === 'reconnecting' && snapshot && (
-                  <div className="banner warning">
-                    Dashboard connection interrupted. Showing the last received state while
-                    reconnecting.
-                  </div>
-                )}
-                {tasks.some((t) => t.demo) && (
-                  <div className="demo-banner">
-                    <span className="demo-label">DEMO</span>
-                    <span>
-                      Sample tasks are included for preview. Each is labeled; machine heartbeats are
-                      simulated.
-                    </span>
-                  </div>
-                )}
-                <Activity mode={section === 'tasks' ? 'visible' : 'hidden'}>
-                  <>
-                    <div className="stats-grid">
-                      {[
-                        {
-                          name: 'In progress',
-                          count: tasks.filter((t) => t.status === 'running').length,
-                          icon: 'pulse',
-                          tone: 'teal',
-                          filter: 'active',
-                        },
-                        {
-                          name: 'Input requested',
-                          count: tasks.filter(
-                            (t) => t.status === 'needs_input' || t.questionControl,
-                          ).length,
-                          icon: 'alert',
-                          tone: 'amber',
-                          filter: 'attention',
-                        },
-                        {
-                          name: 'Review outcome',
-                          count: tasks.filter((t) => t.status === 'review').length,
-                          icon: 'clock',
-                          tone: 'purple',
-                          filter: 'attention',
-                        },
-                        {
-                          name: 'Completed',
-                          count: tasks.filter((t) => t.status === 'completed').length,
-                          icon: 'check',
-                          tone: 'gray',
-                          filter: 'finished',
-                        },
-                      ].map((s) => (
-                        <button className="stat" key={s.name} onClick={() => setView(s.filter)}>
-                          <span className={`stat-icon ${s.tone}`}>
-                            <Icon name={s.icon} />
-                          </span>
-                          <span>
-                            <span className="stat-label">{s.name}</span>
-                            <strong>{s.count.toString().padStart(2, '0')}</strong>
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                    <LocationPicker
-                      kind="tasks"
-                      value={taskLocation}
-                      disabled={!snapshot}
-                      locations={[...locationCounts]
-                        .map(([path, count]) => ({ path, count }))
-                        .sort((a, b) => a.path.localeCompare(b.path))}
-                      onChange={setTaskLocation}
-                    />
-                    <div className="tasks-toolbar">
-                      <div className="view-tabs" aria-label="Task views">
-                        {[
-                          ['active', 'Active', active.length],
-                          ['attention', 'Needs attention', needs.length],
-                          ['finished', 'Finished', finished.length],
-                          ['all', 'All tasks', tasks.length],
-                        ].map(([key, label, count]) => (
-                          <button
-                            key={key}
-                            className={view === key ? 'selected' : ''}
-                            aria-pressed={view === key}
-                            onClick={() => setView(String(key))}
-                          >
-                            {label}
-                            <span>{count}</span>
-                          </button>
-                        ))}
-                      </div>
-                      <div className="filters">
-                        <label className="search">
-                          <Icon name="search" size={16} />
-                          <input
-                            placeholder="Search tasks…"
-                            value={query}
-                            onChange={(e) => setQuery(e.target.value)}
-                            aria-label="Search tasks"
-                          />
-                        </label>
-                        <select
-                          value={machine}
-                          onChange={(e) => {
-                            setMachine(e.target.value);
-                            setTaskLocation('');
-                          }}
-                          aria-label="Filter by machine"
-                        >
-                          <option value="all">All machines</option>
-                          {[...new Set(tasks.map((t) => t.machine))].sort().map((m) => (
-                            <option key={m}>{m}</option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-                    <div className="list-caption">
-                      <span>
-                        {view === 'active'
-                          ? 'Open tasks'
-                          : view === 'attention'
-                            ? 'Ready for your attention'
-                            : view === 'finished'
-                              ? 'Ended runs & reported completions'
-                              : 'All monitored tasks'}
-                      </span>
-                      <span>
-                        {cards.length} {cards.length === 1 ? 'task' : 'tasks'} · latest attention
-                        first
-                      </span>
-                    </div>
-                    {snapshot?.tasksTruncated && (
-                      <p className="warning">
-                        Showing up to 500 tasks. Older tasks remain in the database.
-                      </p>
-                    )}
-                    <GroupedTasks
-                      entries={allCards}
-                      visible={new Set(cards)}
-                      render={({ task: t }) => (
-                        <TaskCard
-                          key={t.id}
-                          task={t}
-                          stale={stale}
-                          observedAt={observedAt}
-                          collector={collectorFor(t)}
-                          now={now}
-                          timeout={timeout}
-                          onOpen={() => setSelected(t.id)}
-                          onFollowUp={
-                            followUpAction(t, auth) ? (text) => followUp(t, text) : undefined
-                          }
-                          followUpReason={followUpAction(t, auth)?.reason}
-                          canStop={auth.canExecute}
-                          canPasteFilePaths={auth.canPasteFilePaths}
-                          review={reviewAction(t, auth)}
-                          reviewError={reviewError?.taskId === t.id ? reviewError.text : undefined}
-                          onReview={() => void applyReview(t)}
-                          reviewBusy={reviewBusy}
-                        />
-                      )}
-                    />
-                    {list.length === 0 && (
-                      <div className="empty-state">
-                        <span>
-                          <Icon name="grid" size={28} />
-                        </span>
-                        <h2>
-                          {query || taskLocation || machine !== 'all'
-                            ? 'No matching tasks'
-                            : 'A clear view, ready for work.'}
-                        </h2>
-                        <p>
-                          {query || taskLocation || machine !== 'all'
-                            ? 'Try another search, location, or machine filter.'
-                            : 'Tasks launched through the collector appear here. Tasks awaiting review stay open for a follow-up.'}
-                        </p>
-                        <button
-                          onClick={() => {
-                            if (query || taskLocation || machine !== 'all') {
-                              setQuery('');
-                              setTaskLocation('');
-                              setMachine('all');
-                            } else setSection('guide');
-                          }}
-                        >
-                          {query || taskLocation || machine !== 'all'
-                            ? 'Clear filters'
-                            : 'Open connection guide'}
-                          <Icon name="chevron" size={14} />
-                        </button>
-                      </div>
-                    )}
-                    <p className="overview-footnote">
-                      <Icon name="pulse" size={14} /> Quiet doesn’t mean stuck. Activity,
-                      connection, and completion are tracked separately.
-                    </p>
-                  </>
-                </Activity>
-                <Activity mode={section === 'sessions' ? 'visible' : 'hidden'}>
-                  <Sessions
-                    collectors={collectors}
-                    canCoordinate={auth.canCoordinate}
-                    executionCollectorId={auth.canExecute ? auth.collectorId : undefined}
-                    activeTaskIds={tasks
-                      .filter(
-                        (t) => t.status === 'running' || (t.status === 'needs_input' && !t.endedAt),
-                      )
-                      .map((t) => t.id)}
-                    onResume={
-                      auth.canExecute
-                        ? (session) =>
-                            setLaunch({
-                              sessionId: session.id,
-                              title: session.title,
-                              cwd: session.cwd ?? undefined,
-                              model: session.modelSettings?.model ?? undefined,
-                              reasoningEffort: session.modelSettings?.reasoningEffort ?? undefined,
-                            })
-                        : undefined
-                    }
-                    onTask={(id) => {
-                      setSelected(id);
-                      setSection('tasks');
-                    }}
-                  />
-                </Activity>
-                {section === 'usage' && auth.canViewUsage && (
-                  <Usage key={displayClient.connectionScope()} manage={!!auth.canManageUsage} />
-                )}
-                {section === 'machines' ? (
-                  <div className="machine-grid">
-                    {auth.canCoordinate && (
-                      <CoordinationPanel key={displayClient.connectionScope()} />
-                    )}
-                    {auth.canManageRemote && (
-                      <RemotePanel supported={!!auth.canPairAccounts} onChanged={checkAuth} />
-                    )}
-                    {auth.remote && (
-                      <article className="info-card">
-                        <h2>Connected remotely</h2>
-                        <p>
-                          You are controlling {auth.machine ?? 'this PC'} through the website relay.
-                          Keep the PC awake and its service running.
-                        </p>
-                      </article>
-                    )}
-                    {collectors.map((c) => (
-                      <article className="info-card" key={c.id}>
-                        <Icon name="machine" size={28} />
-                        <h2>{c.machine}</h2>
-                        <span
-                          className={`connection ${stale ? 'Waiting for a fresh update' : connection(c, observedAt, timeout)}`}
-                        >
-                          <span className="dot" />
-                          {stale
-                            ? 'Waiting for a fresh update'
-                            : connection(c, observedAt, timeout)}
-                        </span>
-                        <dl>
-                          <dt>Last heartbeat</dt>
-                          <dd>
-                            {c.lastHeartbeat
-                              ? `${duration(now - Date.parse(c.lastHeartbeat))} ago`
-                              : 'Never received'}
-                          </dd>
-                          <dt>Queued events</dt>
-                          <dd>{c.queued}</dd>
-                          <dt>Dropped events</dt>
-                          <dd>{c.dropped}</dd>
-                        </dl>
-                        <small>
-                          {c.id.startsWith('demo-') ? 'DEMO · simulated machine' : c.id}
-                        </small>
-                      </article>
-                    ))}
-                    {collectors.length === 0 && (
-                      <p>
-                        No collectors have sent a heartbeat. Start the collector daemon on your
-                        Codex machine.
-                      </p>
-                    )}
-                  </div>
-                ) : (
-                  <div className="guide" hidden={section !== 'guide'}>
-                    <article className="info-card">
-                      <span className="step-number">01</span>
-                      <h2>Connect a machine</h2>
-                      <p>
-                        Configure its backend address and unique collector credentials in{' '}
-                        <code>.collector.env</code>. Keep this file private.
-                      </p>
-                      <pre>npm run collector -- daemon</pre>
-                    </article>
-                    <article className="info-card">
-                      <span className="step-number">02</span>
-                      <h2>Launch a monitored task</h2>
-                      <p>
-                        Submit a one-prompt new or resumed Codex exec run here, or launch it from
-                        the machine’s terminal.
-                      </p>
-                      <pre>
-                        {
-                          'npm run collector -- new --prompt-file task.txt -- --dangerously-bypass-approvals-and-sandbox\n\nnpm run collector -- resume SESSION_ID --prompt-file follow-up.txt -- --dangerously-bypass-approvals-and-sandbox'
-                        }
-                      </pre>
-                    </article>
-                    <article className="info-card">
-                      <span className="step-number">03</span>
-                      <h2>Follow the progress here</h2>
-                      <p>
-                        Open a task for messages, reported milestones, commands, file changes, and
-                        errors. Execution and decisions stay on the Codex machine.
-                      </p>
-                      <p>
-                        Wrapped new and resumed sessions stream live updates. The Sessions page also
-                        lists saved CLI, IDE, exec and archived sessions. Viewing stored history
-                        never resumes a session. A finished turn still waits for outcome review.
-                      </p>
-                      <p>
-                        See the project README for setup, local reports, privacy controls, and
-                        Cloudflare deployment.
-                      </p>
-                    </article>
-                  </div>
-                )}
-              </main>
-              <footer className="page-footer">
-                <span>
-                  <span className="tiny-brand">⌁</span> codex status
-                </span>
-                <span>Built for a little more clarity.</span>
+                </>
+              )
+            }
+            footerAction={
+              <button
+                onClick={async () => {
+                  if (auth.mode === 'cloudflare' && !auth.remote)
+                    location.href = '/cdn-cgi/access/logout';
+                  else {
+                    await api('/api/logout', { method: 'POST' });
+                    clearSession();
+                    setSetup(true);
+                    setAuth({ ...auth, authenticated: false });
+                    setSnapshot(null);
+                  }
+                }}
+              >
+                Sign out
+              </button>
+            }
+          >
+            {selected && !selectedTask && (
+              <p className="setup-status">
+                Waiting for task events from the collector…{' '}
+                <button onClick={() => setSelected(null)}>Dismiss</button>
+              </p>
+            )}
+            {taskError && <p className="warning">{taskError}</p>}
+            {reviewNotice && (
+              <div className="review-notice" role="status">
+                <span>{reviewNotice.text}</span>
                 <button
-                  onClick={async () => {
-                    if (auth.mode === 'cloudflare' && !auth.remote)
-                      location.href = '/cdn-cgi/access/logout';
-                    else {
-                      await api('/api/logout', { method: 'POST' });
-                      clearSession();
-                      setSetup(true);
-                      setAuth({ ...auth, authenticated: false });
-                      setSnapshot(null);
-                    }
+                  onClick={() => {
+                    setSection('tasks');
+                    setFilters({ ...defaultFilters, view: reviewNotice.view });
+                    setReviewNotice(null);
                   }}
                 >
-                  Sign out
+                  {reviewNotice.view === 'finished' ? 'View Finished' : 'View Active'}
                 </button>
-              </footer>
-            </div>
+                <button aria-label="Dismiss review notice" onClick={() => setReviewNotice(null)}>
+                  ×
+                </button>
+              </div>
+            )}
+            {feed === 'reconnecting' && snapshot && (
+              <div className="banner warning">
+                Dashboard connection interrupted. Showing the last received state while
+                reconnecting.
+              </div>
+            )}
+            <Activity mode={section === 'tasks' ? 'visible' : 'hidden'}>
+              <DashboardTasks
+                entries={tasks.map((task) => {
+                  const collector = collectorFor(task);
+                  return {
+                    task,
+                    collector,
+                    needsAttention: attention(
+                      task,
+                      stale ? undefined : collector,
+                      observedAt,
+                      timeout,
+                    ),
+                  };
+                })}
+                machines={[...new Set(tasks.map((t) => t.machine))]
+                  .sort()
+                  .map((name) => ({ id: name, name }))}
+                filters={filters}
+                onFilters={setFilters}
+                loaded={!!snapshot}
+                truncated={!!snapshot?.tasksTruncated}
+                onGuide={() => setSection('guide')}
+                reviewError={selected ? null : reviewError}
+                render={({ task: t, collector }) => (
+                  <TaskCard
+                    key={t.id}
+                    task={t}
+                    stale={stale}
+                    observedAt={observedAt}
+                    collector={collector}
+                    now={now}
+                    timeout={timeout}
+                    onOpen={() => setSelected(t.id)}
+                    onFollowUp={followUpAction(t, auth) ? (text) => followUp(t, text) : undefined}
+                    followUpReason={followUpAction(t, auth)?.reason}
+                    canStop={auth.canExecute}
+                    canPasteFilePaths={auth.canPasteFilePaths}
+                    review={reviewAction(t, auth)}
+                    reviewError={reviewError?.taskId === t.id ? reviewError.text : undefined}
+                    onReview={() => void applyReview(t)}
+                    reviewBusy={reviewBusy}
+                  />
+                )}
+              />
+            </Activity>
+            <Activity mode={section === 'sessions' ? 'visible' : 'hidden'}>
+              <Sessions
+                collectors={collectors}
+                canCoordinate={auth.canCoordinate}
+                executionCollectorId={auth.canExecute ? auth.collectorId : undefined}
+                activeTaskIds={tasks
+                  .filter(
+                    (t) => t.status === 'running' || (t.status === 'needs_input' && !t.endedAt),
+                  )
+                  .map((t) => t.id)}
+                onResume={
+                  auth.canExecute
+                    ? (session) =>
+                        setLaunch({
+                          sessionId: session.id,
+                          title: session.title,
+                          cwd: session.cwd ?? undefined,
+                          model: session.modelSettings?.model ?? undefined,
+                          reasoningEffort: session.modelSettings?.reasoningEffort ?? undefined,
+                        })
+                    : undefined
+                }
+                onTask={(id) => {
+                  setSelected(id);
+                  setSection('tasks');
+                }}
+              />
+            </Activity>
+            {section === 'usage' && auth.canViewUsage && (
+              <Usage key={displayClient.connectionScope()} manage={!!auth.canManageUsage} />
+            )}
+            {section === 'machines' && (
+              <div className="machine-grid">
+                {auth.canCoordinate && <CoordinationPanel key={displayClient.connectionScope()} />}
+                {auth.canManageRemote && (
+                  <RemotePanel supported={!!auth.canPairAccounts} onChanged={checkAuth} />
+                )}
+                {auth.remote && (
+                  <article className="info-card">
+                    <h2>Connected remotely</h2>
+                    <p>
+                      You are controlling {auth.machine ?? 'this PC'} through the website relay.
+                      Keep the PC awake and its service running.
+                    </p>
+                  </article>
+                )}
+                {collectors.map((c) => (
+                  <article className="info-card" key={c.id}>
+                    <Icon name="machine" size={28} />
+                    <h2>{c.machine}</h2>
+                    <span
+                      className={`connection ${stale ? 'Waiting for a fresh update' : connection(c, observedAt, timeout)}`}
+                    >
+                      <span className="dot" />
+                      {stale ? 'Waiting for a fresh update' : connection(c, observedAt, timeout)}
+                    </span>
+                    <dl>
+                      <dt>Last heartbeat</dt>
+                      <dd>
+                        {c.lastHeartbeat
+                          ? `${duration(now - Date.parse(c.lastHeartbeat))} ago`
+                          : 'Never received'}
+                      </dd>
+                      <dt>Queued events</dt>
+                      <dd>{c.queued}</dd>
+                      <dt>Dropped events</dt>
+                      <dd>{c.dropped}</dd>
+                    </dl>
+                    <small>{c.id.startsWith('demo-') ? 'DEMO · simulated machine' : c.id}</small>
+                  </article>
+                ))}
+                {collectors.length === 0 && (
+                  <p>
+                    No collectors have sent a heartbeat. Start the collector daemon on your Codex
+                    machine.
+                  </p>
+                )}
+              </div>
+            )}
             {launch && (
               <RunForm
                 auth={auth}
@@ -1119,16 +747,13 @@ function App() {
                 onClose={() => setLaunch(null)}
                 onReplySent={() => {
                   setSection('tasks');
-                  setView('active');
+                  setFilters(defaultFilters);
                   setSelected(null);
-                  setQuery('');
-                  setMachine('all');
-                  setTaskLocation('');
                   setReplySentAt(Date.now());
                 }}
                 onTask={(id) => {
                   setSection('tasks');
-                  setView('active');
+                  setFilters((current) => ({ ...current, view: 'active' }));
                   setSelected(id);
                 }}
               />
@@ -1165,7 +790,7 @@ function App() {
                 Reply submitted. Follow its progress here.
               </div>
             )}
-          </div>
+          </Dashboard>
         </ApiProvider>
       </Activity>
     </>

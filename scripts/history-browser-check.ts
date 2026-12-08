@@ -192,7 +192,7 @@ try {
   await page.getByRole('button', { name: 'Close details', exact: true }).click();
   await page.getByRole('combobox', { name: 'Workspace', exact: true }).selectOption('all');
   const localCard = page.locator(`.remote-task[data-machine-id="${a.id}"]`);
-  await expect(localCard.locator('.remote-task-origin')).toContainText('Local');
+  await expect(localCard.locator('.card-machine')).toContainText('Local');
   await expect(
     page
       .getByRole('combobox', { name: 'Workspace', exact: true })

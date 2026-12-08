@@ -170,6 +170,8 @@ export function TaskCard({
   reviewError,
   canStop,
   canPasteFilePaths,
+  connectionType,
+  connectionWarning,
   openDisabled,
   openLabel = 'View details',
 }: {
@@ -188,6 +190,8 @@ export function TaskCard({
   reviewError?: string;
   canStop?: boolean;
   canPasteFilePaths?: boolean;
+  connectionType?: 'Local' | 'Remote';
+  connectionWarning?: string;
   openDisabled?: boolean;
   openLabel?: string;
 }) {
@@ -351,10 +355,11 @@ export function TaskCard({
         </>
       )}
       <div className="card-meta">
-        {!compact && (
+        {(!compact || connectionType) && (
           <span className="card-machine">
             <Icon name="machine" size={13} />
             {machineName ?? t.machine}
+            {connectionType && ` · ${connectionType}`}
           </span>
         )}
         {t.threadId && (
@@ -381,6 +386,7 @@ export function TaskCard({
           </>
         )}
       </div>
+      {connectionWarning && <p className="warning">{connectionWarning}</p>}
       <footer className="card-footer">
         <Connection
           task={t}
