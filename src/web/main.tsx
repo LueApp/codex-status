@@ -1136,6 +1136,7 @@ function App() {
             {selectedTask && (
               <TaskDetail
                 task={selectedTask}
+                canSummarizeRuns={auth.canSummarizeRuns}
                 now={now}
                 canCoordinate={auth.canCoordinate && selectedTask.collectorId === auth.collectorId}
                 onRename={

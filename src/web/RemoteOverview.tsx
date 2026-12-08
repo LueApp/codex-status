@@ -916,6 +916,7 @@ export function RemoteOverview({
         >
           <TaskDetail
             task={{ ...selectedTask, machine: selectedMachine.name }}
+            canSummarizeRuns={selectedMachine.auth?.canSummarizeRuns}
             now={
               Date.parse(selectedMachine.snapshot!.now) +
               Date.now() -

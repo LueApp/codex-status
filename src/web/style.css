@@ -3355,3 +3355,8 @@ pre.command {
 .usage-settings .usage-check {
   justify-content: flex-start;
 }
+
+.run-summary-claim { margin-block: .35rem .65rem; overflow-wrap: anywhere; }
+.run-summary-claim details { margin-top: .25rem; font-size: .88em; }
+.run-summary-claim summary { cursor: pointer; text-decoration: underline; }
+.run-summary-claim pre { white-space: pre-wrap; overflow-wrap: anywhere; }

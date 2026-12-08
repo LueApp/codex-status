@@ -20,6 +20,14 @@ Codex Status owns sign-in, quota polling, reset handling, and settings for the a
 
 A separate **Usage Watch accounts** section appears only if a previous installation is detected. Those cards display saved readings from that installation. Confirm a fresh reading under **Codex Status accounts** before uninstalling a previous watcher.
 
+## Run summaries
+
+Open a finished run’s **View details → Summarize this run** to generate a suggested title, outcome, changes, checks and next action. Expand an event citation to read the dated excerpt. A summary is advisory and does not rename the task or change its status.
+
+On the service machine, save an OpenAI project API key as the only line in `~/.config/codex-status/openai-summary.key` in an owner-only file (mode `0600`). The service reads it when you generate a summary, so adding or rotating the key needs no restart. For an alternate path or a container-mounted secret, set `CODEX_STATUS_SUMMARY_KEY_FILE` in the service environment. The default model is `gpt-6-luna`; `CODEX_STATUS_SUMMARY_MODEL` accepts a Responses model supporting structured outputs and low reasoning effort.
+
+Opening details loads the local SQLite cache. Pressing the button sends bounded, redacted excerpts from the latest run to the OpenAI Responses API using the project's API billing and `store: false`. These include request and progress text, commands and exit status, file-change paths, and reported checks. The summarizer skips captured command output and earlier runs and does not open workspace files. Incomplete evidence is labeled. Other operators viewing the same task reuse the cached result until its event sequence changes.
+
 ## How it works
 
 1. Open the website. With web2local running on the Codex machine, click **Install with web2local** or **Start / connect existing service** and approve the native dialogs.

@@ -24,7 +24,7 @@ export function allowedRemoteRequest(method: string, path: string) {
       ].includes(pathname)
     )
       return true;
-    return /^\/api\/(?:tasks\/[a-f0-9-]{36}(?:\/events)?|sessions\/history\/[a-f0-9-]{36})$/.test(
+    return /^\/api\/(?:tasks\/[a-f0-9-]{36}(?:\/(?:events|summary))?|sessions\/history\/[a-f0-9-]{36})$/.test(
       pathname,
     );
   }
@@ -36,7 +36,7 @@ export function allowedRemoteRequest(method: string, path: string) {
       /^\/api\/uploads\/[a-f0-9-]{36}\/(?:chunk|finish|cancel)$/.test(pathname) ||
       /^\/api\/executions\/[a-f0-9-]{36}\/stop$/.test(pathname) ||
       /^\/api\/executions\/[a-f0-9-]{36}\/(?:steer|answer)$/.test(pathname) ||
-      /^\/api\/tasks\/[a-f0-9-]{36}\/review$/.test(pathname) ||
+      /^\/api\/tasks\/[a-f0-9-]{36}\/(?:review|summary)$/.test(pathname) ||
       [
         '/api/coordination/enroll',
         '/api/coordination/manage',

@@ -1,3 +1,5 @@
+import { RunSummaries, type SummaryConfig } from './run-summary.js';
+import { isCoordinationWait } from '../shared/events.js';
 import { usageRoutes, type UsageConfig } from './usage-routes.js';
 import { Coordination, CoordinationError } from './coordination.js';
 import { coordinationRoutes } from './coordination-routes.js';
@@ -60,12 +62,14 @@ export interface AppConfig extends AuthConfig {
   execution?: ExecutionConfig;
   clipboard?: ClipboardReader;
   usage?: UsageConfig;
+  runSummary?: SummaryConfig;
 }
 export async function buildApp(config: AppConfig) {
   const sessionCookie = (token: string) =>
     `dashboard_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${sessionLifetimeSeconds}${config.secureCookie ? '; Secure' : ''}`;
   const app = Fastify({ logger: false, bodyLimit: 1024 * 1024, requestTimeout: 15000 });
   const store = new Store(config.dbPath);
+  const summaries = config.runSummary ? new RunSummaries(store, config.runSummary) : null;
   const sessions = new SessionStore(store);
   const historyCleanup = setInterval(() => {
     sessions.pruneHistory();
@@ -277,6 +281,7 @@ export async function buildApp(config: AppConfig) {
     canCoordinate: !!coordination && (await auth.operator(req)),
     canRememberRunSettings: !!config.execution?.enabled && (await auth.operator(req)),
     canRenameSessions: await auth.operator(req),
+    canSummarizeRuns: !!summaries && (await auth.operator(req)),
     canReviewTasks: !!config.execution && (await auth.operator(req)),
     canManageRemote: !auth.isRemote(req) && (await auth.operator(req)),
     canPairAccounts: !auth.isRemote(req) && (await auth.operator(req)),
@@ -503,6 +508,27 @@ export async function buildApp(config: AppConfig) {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const task = store.task(id);
     return task ? displayTask(task) : reply.code(404).send({ error: 'Task not found' });
+  });
+  app.route({
+    method: ['GET', 'POST'],
+    url: '/api/tasks/:id/summary',
+    handler: async (req, reply) => {
+      if (!summaries || !(await auth.operator(req)))
+        return reply.code(403).send({ error: 'Run summaries require operator access.' });
+      const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+      const { seq } = z.object({ seq: z.coerce.number().int().positive() }).parse(req.query);
+      const task = store.task(id);
+      if (!task) return reply.code(404).send({ error: 'Task not found.' });
+      if (
+        !task.endedAt ||
+        task.demo ||
+        task.lastSeq !== seq ||
+        isCoordinationWait(displayTask(task).status)
+      )
+        return reply.code(409).send({ error: 'Open the latest finished run to summarize it.' });
+      const state = req.method === 'POST' ? summaries.start(task) : summaries.state(task);
+      return reply.code(state.status === 'generating' ? 202 : 200).send(state);
+    },
   });
   app.post('/api/response-image', async (req, reply) => {
     if (!config.execution?.enabled || !(await auth.operator(req)))
@@ -819,6 +845,7 @@ export async function buildApp(config: AppConfig) {
     if (notifyTimer) clearTimeout(notifyTimer);
     await coordination?.close();
     executions?.detach();
+    await summaries?.close();
     store.close();
   });
   return { app, store, remote };

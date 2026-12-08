@@ -1,3 +1,5 @@
+import { RunSummary } from './RunSummary.js';
+import { isCoordinationWait } from '../shared/events.js';
 import { NativeWorkers } from './NativeWorkers.js';
 import { formatReportTiming } from '../shared/time-remaining.js';
 import { ThreadIdentity } from './ThreadIdentity.js';
@@ -568,6 +570,7 @@ function EventContent({ e }: { e: TaskEvent }) {
 }
 export function TaskDetail({
   task,
+  canSummarizeRuns,
   now,
   canCoordinate,
   close,
@@ -584,6 +587,7 @@ export function TaskDetail({
   task: Task;
   now: number;
   canCoordinate?: boolean;
+  canSummarizeRuns?: boolean;
   close: () => void;
   onRename?: (name: string) => void;
   onFollowUp?: (text?: string) => void;
@@ -771,6 +775,13 @@ export function TaskDetail({
               This PC is unavailable. Showing the last received details; actions will be available
               when it reconnects.
             </p>
+          )}
+          {canSummarizeRuns && task.endedAt && !task.demo && !isCoordinationWait(task.status) && (
+            <RunSummary
+              key={connectionScope() + task.id + '/' + task.lastSeq}
+              taskId={task.id}
+              seq={task.lastSeq}
+            />
           )}
           <TaskQuestions
             task={task}

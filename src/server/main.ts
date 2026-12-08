@@ -1,3 +1,4 @@
+import { homedir } from 'node:os';
 import { resolve, dirname } from 'node:path';
 import { installedUsageWidget } from './usage-widget.js';
 import { buildApp } from './app.js';
@@ -35,6 +36,12 @@ if (
 const { app, store } = await buildApp({
   mode,
   dbPath: process.env.DB_PATH ?? './data/dashboard.sqlite',
+  runSummary: {
+    keyFile:
+      process.env.CODEX_STATUS_SUMMARY_KEY_FILE ||
+      resolve(homedir(), '.config/codex-status/openai-summary.key'),
+    model: process.env.CODEX_STATUS_SUMMARY_MODEL || 'gpt-6-luna',
+  },
   webRoot: resolve('web-dist'),
   viewerPassword: process.env.VIEWER_PASSWORD ?? '',
   sessionSecret: process.env.SESSION_SECRET ?? '',
