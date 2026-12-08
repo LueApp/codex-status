@@ -18,7 +18,7 @@ export async function bridgeRequest(port: number, path: string, body?: unknown) 
   if (!response.ok) throw new Error(result.error ?? 'web2local request failed.');
   return result;
 }
-export async function installerSource() {
+export async function installerSource(expectedVersion?: string) {
   const [sourceResponse, manifestResponse] = await Promise.all([
     fetch('/downloads/install.sh', { cache: 'no-store' }),
     fetch('/downloads/manifest.json', { cache: 'no-store' }),
@@ -27,10 +27,106 @@ export async function installerSource() {
     throw new Error('Installer not built here. Use the published site or npm run site:build.');
   const source = await sourceResponse.text(),
     manifest = await manifestResponse.json();
+  if (expectedVersion && manifest.version !== expectedVersion)
+    throw new Error('The published version changed. Check again before updating.');
   if ((await sha256(source)) !== manifest.sha256)
     throw new Error('Installer checksum mismatch. Reload the page and retry.');
   return source;
 }
+export function downloadScript(source: string, filename: string) {
+  const url = URL.createObjectURL(new Blob([source], { type: 'text/x-shellscript' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+export function updateArguments(port: string, deviceId?: string) {
+  return `${shellQuote(location.origin)} --update ${shellQuote(port)}${deviceId ? ' ' + shellQuote(deviceId) : ''}`;
+}
+
+export async function updateSource(version: string, port: string, deviceId?: string) {
+  return (await installerSource(version)).replace(
+    '# CODEX_STATUS_ARGUMENTS',
+    `set -- ${updateArguments(port, deviceId)}`,
+  );
+}
+
+async function deployScript(port: number, source: string, mode: string, signal: AbortSignal) {
+  signal.throwIfAborted();
+  await bridgeRequest(port, '/handshake', { origin: location.origin });
+  const digest = await sha256(source);
+  signal.throwIfAborted();
+  const result = await bridgeRequest(port, '/deploy', {
+    source,
+    sha256: digest,
+    filename: `codex-status-${mode}.sh`,
+    command: 'bash',
+    args: [],
+  });
+  return result.pid as number | undefined;
+}
+
+export async function updateWithWeb2local({
+  bridgePort,
+  service,
+  deviceId,
+  version,
+  signal,
+  onStatus,
+  onLog,
+}: {
+  bridgePort: number;
+  service: string;
+  deviceId?: string;
+  version: string;
+  signal: AbortSignal;
+  onStatus: (message: string) => void;
+  onLog: (message: string) => void;
+}): Promise<AuthState> {
+  const direct = directClient(service);
+  if (!direct.isLocalConnection())
+    throw new Error('web2local requires a local connection to this PC.');
+  const source = await updateSource(version, new URL(service).port, deviceId);
+  onStatus('Approve the service update in web2local on this machine.');
+  let pid = await deployScript(bridgePort, source, 'update', signal);
+  onStatus('Waiting for the updated service to reconnect…');
+  const deadline = Date.now() + 5 * 60000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    signal.throwIfAborted();
+    if (pid) {
+      const processes = await bridgeRequest(bridgePort, '/ps');
+      if (processes.processes?.some((p: { pid: number }) => p.pid === pid)) continue;
+      const log = await bridgeRequest(bridgePort, `/logs?pid=${pid}`).catch(() => undefined);
+      // Some older bridges remove finished processes and their logs together.
+      const tail = String(log?.tail ?? '').slice(-8000);
+      onLog(tail);
+      if (tail && !tail.includes('Service started.'))
+        throw new Error(
+          'Update stopped before the service restarted. Review the installer output.',
+        );
+      pid = undefined;
+    }
+    try {
+      const next = await direct.api<AuthState>('/api/auth', {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
+      });
+      if (
+        next.authenticated &&
+        !next.remote &&
+        next.version === version &&
+        (!deviceId || next.accountMachine?.id === deviceId)
+      )
+        return next;
+    } catch {
+      /* The service may still be restarting. */
+    }
+  }
+  throw new Error('The installed version could not be confirmed. Check the service connection.');
+}
+
 export async function beginSetup(options: {
   mode: 'install' | 'start' | 'download';
   bridgePort: number;
@@ -58,26 +154,13 @@ export async function beginSetup(options: {
         );
   let pid: number | undefined;
   if (mode === 'download') {
-    const url = URL.createObjectURL(new Blob([source], { type: 'text/x-shellscript' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'codex-status-install.sh';
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    downloadScript(source, 'codex-status-install.sh');
     onStatus(
       'Run bash ~/Downloads/codex-status-install.sh on Linux. Keep this tab open to finish pairing.',
     );
   } else {
     onStatus('Approve the website and script in the web2local dialog on this machine.');
-    await bridgeRequest(bridgePort, '/handshake', { origin: location.origin });
-    const deployed = await bridgeRequest(bridgePort, '/deploy', {
-      source,
-      sha256: await sha256(source),
-      filename: `codex-status-${mode}.sh`,
-      command: 'bash',
-      args: [],
-    });
-    pid = deployed.pid;
+    pid = await deployScript(bridgePort, source, mode, signal);
     onStatus(
       mode === 'install'
         ? 'Installing the local service…'

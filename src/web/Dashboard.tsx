@@ -1,4 +1,5 @@
 import type { ComponentProps, ReactNode } from 'react';
+import { ServiceUpdates, type UpdateTarget } from './ServiceUpdate.js';
 import { Icon } from './TaskViews.js';
 import { WorkspaceSwitcher } from './WorkspaceSwitcher.js';
 
@@ -46,6 +47,7 @@ export function Dashboard({
   focusReading,
   onFocusReadingChange,
   notifications,
+  updateTargets,
   actions,
   footerAction,
   children,
@@ -63,6 +65,7 @@ export function Dashboard({
   focusReading: boolean;
   onFocusReadingChange: (value: boolean) => void;
   notifications: ReactNode;
+  updateTargets: UpdateTarget[];
   actions: ReactNode;
   footerAction?: ReactNode;
   children: ReactNode;
@@ -153,6 +156,7 @@ export function Dashboard({
             </small>
           </details>
           {notifications}
+          <ServiceUpdates targets={updateTargets} />
           <div className="page-heading">
             <div>
               <div className="eyebrow">CODEX AT A GLANCE</div>

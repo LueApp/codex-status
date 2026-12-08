@@ -29,7 +29,6 @@ import { RunForm, taskResumeTarget, type ResumeTarget } from './RunForm.js';
 import { Usage } from './Usage.js';
 import { Sessions } from './Sessions.js';
 import { followUpAction, isOpenTask, reviewAction } from './task-actions.js';
-import { ServiceUpdate } from './ServiceUpdate.js';
 import { DesktopNotifications } from './DesktopNotifications.js';
 import { notificationsEnabled } from './task-notifications.js';
 
@@ -519,34 +518,31 @@ function App() {
             focusReading={focusReading}
             onFocusReadingChange={changeFocusReading}
             notifications={
-              <>
-                <DesktopNotifications
-                  key={connectionVersion}
-                  snapshot={snapshot}
-                  onEnabledChange={setDesktopNotifications}
-                  onOpen={(id) => {
-                    if (allPCs || setup) returnLocal();
-                    setSection('tasks');
-                    setSelected(id);
-                  }}
-                />
-                <ServiceUpdate
-                  key={`${connectionVersion}:${target()}`}
-                  auth={auth}
-                  activeRuns={
-                    tasks.filter(
-                      (task) =>
-                        task.collectorId === auth.collectorId && !task.demo && !task.endedAt,
-                    ).length
-                  }
-                  onUpdated={(next) => {
-                    setAuth(next);
-                    setSnapshot(null);
-                    setConnectionVersion((value) => value + 1);
-                  }}
-                />
-              </>
+              <DesktopNotifications
+                key={connectionVersion}
+                snapshot={snapshot}
+                onEnabledChange={setDesktopNotifications}
+                onOpen={(id) => {
+                  if (allPCs || setup) returnLocal();
+                  setSection('tasks');
+                  setSelected(id);
+                }}
+              />
             }
+            updateTargets={[
+              {
+                key: String(connectionVersion),
+                client: displayClient,
+                auth,
+                snapshot,
+                unavailable: stale ? 'Waiting for service connection' : undefined,
+                onUpdated: (next) => {
+                  setAuth(next);
+                  setSnapshot(null);
+                  setConnectionVersion((value) => value + 1);
+                },
+              },
+            ]}
             actions={
               (auth.canExecute || (section === 'tasks' && auth.canCoordinate)) && (
                 <>

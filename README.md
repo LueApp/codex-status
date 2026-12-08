@@ -258,7 +258,7 @@ See [Cloudflare settings](docs/deployment.md) for the exact dashboard values and
 
 The Linux installer requires Node 24.15+ (24.x), Codex CLI, curl, and a systemd user session. It downloads a SHA-256-verified runtime with production dependencies included, uses no sudo, and preserves existing credentials/configuration. The web2local deployment script stays below its 1 MiB limit. Start/connect pairs a browser and starts stopped services without restarting an active service.
 
-The connected dashboard checks the machine service version against the website installer and opens an update panel when a newer version is available. The panel offers a web2local update when the service and browser are on the same Linux machine, and a downloadable installer with a terminal command for other connections. Finish active runs first: updating restarts the service and collector. The panel remains available from the dashboard even when the versions match.
+The local dashboard and **All PCs** check each connected service against the published version. A newer version opens the update panel for that PC. The panel offers a web2local update when the service and browser are on the same Linux machine, and a downloadable installer with a terminal command for other connections. Finish active runs first: updating restarts the service and collector. The panel remains available from the dashboard even when the versions match.
 
 | Location                                       | Contents                                      |
 | ---------------------------------------------- | --------------------------------------------- |

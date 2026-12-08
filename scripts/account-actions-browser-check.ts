@@ -1,9 +1,18 @@
 import { chromium, expect } from '@playwright/test';
-import { mkdtempSync, mkdirSync, copyFileSync, chmodSync, writeFileSync, rmSync } from 'node:fs';
+import {
+  mkdtempSync,
+  mkdirSync,
+  copyFileSync,
+  chmodSync,
+  readFileSync,
+  writeFileSync,
+  rmSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
+import packageJson from '../package.json' with { type: 'json' };
 import type { GroupView } from '../src/shared/coordination.js';
 import { execFile, execFileSync } from 'node:child_process';
 import { buildApp, type AppConfig } from '../src/server/app.js';
@@ -183,6 +192,41 @@ try {
       });
     return [relay.origin, localOrigin].includes(origin) ? route.continue() : route.abort();
   });
+  let officeVersion = '0.25.0';
+  let updateDeployments = 0;
+  await page.route(localOrigin + '/api/health', (route) =>
+    route.fulfill({
+      headers: { 'access-control-allow-origin': relay.origin },
+      json: { service: 'codex-status', version: officeVersion },
+    }),
+  );
+  await page.route(`${relay.origin}/remote/machines/${b.id}/api/health`, (route) =>
+    route.fulfill({
+      json: { service: 'codex-status', version: '0.24.0' },
+    }),
+  );
+  await page.route('http://127.0.0.1:7878/**', async (route) => {
+    const headers = {
+      'access-control-allow-origin': relay.origin,
+      'access-control-allow-methods': 'GET, POST, OPTIONS',
+      'access-control-allow-headers': 'Content-Type',
+    };
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/deploy') {
+      const { source, filename } = route.request().postDataJSON();
+      expect(filename).toBe('codex-status-update.sh');
+      expect(source).toContain(
+        `set -- '${relay.origin}' --update '${new URL(localOrigin).port}' '${a.id}'`,
+      );
+      updateDeployments++;
+      officeVersion = packageJson.version;
+      return route.fulfill({ headers, json: { pid: 17 } });
+    }
+    if (path === '/ps') return route.fulfill({ headers, json: { processes: [] } });
+    if (path === '/logs') return route.fulfill({ headers, json: { tail: 'Service started.' } });
+    return route.fulfill({ headers, json: { status: 'ready' } });
+  });
   await page.goto(`${relay.origin}/#remote`);
   await page.getByLabel('Service address', { exact: true }).fill(localOrigin);
   await page.getByLabel('Dashboard password', { exact: true }).fill(a.password);
@@ -226,6 +270,25 @@ try {
   await expect(cardB.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled();
   await expect(page).toHaveURL(relay.origin + '/#all-pcs');
   await expect(page.getByRole('heading', { name: 'Your work, in view.' })).toBeVisible();
+  const officeUpdates = page.getByRole('region', {
+    name: 'Service update for Office PC',
+    exact: true,
+  });
+  const remoteUpdates = page.getByRole('region', { name: 'Service update for PC B', exact: true });
+  await expect(officeUpdates).toContainText('Update available · service 0.25.0');
+  await expect(remoteUpdates).toContainText('Update available · service 0.24.0');
+  await expect(officeUpdates).toContainText('Finish 1 active run');
+  await officeUpdates.getByRole('checkbox').check();
+  await expect(officeUpdates.getByRole('button', { name: 'Update with web2local' })).toBeDisabled();
+  await expect(remoteUpdates.getByRole('button', { name: 'Update with web2local' })).toHaveCount(0);
+  await expect(remoteUpdates.locator('pre')).toContainText(`--update '' '${b.id}'`);
+  const installerDownload = page.waitForEvent('download');
+  await remoteUpdates.getByRole('button', { name: 'Download update installer' }).click();
+  const download = await installerDownload;
+  expect(download.suggestedFilename()).toBe('codex-status-update.sh');
+  expect(readFileSync((await download.path())!, 'utf8')).toContain(
+    `set -- '${relay.origin}' --update '' '${b.id}'`,
+  );
   expect(await dashboardLabels()).toEqual(localLabels);
   await expect(cardA).toContainText('Office PC');
   await expect(cardA.locator('.card-machine')).toContainText('Local');
@@ -855,9 +918,18 @@ try {
   await page.reload();
   await expect(workspace).toHaveValue('all');
   await expect(cardB).toBeVisible();
+  await officeUpdates.getByRole('checkbox').check();
+  await officeUpdates.getByRole('button', { name: 'Update with web2local' }).click();
+  await expect(officeUpdates).toContainText(`Service ${packageJson.version} · check updates`, {
+    timeout: 15000,
+  });
+  await expect(remoteUpdates).toContainText('Update available · service 0.24.0');
+  await expect(workspace).toHaveValue('all');
+  await expect(page).toHaveURL(relay.origin + '/#all-pcs');
+  expect(updateDeployments).toBe(1);
   expect(errors).toEqual([]);
   console.log(
-    'Workspace/actions PASS: local/all/individual PC switching and scoped enrollment, Back/Forward, failed switch rollback, management return, task/session filters and draft retention, PC-specific images, simultaneous live drafts, steering/stopping identical execution IDs, reply/upload/settings routing, offline draft recovery, Done/Reopen, new tasks, saved sessions, and responsive layout. Real local relay/backends; Codex is a fixture.',
+    'Workspace/actions PASS: per-PC update detection, idle checks, account-scoped web2local update and targeted installer download, local/all/individual PC switching and scoped enrollment, Back/Forward, failed switch rollback, management return, task/session filters and draft retention, PC-specific images, simultaneous live drafts, steering/stopping identical execution IDs, reply/upload/settings routing, offline draft recovery, Done/Reopen, new tasks, saved sessions, and responsive layout. Real local relay/backends; Codex is a fixture.',
   );
 } finally {
   clearInterval(collector);

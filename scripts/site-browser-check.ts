@@ -236,17 +236,22 @@ try {
       expect(Buffer.byteLength(body.source)).toBeLessThan(1024 * 1024);
       expect(createHash('sha256').update(body.source).digest('hex')).toBe(body.sha256);
       expect(body.command).toBe('bash');
-      const args = /^set -- '([^']+)' '(\d+)' '([a-f0-9]{64})'$/m.exec(body.source);
-      expect(args).toBeTruthy();
-      expect(args![1]).toBe(siteOrigin);
-      expect(Number(args![2])).toBe(servicePort);
-      writeFileSync(
-        pairingPath,
-        JSON.stringify({ origin: siteOrigin, hash: args![3], expiresAt: Date.now() + 60000 }),
-      );
+      if (body.filename === 'codex-status-update.sh') {
+        expect(body.source).toContain(`set -- '${siteOrigin}' --update '${servicePort}'`);
+      } else {
+        const args = /^set -- '([^']+)' '(\d+)' '([a-f0-9]{64})'$/m.exec(body.source);
+        expect(args).toBeTruthy();
+        expect(args![1]).toBe(siteOrigin);
+        expect(Number(args![2])).toBe(servicePort);
+        writeFileSync(
+          pairingPath,
+          JSON.stringify({ origin: siteOrigin, hash: args![3], expiresAt: Date.now() + 60000 }),
+        );
+      }
       return route.fulfill({ headers, body: '{"pid":1234}' });
     }
-    return route.fulfill({ headers, body: '{"processes":[{"pid":1234}]}' });
+    if (path === '/logs') return route.fulfill({ headers, json: { tail: 'Service started.' } });
+    return route.fulfill({ headers, json: { processes: deployments > 1 ? [] : [{ pid: 1234 }] } });
   });
   await page.goto(siteOrigin);
   await expect(

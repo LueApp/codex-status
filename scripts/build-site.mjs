@@ -31,7 +31,12 @@ try {
   cpSync('web-dist', join(stage, 'web-dist'), { recursive: true });
   cpSync('native-dist', join(stage, 'native-dist'), { recursive: true });
   mkdirSync(join(stage, 'scripts'));
-  for (const name of ['configure-machine.mjs', 'install-machine.sh', 'codex-status-coordinate.mjs'])
+  for (const name of [
+    'configure-machine.mjs',
+    'install-machine.sh',
+    'update-machine.mjs',
+    'codex-status-coordinate.mjs',
+  ])
     cpSync(join('scripts', name), join(stage, 'scripts', name));
   const archivePath = join(out, 'downloads', 'runtime.tar.gz');
   execFileSync(
@@ -64,7 +69,11 @@ command -v curl >/dev/null || { echo 'Install curl first.' >&2; exit 1; }
 curl --noproxy "\${NO_PROXY:-\${no_proxy:-}},127.0.0.1,localhost,::1" -fsS "\${1:?Website origin is required}/downloads/runtime.tar.gz" -o "$install_tmp/runtime.tar.gz"
 printf '%s  %s\\n' '${runtimeHash}' "$install_tmp/runtime.tar.gz" | sha256sum -c -
 tar -xzf "$install_tmp/runtime.tar.gz" -C "$install_tmp"
-bash "$install_tmp/scripts/install-machine.sh" "\${1:-}" "\${2:-}" "\${3:-}"
+if [[ "\${2:-}" == --update ]]; then
+  node "$install_tmp/scripts/update-machine.mjs" "$1" "\${3:-}" "\${4:-}"
+else
+  bash "$install_tmp/scripts/install-machine.sh" "\${1:-}" "\${2:-}" "\${3:-}"
+fi
 `;
   writeFileSync(join(out, 'downloads', 'install.sh'), source);
   writeFileSync(

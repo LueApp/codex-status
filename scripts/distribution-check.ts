@@ -13,8 +13,9 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve, isAbsolute } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { spawn, spawnSync } from 'node:child_process';
-import { parseEnv } from 'node:util';
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
+import { parseEnv, promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 
@@ -213,8 +214,56 @@ try {
   assert.ok(
     (await (await fetch(base + '/coordination.md')).text()).includes('Worker onboarding text'),
   );
+  // Exercise the same target-bound update command offered on All PCs.
+  const device = 'a'.repeat(32);
+  const db = new DatabaseSync(config.DB_PATH);
+  const spool = new DatabaseSync(config.SPOOL_PATH);
+  const updatePC = (portArg: string, id: string) =>
+    promisify(execFile)(
+      'bash',
+      ['site-dist/downloads/install.sh', address, '--update', portArg, id],
+      {
+        env: {
+          ...process.env,
+          PATH: join(dir, 'bin') + ':' + process.env.PATH,
+          CODEX_STATUS_INSTALL_ROOT: dir,
+          CODEX_STATUS_NO_SERVICE: '1',
+        },
+      },
+    );
+  try {
+    db.prepare('INSERT INTO remote_control(id,json) VALUES(1,?)').run(
+      JSON.stringify({ deviceId: device, relayUrl: address }),
+    );
+    await assert.rejects(updatePC(String(port + 1), device), /selected port does not match/);
+    await assert.rejects(updatePC('', 'b'.repeat(32)), /different paired PC/);
+    spool.prepare('INSERT INTO runs(id,seq,active) VALUES(?,0,1)').run('update-guard');
+    await assert.rejects(updatePC(String(port), device), /active collector runs/);
+    spool.prepare('DELETE FROM runs WHERE id=?').run('update-guard');
+    db.prepare('INSERT INTO executions(id,digest,json) VALUES(?,?,?)').run(
+      'update-guard',
+      'fixture',
+      JSON.stringify({ status: 'starting' }),
+    );
+    await assert.rejects(updatePC('', device), /active runs/);
+    db.prepare('DELETE FROM executions WHERE id=?').run('update-guard');
+    await updatePC('', device);
+    assert.deepEqual(
+      privateFiles.map((path) => readFileSync(path, 'utf8')),
+      priorFiles,
+    );
+    assert.equal(
+      db
+        .prepare("SELECT json_extract(json,'$.deviceId') AS id FROM remote_control WHERE id=1")
+        .get()?.id,
+      device,
+    );
+  } finally {
+    spool.close();
+    db.close();
+  }
   console.log(
-    'Distribution PASS: installer/runtime hashes, web2local size limit, literal systemd environment paths, isolated-prefix installation, authenticated production runtime, native enrollment and installed helper inspection from outside the app directory. No user services were installed.',
+    'Distribution PASS: targeted updates, busy-machine refusal, preserved private configuration, installer/runtime hashes, web2local size limit, literal systemd environment paths, isolated-prefix installation, authenticated production runtime, native enrollment and installed helper inspection from outside the app directory. No user services were installed.',
   );
 } finally {
   service?.kill('SIGTERM');

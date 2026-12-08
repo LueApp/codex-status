@@ -420,6 +420,19 @@ export function RemoteOverview({
           }}
         />
       }
+      updateTargets={scopedMachines.map((machine) => ({
+        key: overview!.user.id + ':' + machine.id,
+        name: machine.name,
+        deviceId: machine.id,
+        client: clientFor(machine),
+        auth: machine.auth,
+        snapshot: machine.snapshot,
+        unavailable:
+          error ||
+          machine.error ||
+          (!machine.snapshot || !machine.auth ? 'Checking service…' : undefined),
+        onUpdated: () => refreshAfterAction(machine.id),
+      }))}
       actions={
         (coordinatable.length > 0 || executable.length > 0) && (
           <>

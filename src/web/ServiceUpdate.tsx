@@ -1,23 +1,89 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import packageJson from '../../package.json' with { type: 'json' };
 import { type AuthState } from './transport.js';
-import { useApiClient } from './ApiContext.js';
-import { beginSetup, bridgeRequest, shellQuote } from './web2local.js';
+import type { ApiClient } from './api-client.js';
+import type { Snapshot } from '../shared/events.js';
+import {
+  downloadScript,
+  updateArguments,
+  updateSource,
+  updateWithWeb2local,
+  bridgeRequest,
+  shellQuote,
+} from './web2local.js';
 import { newerVersion } from './service-version.js';
 
-export function ServiceUpdate({
-  auth,
-  activeRuns,
-  onUpdated,
-}: {
-  auth: AuthState;
-  activeRuns: number;
+export interface UpdateTarget {
+  key: string;
+  name?: string;
+  deviceId?: string;
+  client: ApiClient;
+  auth?: AuthState;
+  snapshot?: Snapshot | null;
+  unavailable?: string;
   onUpdated: (auth: AuthState) => void;
+}
+
+export function ServiceUpdates({ targets }: { targets: UpdateTarget[] }) {
+  const [published, setPublished] = useState<string>();
+  const checkManifest = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const response = await fetch('/downloads/manifest.json', { cache: 'no-store', signal });
+      if (!response.ok) throw new Error('Installer unavailable');
+      const { version } = await response.json();
+      if (!signal?.aborted) setPublished(typeof version === 'string' ? version : undefined);
+    } catch {
+      if (!signal?.aborted) setPublished(undefined);
+    }
+  }, []);
+  const enabled = targets.length > 0;
+  useEffect(() => {
+    if (!enabled) return;
+    const abort = new AbortController();
+    const refresh = () => {
+      if (!document.hidden) void checkManifest(abort.signal);
+    };
+    refresh();
+    const timer = setInterval(refresh, 300000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      abort.abort();
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [enabled, checkManifest]);
+  return targets.map((target) => (
+    <ServiceUpdate
+      key={target.key}
+      target={target}
+      published={published}
+      checkManifest={checkManifest}
+    />
+  ));
+}
+
+function activeRunCount(snapshot: Snapshot, auth: AuthState) {
+  return snapshot.tasks.filter(
+    (task) =>
+      !task.demo && !task.endedAt && (!auth.collectorId || task.collectorId === auth.collectorId),
+  ).length;
+}
+
+function ServiceUpdate({
+  target,
+  published,
+  checkManifest,
+}: {
+  target: UpdateTarget;
+  published?: string;
+  checkManifest: () => Promise<void>;
 }) {
-  const { api, connectionScope, isLocalConnection } = useApiClient();
-  const [siteVersion, setSiteVersion] = useState(packageJson.version);
-  const [installed, setInstalled] = useState(auth.version ?? '');
-  const [installerAvailable, setInstallerAvailable] = useState(false);
+  const { auth, client, snapshot, name, unavailable, onUpdated } = target;
+  const { api, connectionScope, isLocalConnection } = client;
+  const activeRuns = snapshot && auth && !unavailable ? activeRunCount(snapshot, auth) : undefined;
+  const siteVersion = published ?? packageJson.version;
+  const [checkedVersion, setInstalled] = useState<string>();
+  const installed = checkedVersion ?? auth?.version ?? '';
   const [open, setOpen] = useState(false);
   const [bridgePort, setBridgePort] = useState(7878);
   const [bridgeReady, setBridgeReady] = useState(false);
@@ -28,37 +94,34 @@ export function ServiceUpdate({
   const [log, setLog] = useState('');
   const abort = useRef<AbortController | null>(null);
   const service = new URL(connectionScope()).origin;
-  const url = new URL(service);
   const local = isLocalConnection();
-  const servicePort = Number(url.port);
+  const port = local ? new URL(service).port : '';
+  const servicePort = Number(port);
   const updateAvailable = !!installed && newerVersion(siteVersion, installed);
-  const updateRecommended = !installed;
+  const updateRecommended = checkedVersion !== undefined && !installed && !!auth?.authenticated;
 
-  const check = async () => {
-    const [manifest, health] = await Promise.allSettled([
-      fetch('/downloads/manifest.json', { cache: 'no-store' }).then(async (response) => {
-        if (!response.ok) throw new Error('Installer unavailable');
-        const body: { version?: string } = await response.json();
-        if (!body.version) throw new Error('Installer version unavailable');
-        return body.version;
-      }),
-      api<{ service: string; version: string }>('/api/health'),
-    ]);
-    if (manifest.status === 'fulfilled') {
-      setSiteVersion(manifest.value);
-      setInstallerAvailable(true);
-    }
-    if (health.status === 'fulfilled' && health.value.service === 'codex-status')
-      setInstalled(health.value.version);
-    else setInstalled(auth.version ?? '');
-  };
+  const checkHealth = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!auth?.authenticated || unavailable) return;
+      try {
+        const health = await api<{ service: string; version: string }>('/api/health', { signal });
+        if (!signal?.aborted)
+          setInstalled(health.service === 'codex-status' ? health.version : (auth.version ?? ''));
+      } catch {
+        if (!signal?.aborted) setInstalled(auth.version ?? '');
+      }
+    },
+    [api, auth?.authenticated, auth?.version, unavailable],
+  );
   useEffect(() => {
-    void check();
-    return () => abort.current?.abort();
-  }, [service, auth.version]);
+    const controller = new AbortController();
+    void checkHealth(controller.signal);
+    return () => controller.abort();
+  }, [checkHealth]);
+  useEffect(() => () => abort.current?.abort(), []);
   useEffect(() => {
-    if (updateAvailable || updateRecommended) setOpen(true);
-  }, [updateAvailable, updateRecommended]);
+    if (!unavailable && (updateAvailable || updateRecommended)) setOpen(true);
+  }, [updateAvailable, updateRecommended, unavailable]);
   const checkBridge = async () => {
     try {
       await bridgeRequest(bridgePort, '/status');
@@ -68,57 +131,84 @@ export function ServiceUpdate({
     }
   };
   useEffect(() => {
-    if (open && local && installerAvailable) void checkBridge();
-  }, [open, local, installerAvailable, bridgePort]);
+    if (open && local && published && !unavailable) void checkBridge();
+  }, [open, local, published, unavailable, bridgePort]);
   const upgrade = async () => {
-    if (busy || activeRuns || !local || !installerAvailable || !bridgeReady) return;
+    if (
+      busy ||
+      activeRuns !== 0 ||
+      !auth ||
+      !local ||
+      !published ||
+      !bridgeReady ||
+      !onThisMachine ||
+      !client.isAvailable()
+    )
+      return;
+    const controller = new AbortController();
+    abort.current = controller;
     setBusy(true);
     setError('');
     setLog('');
-    abort.current = new AbortController();
     try {
-      await beginSetup({
-        mode: 'install',
+      const fresh = await api<Snapshot>('/api/snapshot', { signal: controller.signal });
+      if (activeRunCount(fresh, auth))
+        throw new Error('Finish active runs on this PC before updating.');
+      const next = await updateWithWeb2local({
         bridgePort,
-        servicePort,
-        signal: abort.current.signal,
+        service,
+        deviceId: target.deviceId,
+        version: published,
+        signal: controller.signal,
         onStatus: setStatus,
         onLog: setLog,
-        onConnected: (next) => {
-          onUpdated(next);
-          void check();
-          setStatus('Service updated and connected.');
-        },
       });
+      if (!controller.signal.aborted) {
+        setInstalled(next.version ?? published);
+        setStatus('Service updated and connected.');
+        onUpdated(next);
+      }
     } catch (cause) {
-      if (!abort.current.signal.aborted) setError((cause as Error).message);
+      if (!controller.signal.aborted) setError((cause as Error).message);
     } finally {
       setBusy(false);
     }
   };
-  const command = `curl -fsSLo /tmp/codex-status-install.sh ${shellQuote(location.origin + '/downloads/install.sh')}\nbash /tmp/codex-status-install.sh ${shellQuote(location.origin)} ${local ? servicePort || 4310 : 4310}`;
+  const command = `curl -fsSLo /tmp/codex-status-install.sh ${shellQuote(location.origin + '/downloads/install.sh')}\nbash /tmp/codex-status-install.sh ${updateArguments(port, target.deviceId)}`;
   return (
     <section
       className={`service-update ${updateAvailable || updateRecommended ? 'available' : ''}`}
-      aria-label="Service update"
+      aria-label={name ? `Service update for ${name}` : 'Service update'}
     >
       <button
         type="button"
         className="service-update-toggle"
-        aria-expanded={open}
+        disabled={!!unavailable && !busy}
+        aria-expanded={open && (!unavailable || busy)}
         onClick={() => setOpen(!open)}
       >
-        {updateAvailable
-          ? `Update available · service ${installed} → ${siteVersion}`
-          : updateRecommended
-            ? 'Service version unknown · update recommended'
-            : `Service ${installed || 'version unknown'} · check updates`}
+        {name && `${name} · `}
+        {unavailable && !busy
+          ? [unavailable, installed && `Last known service ${installed}`]
+              .filter(Boolean)
+              .join(' · ')
+          : updateAvailable
+            ? `Update available · service ${installed} → ${siteVersion}`
+            : updateRecommended
+              ? 'Service version unknown · update recommended'
+              : `Service ${installed || 'version unknown'} · check updates`}
       </button>
-      {open && (
+      {open && (!unavailable || busy) && (
         <div className="service-update-panel">
           <div className="service-update-heading">
-            <h2>Machine service update</h2>
-            <button type="button" onClick={() => void check()}>
+            <h2>{name ? `Service update for ${name}` : 'Machine service update'}</h2>
+            <button
+              type="button"
+              onClick={() => {
+                void checkManifest();
+                void checkHealth();
+              }}
+            >
               Check again
             </button>
           </div>
@@ -131,16 +221,20 @@ export function ServiceUpdate({
           ) : (
             <p>
               {installed
-                ? 'This service matches the available version.'
+                ? 'This service is up to date.'
                 : 'This service does not report its version. You can still use the installer below.'}
             </p>
           )}
           <p className="service-update-run-state">
-            {activeRuns > 0
-              ? `Finish ${activeRuns} active run${activeRuns === 1 ? '' : 's'} before updating. Installation restarts the service and collector.`
-              : 'No active runs. Installation restarts the service and collector.'}
+            {activeRuns === undefined
+              ? 'Waiting for current run status.'
+              : activeRuns > 0
+                ? `Finish ${activeRuns} active run${activeRuns === 1 ? '' : 's'} before updating. Installation restarts the service and collector.`
+                : snapshot?.tasksTruncated
+                  ? 'The task list is limited. The installer checks all runs before updating.'
+                  : 'No active runs. Installation restarts the service and collector.'}
           </p>
-          {local && installerAvailable && (
+          {local && published && (
             <div className="service-update-actions">
               <label className="service-update-confirm">
                 <input
@@ -169,7 +263,7 @@ export function ServiceUpdate({
                 disabled={
                   !onThisMachine ||
                   !bridgeReady ||
-                  !!activeRuns ||
+                  activeRuns !== 0 ||
                   busy ||
                   !Number.isInteger(servicePort) ||
                   servicePort < 1024
@@ -185,16 +279,28 @@ export function ServiceUpdate({
               </small>
             </div>
           )}
-          {installerAvailable ? (
+          {published ? (
             <div className="service-update-manual">
               <p>
-                On the Codex machine, review and run the installer after active work finishes.
-                Replace the service port in the command if it differs from the default.
+                Run this command on {name ?? 'the Codex machine'} after active work finishes. It
+                preserves the existing service configuration.
               </p>
               <pre>{command}</pre>
-              <a href="/downloads/install.sh" download="codex-status-install.sh">
-                Download installer
-              </a>
+              <button
+                type="button"
+                className="machine-switch"
+                onClick={async () => {
+                  setError('');
+                  try {
+                    const source = await updateSource(published, port, target.deviceId);
+                    downloadScript(source, 'codex-status-update.sh');
+                  } catch (cause) {
+                    setError((cause as Error).message);
+                  }
+                }}
+              >
+                Download update installer
+              </button>
             </div>
           ) : (
             <p>
