@@ -1,7 +1,7 @@
 import { chromium, expect } from '@playwright/test';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { buildApp } from '../src/server/app.js';
@@ -18,10 +18,19 @@ const ids: string[] = [];
 const browser = await chromium.launch({ headless: true });
 const errors: string[] = [];
 try {
+  process.env.CODEX_HOME = join(dir, 'cli-profile');
+  mkdirSync(process.env.CODEX_HOME);
+  writeFileSync(join(process.env.CODEX_HOME, 'signed-in'), 'chatgpt');
   for (const name of ['PC A', 'PC B']) {
+    const usageDirectory = join(dir, name, 'usage');
+    mkdirSync(usageDirectory, { recursive: true });
+    writeFileSync(
+      join(usageDirectory, 'config.json'),
+      JSON.stringify({ codexBin: resolve('tests/fixtures/usage-codex.cjs') }),
+    );
     const pc = await buildApp({
       usage: {
-        directory: join(dir, name, 'usage'),
+        directory: usageDirectory,
         watch: { config: join(dir, name, 'watch.json'), data: join(dir, name, 'accounts') },
       },
       dbPath: ':memory:',
@@ -90,9 +99,6 @@ try {
   };
   // A quota on an unselected PC must never pause a healthy collector.
   const isolated = await desktop();
-  const start = Date.now();
-  await isolated.clock.install({ time: start });
-  await isolated.clock.pauseAt(start + 1000);
   const counts = [0, 0];
   for (const [i, id] of ids.entries()) {
     await isolated.route('**/remote/machines/' + id + '/api/snapshot*', async (route) => {
@@ -119,9 +125,10 @@ try {
   await expect(isolated.getByRole('button', { name: /Manage enrollment/ })).toHaveCount(0);
   expect(counts[1]).toBe(0);
   await isolated.getByRole('button', { name: 'Usage', exact: true }).click();
-  await expect(
-    isolated.getByText('Use a direct machine connection to add accounts.'),
-  ).toBeVisible();
+  const machineAccount = isolated.getByRole('article').filter({
+    has: isolated.getByRole('heading', { name: 'This PC’s Codex account' }),
+  });
+  await expect(machineAccount).toContainText('28% left');
   await expect(isolated.getByRole('button', { name: 'Add account' })).toHaveCount(0);
   await isolated.getByRole('button', { name: /^Overview/ }).click();
   const singleReads = counts[0];
@@ -129,12 +136,12 @@ try {
   await expect(isolated.locator('.feed-status:visible')).toContainText('PC B transfer limit.');
   const renderedRead = (n: number) =>
     isolated.getByRole('button', { name: 'Office snapshot ' + n, exact: true });
-  // The next poll is scheduled after the previous response is applied.
+  // The two-PC poll is scheduled 20s after each response. Let browser and
+  // relay deadlines use the same clock while checking both refreshes.
   await expect(renderedRead(singleReads + 1)).toBeVisible();
   for (let i = 0; i < 2; i++) {
     const nextRead = counts[0] + 1;
-    await isolated.clock.runFor(20500);
-    await expect(renderedRead(nextRead)).toBeVisible();
+    await expect(renderedRead(nextRead)).toBeVisible({ timeout: 30000 });
   }
   await expect(badge).toHaveText('Collector online');
   expect(counts[1]).toBe(1);
