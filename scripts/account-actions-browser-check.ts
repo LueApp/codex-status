@@ -30,6 +30,9 @@ const pcs: {
   taskId: string;
   password: string;
 }[] = [];
+const summaryKey = join(dir, 'summary-key');
+writeFileSync(summaryKey, 'fixture-key', { mode: 0o600 });
+const summaryCalls: string[] = [];
 let ticks = 0;
 const collector = setInterval(() => {
   for (const { pc, spool } of pcs) {
@@ -55,6 +58,26 @@ try {
       viewerPassword: randomUUID(),
       sessionSecret: randomUUID(),
       collectors: { local: token },
+      runSummary: {
+        keyFile: summaryKey,
+        model: 'fixture',
+        fetch: async (_url, init) => {
+          summaryCalls.push(name);
+          const { events } = JSON.parse(JSON.parse(String(init?.body)).input);
+          const end = events.find((event: { kind: string }) => event.kind === 'run-ended');
+          const claim = { text: 'Stopped on ' + name, events: [end.seq] };
+          const handoff = { title: claim, outcome: claim, changes: [], checks: [], nextAction: [] };
+          return Response.json({
+            status: 'completed',
+            output: [
+              {
+                type: 'message',
+                content: [{ type: 'output_text', text: JSON.stringify(handoff) }],
+              },
+            ],
+          });
+        },
+      },
       allowedOrigins: [relay.origin],
       execution: {
         enabled: true,
@@ -351,6 +374,17 @@ try {
   await expect(cardB.getByRole('button', { name: 'Follow up', exact: true })).toBeEnabled({
     timeout: 20000,
   });
+  await cardB.getByRole('button', { name: 'View details', exact: true }).click();
+  const summary = taskDetails.getByRole('region', { name: 'Run summary' });
+  await summary.getByRole('button', { name: 'Summarize this run' }).click();
+  await expect(summary).toContainText('Stopped on PC B');
+  await summary.locator('summary').first().click();
+  await expect(summary.locator('details[open] pre')).toContainText('Stopped');
+  await taskDetails.getByRole('button', { name: 'Close details', exact: true }).click();
+  await cardB.getByRole('button', { name: 'View details', exact: true }).click();
+  await expect(summary).toContainText('Stopped on PC B');
+  expect(summaryCalls).toEqual(['PC B']);
+  await taskDetails.getByRole('button', { name: 'Close details', exact: true }).click();
   await cardB.getByRole('button', { name: 'Follow up', exact: true }).click();
   const previousResponse = page.getByRole('region', { name: 'Previous response' });
   await expect(previousResponse).toContainText('Result from PC B');

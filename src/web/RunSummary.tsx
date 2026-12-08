@@ -35,7 +35,13 @@ export function RunSummary({ taskId, seq }: { taskId: string; seq: number }) {
     setError('');
     setState({ status: 'generating' });
     try {
-      setState(await api<SummaryState>(path, { method: 'POST' }));
+      setState(
+        await api<SummaryState>(path, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        }),
+      );
       setRefresh((n) => n + 1);
     } catch (e) {
       setError((e as Error).message);
