@@ -77,10 +77,21 @@ export class Store {
       .prepare("UPDATE meta SET value=value+1 WHERE key='revision' OR (key='taskRevision' AND ?=1)")
       .run(Number(tasksChanged));
   }
-  ingest(collectorId: string, events: TaskEvent[]) {
+  transaction<T>(write: () => T): T {
+    if (this.db.isTransaction) return write();
     this.db.exec('BEGIN IMMEDIATE');
-    let accepted = 0;
     try {
+      const result = write();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  ingest(collectorId: string, events: TaskEvent[]) {
+    return this.transaction(() => {
+      let accepted = 0;
       for (const e of [...events].sort(
         (a, b) => a.taskId.localeCompare(b.taskId) || a.seq - b.seq,
       )) {
@@ -114,12 +125,8 @@ export class Store {
         accepted++;
       }
       if (accepted) this.changed();
-      this.db.exec('COMMIT');
       return accepted;
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+    });
   }
   heartbeat(
     id: string,

@@ -859,7 +859,10 @@ try {
   await legacyCard.getByRole('button', { name: 'View details' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Retry', exact: true }).click();
   await expect(page.getByRole('dialog')).toContainText('The original prompt was not saved');
-  await expect(page.getByLabel('Your prompt', { exact: true })).toHaveValue('Read the notes');
+  await expect(page.getByLabel('Task title', { exact: true })).toHaveValue('Read the notes');
+  await expect(page.getByLabel('Your prompt', { exact: true })).toBeEmpty();
+  await page.getByRole('button', { name: 'Retry task', exact: true }).click();
+  expect(launches.length).toBe(beforeRetry);
   await expect(page.getByLabel('Working directory', { exact: true })).toHaveValue('/work/notes');
   await expect(page.getByRole('alert')).toContainText('Git-repository check');
   expect(launches.length).toBe(beforeRetry);

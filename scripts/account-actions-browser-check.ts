@@ -988,30 +988,36 @@ try {
   expect(updateDeployments).toBe(1);
   expect(relayUpdates).toEqual(Array(2).fill({ name: 'PC B', id: b.id, version: remoteVersion }));
   // Fail before thread creation, then recover the draft and existing transfer from PC B.
-  const failedId = randomUUID();
-  const uploadIds = calls.find((call) => call.body?.prompt === 'Reply on B with a file')!.body
-    .uploadIds;
-  expect(uploadIds).toHaveLength(1);
+  const failedPrompt =
+    '  Read the attached notes.\n' +
+    'Include every section. '.repeat(400) +
+    '\nCheck the final line.  ';
   const executionPath = `/remote/machines/${b.id}/api/executions`;
-  const failedPrompt = 'Read the attached notes.\nInclude every section.';
-  const failed = await post(
-    relay.origin,
-    executionPath,
-    {
-      id: failedId,
-      mode: 'new',
-      cwd: dir,
-      title: 'Retry fixture',
-      prompt: failedPrompt,
-      uploadIds,
-      model: 'fixture-model',
-      reasoningEffort: 'high',
-      serviceTier: 'fast',
-      sandbox: 'read-only',
-    },
-    cookie,
-  );
-  expect(failed.status).toBe(200);
+  await page.getByRole('button', { name: '+ New task', exact: true }).click();
+  await page.getByRole('button', { name: 'New task on PC B', exact: true }).click();
+  await page.getByLabel('Working directory', { exact: true }).fill(dir);
+  await page.getByLabel('Task title', { exact: true }).fill('Retry fixture');
+  await page.getByLabel('Your prompt', { exact: true }).fill(failedPrompt);
+  await page.getByLabel('Model', { exact: true }).selectOption('fixture-model');
+  await page.getByLabel('Reasoning level', { exact: true }).selectOption('high');
+  await page.getByLabel('Fast mode', { exact: true }).selectOption('fast');
+  await page.getByLabel('Sandbox', { exact: true }).selectOption('read-only');
+  await page.getByLabel('Choose attachments', { exact: true }).setInputFiles({
+    name: 'retry-note.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('Input for failed startup'),
+  });
+  await expect(page.getByLabel('Saved upload location')).toBeVisible();
+  await page.getByRole('button', { name: 'Run task', exact: true }).click();
+  await expect(page.getByRole('dialog').getByRole('alert')).toContainText('Git-repository check', {
+    timeout: 15000,
+  });
+  const { id: failedId, uploadIds } = calls
+    .filter((call) => call.url.endsWith(executionPath))
+    .at(-1)!.body;
+  expect(uploadIds).toHaveLength(1);
+  await page.getByRole('button', { name: 'Close run form' }).click();
+  await page.reload();
   await until(
     () =>
       b.pc.store

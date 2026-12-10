@@ -68,6 +68,21 @@ export interface RetryDraft {
   uploads: import('./uploads.js').UploadedTransfer[];
   reattachFiles: boolean;
 }
+export function matchesRetryAttempt(
+  record: ExecutionRecord | undefined,
+  hasSavedDraft: boolean,
+  previousEnd: string,
+  endedAt: string | null,
+): record is ExecutionRecord {
+  return (
+    !!record &&
+    !record.coordination &&
+    !!endedAt &&
+    record.createdAt >= previousEnd &&
+    record.createdAt <= endedAt &&
+    (record.status === 'failed' || (record.status === 'unknown' && hasSavedDraft))
+  );
+}
 // A monitored task can be reused by several launches. Only use evidence from
 // the latest attempt, including when it failed before the native turn started.
 export function retryContext(events: TaskEvent[], endedAt: string) {

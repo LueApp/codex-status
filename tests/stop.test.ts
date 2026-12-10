@@ -289,10 +289,36 @@ test('stop targets a live execution, enforces operator access, and records actua
         exitCode: null,
       }),
     );
+    const savedPrompt = 'An interrupted launch\nwith its full submitted prompt.';
+    pc.store.db.prepare('INSERT INTO execution_retry_drafts VALUES (?,?)').run(
+      staleId,
+      JSON.stringify({
+        prompt: savedPrompt,
+        promptChanged: false,
+        uploadIds: [],
+        reattachFiles: false,
+      }),
+    );
+    pc.store.ingest(config.execution!.collectorId, [
+      {
+        version: 1,
+        id: randomUUID(),
+        taskId: ended[0].id,
+        seq: pc.store.task(ended[0].id)!.lastSeq + 1,
+        at: new Date().toISOString(),
+        data: { kind: 'run-ended', exitCode: null, interrupted: true },
+      },
+    ]);
     await browser?.close();
     browser = undefined;
     await pc.app.close();
     pc = await buildApp(config);
+    const restored = await pc.app.inject({
+      url: `/api/executions?retryTaskId=${ended[0].id}`,
+      headers,
+    });
+    assert.equal(restored.statusCode, 200);
+    assert.equal(restored.json().retryDraft.prompt, savedPrompt);
     assert.equal((await records()).find((r: any) => r.id === staleId).status, 'unknown');
     assert.equal(
       (await stop(staleId)).statusCode,

@@ -1,12 +1,15 @@
 import { fork, type ChildProcess } from 'node:child_process';
+import { basename } from 'node:path';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
-import type { Task, TaskEvent } from '../shared/events.js';
+import { promptTitle } from '../shared/titles.js';
+import type { EventData, Task, TaskEvent } from '../shared/events.js';
 import type { Store } from './store.js';
 import {
   runSettingsSchema,
   retryContext,
+  matchesRetryAttempt,
   type ExecutionRecord,
   type ExecutionRequest,
   type RetryDraft,
@@ -196,7 +199,10 @@ export class Executions {
       throw new Error('MAX_CONCURRENT_RUNS must be a positive safe integer');
     store.db.exec(
       `CREATE TABLE IF NOT EXISTS executions (id TEXT PRIMARY KEY,digest TEXT NOT NULL,json TEXT NOT NULL);
-       CREATE TABLE IF NOT EXISTS execution_retry_drafts (id TEXT PRIMARY KEY,json TEXT NOT NULL);`,
+       CREATE TABLE IF NOT EXISTS execution_retry_drafts (id TEXT PRIMARY KEY,json TEXT NOT NULL);
+       CREATE TRIGGER IF NOT EXISTS discard_finished_retry_draft AFTER UPDATE OF json ON executions
+       WHEN json_extract(NEW.json,'$.status') IN ('ended','stopped')
+       BEGIN DELETE FROM execution_retry_drafts WHERE id=NEW.id; END;`,
     );
     // An execution may have survived a service restart. Never re-launch it automatically.
     for (const row of store.db.prepare('SELECT id,json FROM executions').all()) {
@@ -247,12 +253,7 @@ export class Executions {
       )
       .get(task.id);
     const record: ExecutionRecord | undefined = row && JSON.parse(String(row.json));
-    if (
-      !record ||
-      record.status !== 'failed' ||
-      record.coordination ||
-      record.createdAt < context.previousEnd
-    )
+    if (!matchesRetryAttempt(record, !!row?.draft, context.previousEnd, task.endedAt))
       return { executions: [], context };
     let retryDraft: RetryDraft | undefined;
     if (row?.draft) {
@@ -363,6 +364,9 @@ export class Executions {
           }
         : {}),
     };
+    const redactConfigured = configuredRedactor();
+    const redact = (text: string) =>
+      redactConfigured(text).split(this.config.collectorToken).join('[REDACTED]');
     if (coordination?.creation?.retry) {
       const updated = this.store.db
         .prepare(
@@ -371,10 +375,71 @@ export class Executions {
         )
         .run(JSON.stringify(record), input.id, digest);
       if (!updated.changes) throw new ExecutionSessionConflictError();
-    } else
-      this.store.db
-        .prepare('INSERT INTO executions VALUES (?,?,?)')
-        .run(input.id, digest, JSON.stringify(record));
+    } else {
+      // Commit the retry input with the reservation before the collector can fail or disconnect.
+      const db = this.store.db;
+      this.store.transaction(() => {
+        db.prepare('INSERT INTO executions VALUES (?,?,?)').run(
+          input.id,
+          digest,
+          JSON.stringify(record),
+        );
+        if (!coordination) {
+          const prompt = redact(input.prompt).slice(0, 64000);
+          db.prepare('INSERT INTO execution_retry_drafts VALUES (?,?)').run(
+            input.id,
+            JSON.stringify({
+              prompt,
+              promptChanged: prompt !== input.prompt,
+              uploadIds: input.uploadIds ?? [],
+              reattachFiles: !!input.attachments?.length,
+            }),
+          );
+        }
+      });
+    }
+    const saveOutcome = () => {
+      if (record.status !== 'failed' || record.taskId || coordination) {
+        this.save(record);
+        return;
+      }
+      // A confirmed startup failure can precede collector registration. Give it a
+      // dashboard card so closing the form does not strand its saved prompt.
+      const taskId = randomUUID();
+      const end = new Date().toISOString();
+      const events: EventData[] = [
+        {
+          kind: 'created',
+          title: (
+            redact(input.title ?? '') ||
+            promptTitle(redact(input.prompt)) ||
+            'Codex task'
+          ).slice(0, 500),
+          objective: redact(input.objective ?? 'Objective not provided').slice(0, 8000),
+          project: redact(basename(cwd)).slice(0, 500),
+          workingDirectory: redact(cwd).slice(0, 4000),
+          machine: redact(this.config.machine).slice(0, 500),
+          demo: false,
+        },
+        { kind: 'error', text: record.error ?? 'Codex could not start on this machine.' },
+        { kind: 'run-ended', exitCode: record.exitCode, interrupted: false },
+      ];
+      this.store.transaction(() => {
+        this.store.ingest(
+          this.config.collectorId,
+          events.map((data, index) => ({
+            version: 1,
+            id: randomUUID(),
+            taskId,
+            seq: index + 1,
+            at: index === 0 ? record.createdAt : end,
+            data,
+          })),
+        );
+        this.save({ ...record, taskId });
+      });
+      record.taskId = taskId;
+    };
     const args = [
       ...(resumeId ? ['resume', resumeId] : ['new']),
       '--cwd',
@@ -416,7 +481,8 @@ export class Executions {
       });
     } catch {
       record.status = 'failed';
-      this.save(record);
+      saveOutcome();
+      this.changed();
       return record;
     }
     this.children.add(child);
@@ -424,7 +490,6 @@ export class Executions {
     let stopped = false;
     let diagnostic = '',
       diagnosticOverflow = false;
-    const redact = configuredRedactor();
     child.stderr?.on('data', (chunk: Buffer) => {
       if (diagnosticOverflow) return;
       diagnostic += chunk.toString();
@@ -592,52 +657,40 @@ export class Executions {
       }
     });
     let settled = false;
-    const finish = (code: number | null) => {
+    const finish = (code: number | null, spawnFailed = false) => {
       if (settled) return;
       settled = true;
       this.children.delete(child);
       for (const q of this.controls.get(record.id)?.questions.values() ?? []) q.finish?.(false);
       this.controls.delete(record.id);
-      this.changed();
       if (coordination && code === 75 && !record.taskId && !record.turnStarted) {
         // The collector lost its atomic attach race before creating any task or starting a turn.
         this.store.db
           .prepare('DELETE FROM executions WHERE id=? AND digest=?')
           .run(record.id, digest);
+        this.changed();
         return;
       }
       record.exitCode = code;
       record.status = stopped
         ? 'stopped'
         : code === null
-          ? 'unknown'
+          ? spawnFailed
+            ? 'failed'
+            : 'unknown'
           : code === 0
             ? 'ended'
             : 'failed';
       if (code !== 0 && !stopped)
         record.error = diagnosticOverflow
           ? 'Startup diagnostic exceeded its size limit. Check the service machine.'
-          : redact(diagnostic).split(this.config.collectorToken).join('[REDACTED]').slice(-4000) ||
+          : redact(diagnostic).slice(-4000) ||
             'Codex could not start. Check its login and project directory on the service machine.';
       if (nativeRequestAuthorized && !record.completionObserved) record.status = 'unknown';
-      if (record.status === 'failed' && record.taskId && !coordination) {
-        const prompt = redact(input.prompt)
-          .split(this.config.collectorToken)
-          .join('[REDACTED]')
-          .slice(0, 64000);
-        this.store.db.prepare('INSERT OR REPLACE INTO execution_retry_drafts VALUES (?,?)').run(
-          record.id,
-          JSON.stringify({
-            prompt,
-            promptChanged: prompt !== input.prompt,
-            uploadIds: input.uploadIds ?? [],
-            reattachFiles: !!input.attachments?.length,
-          }),
-        );
-      }
-      this.save(record);
+      saveOutcome();
+      this.changed();
     };
-    child.on('error', () => finish(null));
+    child.on('error', () => finish(null, child.pid === undefined));
     child.on('close', finish);
     return record;
   }

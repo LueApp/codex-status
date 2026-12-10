@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Task, TaskEvent } from '../shared/events.js';
-import { retryContext, type ExecutionRecord, type RetryDraft } from '../shared/execution.js';
+import {
+  matchesRetryAttempt,
+  retryContext,
+  type ExecutionRecord,
+  type RetryDraft,
+} from '../shared/execution.js';
 import { useApiClient } from './ApiContext.js';
 import type { ApiClient } from './api-client.js';
 import { taskResumeTarget, type ResumeTarget } from './RunForm.js';
@@ -29,20 +34,15 @@ async function loadRetryTarget(task: Task, api: ApiClient['api'], signal: AbortS
   }
   const { error, previousEnd } = context;
   let record = result.executions.find((run) => run.taskId === task.id);
-  if (record?.status !== 'failed' || record.coordination || record.createdAt < previousEnd)
+  if (!matchesRetryAttempt(record, !!result.retryDraft, previousEnd, task.endedAt))
     record = undefined;
   const request = record?.turnStarted === false ? '' : context.request;
   const saved = record && result.retryDraft;
-  const fallback = task.threadId
-    ? ''
-    : task.objective && task.objective !== 'Objective not provided'
-      ? task.objective
-      : task.title;
   const target = taskResumeTarget(task);
   return {
     ...target,
     sessionId: task.threadId ?? record?.sessionId,
-    replyDraft: saved?.prompt ?? (request || fallback),
+    replyDraft: saved?.prompt ?? request,
     cwd: record?.cwd ?? target.cwd,
     model: record ? record.model : target.model,
     reasoningEffort: record ? record.reasoningEffort : target.reasoningEffort,
@@ -54,9 +54,7 @@ async function loadRetryTarget(task: Task, api: ApiClient['api'], signal: AbortS
         !saved &&
           (request
             ? 'Review the recorded request and reattach any files.'
-            : fallback
-              ? 'The original prompt was not saved. Review the draft from the task description and reattach any files.'
-              : 'Enter the request again and reattach any files. The original prompt was not saved.'),
+            : 'The original prompt was not saved for this attempt. Enter it again and reattach any files.'),
         saved?.promptChanged && 'Review the redacted prompt before sending.',
         saved?.reattachFiles && 'Reselect attachments that are missing below.',
       ]

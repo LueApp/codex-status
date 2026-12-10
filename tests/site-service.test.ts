@@ -358,6 +358,51 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
     );
     assert.ok(!JSON.stringify(calls).includes(body.prompt));
     assert.ok(!JSON.stringify(execution).includes(body.prompt));
+    assert.equal(
+      store.db.prepare('SELECT id FROM execution_retry_drafts WHERE id=?').get(body.id),
+      undefined,
+    );
+    // Fail in the collector's session lookup, before it can register a monitor task.
+    const early = {
+      id: randomUUID(),
+      mode: 'resume',
+      sessionId: randomUUID(),
+      cwd: project,
+      title: 'Different from the typed prompt',
+      prompt: '  Preserve this line.\nAnd the next one.  ',
+    };
+    process.env.CODEX_STATUS_FIXTURE_CWD = '';
+    const accepted = await app.inject({
+      method: 'POST',
+      url: '/api/executions',
+      headers,
+      payload: early,
+    });
+    process.env.CODEX_STATUS_FIXTURE_CWD = dir;
+    assert.equal(accepted.statusCode, 200);
+    assert.equal(accepted.json().taskId, null);
+    assert.equal(
+      store.db
+        .prepare(
+          "SELECT json_extract(json,'$.prompt') AS prompt FROM execution_retry_drafts WHERE id=?",
+        )
+        .get(early.id)?.prompt,
+      early.prompt,
+    );
+    for (let i = 0; i < 100; i++) {
+      execution = (await app.inject({ url: '/api/executions', headers })).json().executions[0];
+      if (execution.status === 'failed') break;
+      await delay(100);
+    }
+    assert.equal(execution.status, 'failed');
+    assert.equal(execution.turnStarted, false);
+    assert.equal(store.task(execution.taskId)?.status, 'failed');
+    const recovered = await app.inject({
+      url: `/api/executions?retryTaskId=${execution.taskId}`,
+      headers,
+    });
+    assert.equal(recovered.json().retryDraft.prompt, early.prompt);
+    assert.equal(recovered.json().executions[0].sessionId, early.sessionId);
     const failure = { ...body, id: randomUUID(), prompt: 'FAIL_SPLIT' };
     await app.inject({ method: 'POST', url: '/api/executions', headers, payload: failure });
     for (let i = 0; i < 100; i++) {
