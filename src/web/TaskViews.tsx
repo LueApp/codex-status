@@ -20,6 +20,8 @@ import { FoldingControls, useExchangeFolding } from './ExchangeFolding.js';
 import { RequestExchange } from './RequestExchange.js';
 import { taskExchanges } from './exchanges.js';
 import { TaskQuestions } from './QuestionForm.js';
+import { RetryTaskButton } from './RetryTaskButton.js';
+import type { ResumeTarget } from './RunForm.js';
 import { StopButton } from './StopButton.js';
 import { SteerButton, SteerForm } from './SteerButton.js';
 import { reviewAction } from './task-actions.js';
@@ -164,6 +166,7 @@ export function TaskCard({
   onOpen,
   onFollowUp,
   followUpReason,
+  onRetry,
   review,
   onReview,
   reviewBusy,
@@ -184,6 +187,7 @@ export function TaskCard({
   onOpen: () => void;
   onFollowUp?: (text?: string) => void;
   followUpReason?: string;
+  onRetry?: (target: ResumeTarget) => void;
   review?: ReturnType<typeof reviewAction>;
   onReview?: () => void;
   reviewBusy?: string | null;
@@ -411,7 +415,8 @@ export function TaskCard({
             {canControlRun && t.questionControl ? 'Answer question' : openLabel}{' '}
             <Icon name="chevron" size={14} />
           </button>
-          {onFollowUp && (
+          {onRetry && <RetryTaskButton task={t} onOpen={onRetry} />}
+          {onFollowUp && (!onRetry || t.threadId) && (
             <button
               className="follow-up-button"
               onClick={() => onFollowUp()}
@@ -583,6 +588,7 @@ export function TaskDetail({
   onRename,
   onFollowUp,
   followUpReason,
+  onRetry,
   review,
   onReview,
   reviewBusy,
@@ -598,6 +604,7 @@ export function TaskDetail({
   onRename?: (name: string) => void;
   onFollowUp?: (text?: string) => void;
   followUpReason?: string;
+  onRetry?: (target: ResumeTarget) => void;
   review?: ReturnType<typeof reviewAction>;
   onReview?: () => void;
   reviewBusy?: string | null;
@@ -738,7 +745,12 @@ export function TaskDetail({
             />
           )}
           <p>{task.objective}</p>
-          {onFollowUp && (
+          {onRetry && (
+            <div className="detail-follow-up">
+              <RetryTaskButton task={task} onOpen={onRetry} />
+            </div>
+          )}
+          {onFollowUp && (!onRetry || task.threadId) && (
             <div className="detail-follow-up">
               <button
                 className="follow-up-button"
@@ -1029,9 +1041,11 @@ export function TaskDetail({
             Task ID <code>{task.id}</code>
             <br />
             Codex runs on {machineName ?? task.machine}.{' '}
-            {onFollowUp
-              ? 'Use Follow up to continue this session.'
-              : 'Connect to its service to send another prompt.'}
+            {onRetry && !task.threadId
+              ? 'Use Retry to start a new attempt.'
+              : onFollowUp
+                ? 'Use Follow up to continue this session.'
+                : 'Connect to its service to send another prompt.'}
           </p>
         </div>
       </div>

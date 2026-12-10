@@ -149,8 +149,23 @@ export class Uploads {
     record.ready = true;
     record.updatedAt = Date.now();
     this.save(record);
-    const path = this.path(id);
-    return { id, path, url: pathToFileURL(path).href, files: record.files };
+    return this.transfer(record);
+  }
+  savedTransfer(id: string) {
+    const record = this.get(id);
+    if (
+      !record.used ||
+      record.files.some(
+        (file) =>
+          statSync(join(this.path(id), file.path), { throwIfNoEntry: false })?.size !== file.size,
+      )
+    )
+      throw new UploadError('Previous upload unavailable. Select the files again.');
+    return this.transfer(record);
+  }
+  private transfer(record: UploadRecord): UploadedTransfer {
+    const path = this.path(record.id);
+    return { id: record.id, path, url: pathToFileURL(path).href, files: record.files };
   }
   cancel(id: string) {
     const row = this.store.db

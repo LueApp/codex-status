@@ -1,6 +1,6 @@
 import { Activity, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { attention, type Snapshot, type Task } from '../shared/events.js';
-import { followUpAction, isOpenTask, reviewAction } from './task-actions.js';
+import { canRetryTask, followUpAction, isOpenTask, reviewAction } from './task-actions.js';
 import {
   AccountError,
   limitMessage,
@@ -348,6 +348,12 @@ export function RemoteOverview({
     return {
       canStop: !!auth.canExecute,
       canPasteFilePaths: machine.connection === 'local' && !!auth.canPasteFilePaths,
+      onRetry: canRetryTask(task, auth)
+        ? (target: ResumeTarget) => {
+            setSelected(null);
+            setLaunch({ machineId: machine.id, target });
+          }
+        : undefined,
       onFollowUp: followUpAction(task, auth)
         ? (text?: string) => followUp(machine, task, text)
         : undefined,

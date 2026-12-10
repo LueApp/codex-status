@@ -28,7 +28,7 @@ import type { WorkspaceNavigation } from './WorkspaceSwitcher.js';
 import { RunForm, taskResumeTarget, type ResumeTarget } from './RunForm.js';
 import { Usage } from './Usage.js';
 import { Sessions } from './Sessions.js';
-import { followUpAction, isOpenTask, reviewAction } from './task-actions.js';
+import { canRetryTask, followUpAction, isOpenTask, reviewAction } from './task-actions.js';
 import { DesktopNotifications } from './DesktopNotifications.js';
 import { notificationsEnabled } from './task-notifications.js';
 
@@ -479,6 +479,10 @@ function App() {
         setReviewBusy((current) => (current === task.id ? null : current));
     }
   };
+  const openRetry = (target: ResumeTarget) => {
+    setSelected(null);
+    setLaunch(target);
+  };
   const followUp = (task: Task, replyDraft?: string) => {
     const action = followUpAction(task, auth);
     if (!action || action.reason || !task.threadId) return;
@@ -641,6 +645,7 @@ function App() {
                     now={now}
                     timeout={timeout}
                     onOpen={() => setSelected(t.id)}
+                    onRetry={canRetryTask(t, auth) ? openRetry : undefined}
                     onFollowUp={followUpAction(t, auth) ? (text) => followUp(t, text) : undefined}
                     followUpReason={followUpAction(t, auth)?.reason}
                     canStop={auth.canExecute}
@@ -773,6 +778,7 @@ function App() {
                     : undefined
                 }
                 close={() => setSelected(null)}
+                onRetry={canRetryTask(selectedTask, auth) ? openRetry : undefined}
                 onFollowUp={selectedFollowUp ? (text) => followUp(selectedTask, text) : undefined}
                 followUpReason={selectedFollowUp?.reason}
                 reviewError={reviewError?.taskId === selectedTask.id ? reviewError.text : undefined}

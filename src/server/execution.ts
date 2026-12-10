@@ -2,11 +2,14 @@ import { fork, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
+import type { Task, TaskEvent } from '../shared/events.js';
 import type { Store } from './store.js';
 import {
   runSettingsSchema,
+  retryContext,
   type ExecutionRecord,
   type ExecutionRequest,
+  type RetryDraft,
 } from '../shared/execution.js';
 import { answerValues, type QuestionAnswer, type QuestionPrompt } from '../shared/questions.js';
 import { configuredRedactor } from '../collector/redact.js';
@@ -14,7 +17,7 @@ import { modelOptions } from '../collector/models.js';
 import type { ModelOptions } from '../shared/models.js';
 import { workingDirectory, DirectoryError } from '../collector/working-directory.js';
 import { resumeMetadata } from '../collector/exec-runner.js';
-import { Uploads } from './uploads.js';
+import { UploadError, Uploads } from './uploads.js';
 import { saveAttachments } from './attachments.js';
 
 export interface ExecutionConfig {
@@ -192,7 +195,8 @@ export class Executions {
     if (!Number.isSafeInteger(this.maxConcurrentRuns) || this.maxConcurrentRuns < 1)
       throw new Error('MAX_CONCURRENT_RUNS must be a positive safe integer');
     store.db.exec(
-      'CREATE TABLE IF NOT EXISTS executions (id TEXT PRIMARY KEY,digest TEXT NOT NULL,json TEXT NOT NULL)',
+      `CREATE TABLE IF NOT EXISTS executions (id TEXT PRIMARY KEY,digest TEXT NOT NULL,json TEXT NOT NULL);
+       CREATE TABLE IF NOT EXISTS execution_retry_drafts (id TEXT PRIMARY KEY,json TEXT NOT NULL);`,
     );
     // An execution may have survived a service restart. Never re-launch it automatically.
     for (const row of store.db.prepare('SELECT id,json FROM executions').all()) {
@@ -225,6 +229,46 @@ export class Executions {
         json: string;
       }[]
     ).map((r) => JSON.parse(r.json) as ExecutionRecord);
+  }
+  retryDetails(task: Task) {
+    const events = this.store.db
+      .prepare(
+        `SELECT json FROM events WHERE task=? AND json_extract(json,'$.data.kind')
+       IN ('error','started','run-ended') ORDER BY seq DESC`,
+      )
+      .all(task.id)
+      .map((row) => JSON.parse(String(row.json)) as TaskEvent);
+    const context = retryContext(events, task.endedAt!);
+    const row = this.store.db
+      .prepare(
+        `SELECT e.json, d.json AS draft FROM executions e
+       LEFT JOIN execution_retry_drafts d ON d.id=e.id
+       WHERE json_extract(e.json,'$.taskId')=? ORDER BY e.rowid DESC LIMIT 1`,
+      )
+      .get(task.id);
+    const record: ExecutionRecord | undefined = row && JSON.parse(String(row.json));
+    if (
+      !record ||
+      record.status !== 'failed' ||
+      record.coordination ||
+      record.createdAt < context.previousEnd
+    )
+      return { executions: [], context };
+    let retryDraft: RetryDraft | undefined;
+    if (row?.draft) {
+      const { prompt, promptChanged, uploadIds, reattachFiles } = JSON.parse(String(row.draft));
+      const uploads = new Uploads(this.store, this.config.spoolPath);
+      retryDraft = { prompt, promptChanged, uploads: [], reattachFiles };
+      for (const id of uploadIds) {
+        try {
+          retryDraft.uploads.push(uploads.savedTransfer(id));
+        } catch (error) {
+          if (!(error instanceof UploadError)) throw error;
+          retryDraft.reattachFiles = true;
+        }
+      }
+    }
+    return { executions: [record], context, retryDraft };
   }
   replySettings(sessionId: string) {
     const row = this.store.db
@@ -576,6 +620,21 @@ export class Executions {
           : redact(diagnostic).split(this.config.collectorToken).join('[REDACTED]').slice(-4000) ||
             'Codex could not start. Check its login and project directory on the service machine.';
       if (nativeRequestAuthorized && !record.completionObserved) record.status = 'unknown';
+      if (record.status === 'failed' && record.taskId && !coordination) {
+        const prompt = redact(input.prompt)
+          .split(this.config.collectorToken)
+          .join('[REDACTED]')
+          .slice(0, 64000);
+        this.store.db.prepare('INSERT OR REPLACE INTO execution_retry_drafts VALUES (?,?)').run(
+          record.id,
+          JSON.stringify({
+            prompt,
+            promptChanged: prompt !== input.prompt,
+            uploadIds: input.uploadIds ?? [],
+            reattachFiles: !!input.attachments?.length,
+          }),
+        );
+      }
       this.save(record);
     };
     child.on('error', () => finish(null));

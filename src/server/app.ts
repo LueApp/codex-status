@@ -379,7 +379,22 @@ export async function buildApp(config: AppConfig) {
     return { ok: true, session: token };
   });
   app.get('/api/executions', async (req, reply) => {
-    const { sessionId } = z.object({ sessionId: z.string().uuid().optional() }).parse(req.query);
+    const { sessionId, retryTaskId } = z
+      .object({
+        sessionId: z.string().uuid().optional(),
+        retryTaskId: z.string().uuid().optional(),
+      })
+      .parse(req.query);
+    if (retryTaskId) {
+      if (!executions?.config.enabled || !(await auth.operator(req)))
+        return reply.code(403).send({ error: 'Operator access is required to retry a task.' });
+      const task = store.task(retryTaskId);
+      if (!task || task.demo || task.collectorId !== executions.config.collectorId)
+        return reply.code(404).send({ error: 'Task unavailable on this machine.' });
+      if (!task.endedAt || !['failed', 'interrupted'].includes(task.status))
+        return reply.code(409).send({ error: 'This task is no longer awaiting a retry.' });
+      return executions.retryDetails(task);
+    }
     if (sessionId) {
       if (!executions || !config.execution?.enabled || !(await auth.operator(req)))
         return reply.code(403).send({ error: 'Operator access is required for reply settings.' });

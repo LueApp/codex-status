@@ -17,6 +17,7 @@ import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { SignJWT } from 'jose';
 import { setTimeout as delay } from 'node:timers/promises';
 import { buildApp, type AppConfig } from '../src/server/app.js';
+import { Spool } from '../src/collector/spool.js';
 import { serviceOrigin } from '../src/shared/connection.js';
 import { execFileSync } from 'node:child_process';
 import { parseEnv } from 'node:util';
@@ -156,7 +157,7 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
       backendUrl: 'http://127.0.0.1:4310',
     },
   };
-  const { app } = await buildApp(config);
+  const { app, store } = await buildApp(config);
   try {
     const viewer = await new SignJWT({ role: 'viewer' })
       .setProtectedHeader({ alg: 'HS256' })
@@ -372,7 +373,7 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
       id: randomUUID(),
       mode: 'resume',
       sessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-      prompt: 'REQUIRE_GIT_CHECK',
+      prompt: 'REQUIRE_GIT_CHECK\n' + process.env.CODEX_STATUS_FIXTURE_SECRET,
       bypass: false,
       skipGitRepoCheck: false,
       serviceTier: 'default',
@@ -393,6 +394,39 @@ test('remote exec needs operator access, forwards bypass, keeps prompts off argv
       'a monitor task ID must not mean a Codex turn started',
     );
     assert.match(execution.error, /--skip-git-repo-check/);
+    const spool = new Spool(config.execution!.spoolPath);
+    try {
+      for (let batch = spool.batch(); batch.length; batch = spool.batch()) {
+        store.ingest('local', batch);
+        spool.ack(batch.map((event) => event.id));
+      }
+    } finally {
+      spool.close();
+    }
+    const retryUrl = `/api/executions?retryTaskId=${execution.taskId}`;
+    assert.equal((await app.inject({ url: retryUrl })).statusCode, 401);
+    assert.equal(
+      (await app.inject({ url: retryUrl, headers: { authorization: `Bearer ${viewer}` } }))
+        .statusCode,
+      403,
+    );
+    const details = await app.inject({ url: retryUrl, headers });
+    assert.equal(details.statusCode, 200, details.body);
+    assert.equal(details.json().executions[0].id, outsideGit.id);
+    assert.equal(
+      details.json().context.request,
+      '',
+      'a startup failure must not borrow the previous launch prompt',
+    );
+    assert.deepEqual(details.json().retryDraft, {
+      prompt: 'REQUIRE_GIT_CHECK\n[REDACTED]',
+      promptChanged: true,
+      uploads: [],
+      reattachFiles: false,
+    });
+    assert.ok(
+      !(await app.inject({ url: '/api/executions', headers })).body.includes('REQUIRE_GIT_CHECK'),
+    );
     const trustedRetry = { ...outsideGit, id: randomUUID(), skipGitRepoCheck: true };
     await app.inject({ method: 'POST', url: '/api/executions', headers, payload: trustedRetry });
     for (let i = 0; i < 100; i++) {

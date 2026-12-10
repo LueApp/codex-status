@@ -5,6 +5,7 @@ import {
   isGitRepositoryError,
   runSettingsSchema,
   type ExecutionRecord,
+  type RunSettings,
 } from '../shared/execution.js';
 import { promptTitle } from '../shared/titles.js';
 import { ModelControls } from './ModelControls.js';
@@ -20,6 +21,7 @@ import { Markdown } from './Markdown.js';
 import { ConversationHistory } from './ConversationHistory.js';
 
 export interface ResumeTarget {
+  retry?: { settings?: RunSettings; uploads: UploadedTransfer[]; error: string; note: string };
   replyDraft?: string;
   sessionId?: string;
   title?: string;
@@ -72,23 +74,25 @@ export function RunForm({
     promptInput = useRef<HTMLTextAreaElement>(null);
   const dialog = useRef<HTMLDialogElement>(null),
     requestId = useRef(crypto.randomUUID());
-  const [uploads, setUploads] = useState<UploadedTransfer[]>([]);
+  const [uploads, setUploads] = useState<UploadedTransfer[]>(target.retry?.uploads ?? []);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [readingAttachments, setReadingAttachments] = useState(false);
   const [prompt, setPrompt] = useState(target.replyDraft ?? ''),
     [cwdOverride, setCwdOverride] = useState<string | undefined>(undefined),
     [savedCwd, setSavedCwd] = useState(target.cwd ?? ''),
     [title, setTitle] = useState(target.title ?? ''),
-    [bypass, setBypass] = useState(false),
-    [skipGitRepoCheck, setSkipGitRepoCheck] = useState(false),
-    [sandbox, setSandbox] = useState('workspace-write');
+    [bypass, setBypass] = useState(target.retry?.settings?.bypass ?? false),
+    [skipGitRepoCheck, setSkipGitRepoCheck] = useState(
+      target.retry?.settings?.skipGitRepoCheck ?? false,
+    ),
+    [sandbox, setSandbox] = useState<string>(target.retry?.settings?.sandbox ?? 'workspace-write');
   const [model, setModel] = useState(target.model ?? ''),
     [effort, setEffort] = useState(target.reasoningEffort ?? '');
   const [serviceTier, setServiceTier] = useState<
     NonNullable<ModelRunSettings['requestedServiceTier']> | ''
-  >('');
+  >(target.retry?.settings?.serviceTier ?? '');
   const [busy, setBusy] = useState(false),
-    [error, setError] = useState(''),
+    [error, setError] = useState(target.retry?.error ?? ''),
     [record, setRecord] = useState<ExecutionRecord | null>(null);
   const [failedRecord, setFailedRecord] = useState<ExecutionRecord | null>(null);
   const pathPaste = usePathPaste(!!auth.canPasteFilePaths, busy || !!record, (value) => {
@@ -129,11 +133,11 @@ export function RunForm({
       });
     return () => abort.abort();
   }, [rememberSettings, target.sessionId, settingsRetry]);
-  const cwd = cwdOverride ?? savedCwd;
+  const cwd = cwdOverride ?? (target.retry ? target.cwd : undefined) ?? savedCwd;
   useEffect(() => {
     const element = dialog.current;
     element?.showModal();
-    if (target.sessionId) promptInput.current?.focus();
+    if (target.sessionId || target.retry) promptInput.current?.focus();
     else form.current?.querySelector<HTMLInputElement>('[aria-label="Working directory"]')?.focus();
     return () => element?.close();
   }, []);
@@ -373,10 +377,23 @@ export function RunForm({
             </button>
           </div>
           <h2 id="run-title">
-            {target.sessionId ? 'Reply to this session' : 'Start a Codex task'}
+            {target.retry
+              ? 'Retry task'
+              : target.sessionId
+                ? 'Reply to this session'
+                : 'Start a Codex task'}
           </h2>
           {connectionLabel && <p className="connection-route">{connectionLabel}</p>}
-          {!target.sessionId && <p>Sends one prompt to Codex on the connected machine.</p>}
+          {target.retry ? (
+            <p>
+              {target.sessionId
+                ? 'Retry in the same Codex session.'
+                : 'Start a new attempt on this machine.'}{' '}
+              {target.retry.note}
+            </p>
+          ) : (
+            !target.sessionId && <p>Sends one prompt to Codex on the connected machine.</p>
+          )}
         </header>
         {canReadReference && (
           <section
@@ -453,7 +470,7 @@ export function RunForm({
                     prompt,
                     ...(attachments.length ? { attachments } : {}),
                     ...(uploads.length ? { uploadIds: uploads.map((upload) => upload.id) } : {}),
-                    cwd: target.sessionId ? cwdOverride || undefined : cwd || undefined,
+                    cwd: (target.sessionId && !target.retry ? cwdOverride : cwd) || undefined,
                     title: title || undefined,
                     bypass,
                     ...(auth.canSkipGitRepoCheck ? { skipGitRepoCheck } : {}),
@@ -490,6 +507,7 @@ export function RunForm({
             {auth.canAttachFiles ? (
               <Attachments
                 items={attachments}
+                retainedUploads={target.retry?.uploads}
                 canUpload={!!auth.canUploadFiles}
                 uploads={uploads}
                 onUploaded={(value) => {
@@ -599,7 +617,13 @@ export function RunForm({
                     !available || busy || readingAttachments || pathPaste.reading || !settingsReady
                   }
                 >
-                  {busy ? 'Submitting…' : target.sessionId ? 'Send reply' : 'Run task'}
+                  {busy
+                    ? 'Submitting…'
+                    : target.retry
+                      ? 'Retry task'
+                      : target.sessionId
+                        ? 'Send reply'
+                        : 'Run task'}
                 </button>
                 <small>Ctrl / ⌘ + Enter to send</small>
               </div>

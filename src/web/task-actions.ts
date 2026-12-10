@@ -32,3 +32,14 @@ export function followUpAction(task: Task, auth: { canExecute?: boolean; collect
     return { reason: 'Wait for the current run to finish before sending a follow-up.' };
   return { reason: undefined };
 }
+
+export function canRetryTask(task: Task, auth: { canExecute?: boolean; collectorId?: string }) {
+  return (
+    !!auth.canExecute &&
+    !task.demo &&
+    !!task.endedAt &&
+    !task.stopControl &&
+    task.collectorId === auth.collectorId &&
+    ['failed', 'interrupted'].includes(task.status)
+  );
+}

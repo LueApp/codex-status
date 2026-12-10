@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import type { TaskEvent } from './events.js';
+import { userPrompt } from './titles.js';
 import { modelIdSchema, effortSchema, serviceTierSchema } from './models.js';
 import { attachmentsSchema } from './attachments.js';
 export const runSettingsSchema = z.object({
@@ -59,6 +61,36 @@ export interface ExecutionRecord {
   cwd?: string;
   model?: string;
   reasoningEffort?: string;
+}
+export interface RetryDraft {
+  prompt: string;
+  promptChanged: boolean;
+  uploads: import('./uploads.js').UploadedTransfer[];
+  reattachFiles: boolean;
+}
+// A monitored task can be reused by several launches. Only use evidence from
+// the latest attempt, including when it failed before the native turn started.
+export function retryContext(events: TaskEvent[], endedAt: string) {
+  let request = '',
+    error = '',
+    previousEnd = '';
+  let sawStart = false,
+    sawEnd = false;
+  for (const { data, at } of events) {
+    if (data.kind === 'run-ended') {
+      if (sawEnd || at !== endedAt || sawStart) {
+        previousEnd = at;
+        break;
+      }
+      sawEnd = true;
+    }
+    if (data.kind === 'error' && !error && !sawStart) error = data.text;
+    if (data.kind === 'started' && !sawStart) {
+      request = userPrompt(data.request ?? '');
+      sawStart = true;
+    }
+  }
+  return { request, error, previousEnd };
 }
 export function isGitRepositoryError(text: string) {
   return /not inside a trusted directory/i.test(text) && /--skip-git-repo-check/.test(text);

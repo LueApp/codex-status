@@ -817,9 +817,86 @@ try {
   expect(launches.at(-1).model).toBeUndefined();
   expect(launches.at(-1).reasoningEffort).toBeUndefined();
   expect(launches.at(-1).serviceTier).toBeUndefined();
+  // Legacy startup failures have a task title and directory but no native session or prompt.
+  const legacyId = randomUUID();
+  const legacyAt = new Date().toISOString();
+  const legacyData: EventData[] = [
+    {
+      kind: 'created',
+      title: 'Read the notes',
+      objective: 'Objective not provided',
+      project: 'notes',
+      machine: 'demo-laptop',
+      workingDirectory: '/work/notes',
+      demo: false,
+    },
+    {
+      kind: 'error',
+      text: 'Not inside a trusted directory and --skip-git-repo-check was not specified.',
+    },
+    { kind: 'run-ended', exitCode: 1, interrupted: true },
+  ];
+  store.ingest(
+    'local',
+    legacyData.map((data, i) => ({
+      version: 1,
+      id: randomUUID(),
+      taskId: legacyId,
+      at: legacyAt,
+      seq: i + 1,
+      data,
+    })),
+  );
+  await page.route(`${service}/api/executions?retryTaskId=${legacyId}`, (route) =>
+    route.fulfill({
+      headers: { 'access-control-allow-origin': siteOrigin },
+      json: { executions: [] },
+    }),
+  );
+  await page.getByRole('button', { name: /^Finished/ }).click();
+  const legacyCard = page.locator(`[data-task-id="${legacyId}"]`);
+  const beforeRetry = launches.length;
+  await legacyCard.getByRole('button', { name: 'View details' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(page.getByRole('dialog')).toContainText('The original prompt was not saved');
+  await expect(page.getByLabel('Your prompt', { exact: true })).toHaveValue('Read the notes');
+  await expect(page.getByLabel('Working directory', { exact: true })).toHaveValue('/work/notes');
+  await expect(page.getByRole('alert')).toContainText('Git-repository check');
+  expect(launches.length).toBe(beforeRetry);
+  await page.getByRole('button', { name: 'Close run form' }).click();
+  await legacyCard.getByRole('button', { name: 'Retry', exact: true }).click();
+  await page.getByLabel('Your prompt', { exact: true }).fill('Read the revised notes');
+  await page.getByRole('checkbox', { name: 'Allow this run outside a Git repository' }).check();
+  await page.getByRole('button', { name: 'Retry task', exact: true }).click();
+  await expect.poll(() => launches.length).toBe(beforeRetry + 1);
+  expect(launches.at(-1)).toMatchObject({
+    mode: 'new',
+    cwd: '/work/notes',
+    prompt: 'Read the revised notes',
+    skipGitRepoCheck: true,
+    bypass: false,
+  });
+  expect(launches.at(-1).sessionId).toBeUndefined();
+  await page.getByRole('button', { name: 'Close run form' }).click();
+
+  // A failed follow-up retries the latest turn in the existing session.
+  taskEvent({ kind: 'started', request: 'Check the second request' });
+  taskEvent({ kind: 'turn-ended', failed: true, message: 'Fixture turn failed' });
+  taskEvent({ kind: 'run-ended', exitCode: 1, interrupted: false });
+  await overviewTask.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(page.getByLabel('Your prompt', { exact: true })).toHaveValue(
+    'Check the second request',
+  );
+  await page.getByRole('button', { name: 'Retry task', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(launches.at(-1)).toMatchObject({
+    mode: 'resume',
+    sessionId,
+    prompt: 'Check the second request',
+  });
   expect(errors).toEqual([]);
   console.log(
-    'Public-site browser PASS: no-bridge guidance, denied installation, approved hash-checked deployment contract, one-use pairing, cross-origin SSE/password connection, new/resume forms, mobile layout and no credentials in persistent storage. Native deployment and Codex execution were mocked in this browser check.',
+    'Public-site browser PASS: no-bridge guidance, denied installation, approved hash-checked deployment contract, one-use pairing, cross-origin SSE/password connection, new/resume forms, legacy startup and failed follow-up retries, mobile layout and no credentials in persistent storage. Native deployment and Codex execution were mocked in this browser check.',
   );
 } finally {
   clearInterval(worker);

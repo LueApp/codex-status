@@ -987,9 +987,77 @@ try {
   await expect(page).toHaveURL(relay.origin + '/#all-pcs');
   expect(updateDeployments).toBe(1);
   expect(relayUpdates).toEqual(Array(2).fill({ name: 'PC B', id: b.id, version: remoteVersion }));
+  // Fail before thread creation, then recover the draft and existing transfer from PC B.
+  const failedId = randomUUID();
+  const uploadIds = calls.find((call) => call.body?.prompt === 'Reply on B with a file')!.body
+    .uploadIds;
+  expect(uploadIds).toHaveLength(1);
+  const executionPath = `/remote/machines/${b.id}/api/executions`;
+  const failedPrompt = 'Read the attached notes.\nInclude every section.';
+  const failed = await post(
+    relay.origin,
+    executionPath,
+    {
+      id: failedId,
+      mode: 'new',
+      cwd: dir,
+      title: 'Retry fixture',
+      prompt: failedPrompt,
+      uploadIds,
+      model: 'fixture-model',
+      reasoningEffort: 'high',
+      serviceTier: 'fast',
+      sandbox: 'read-only',
+    },
+    cookie,
+  );
+  expect(failed.status).toBe(200);
+  await until(
+    () =>
+      b.pc.store
+        .snapshot(35000)
+        .tasks.some((t) => t.title === 'Retry fixture' && t.status === 'interrupted'),
+    'Expected the non-Git startup failure',
+  );
+  await page.getByRole('button', { name: /^Finished/ }).click();
+  const failedCard = page
+    .locator('.remote-task:visible')
+    .filter({ has: page.getByRole('button', { name: 'Retry fixture', exact: true }) });
+  await failedCard.getByRole('button', { name: 'Retry', exact: true }).click({ timeout: 20000 });
+  await expect(page.getByLabel('Your prompt', { exact: true })).toHaveValue(failedPrompt);
+  await expect(page.getByLabel('Working directory', { exact: true })).toHaveValue(dir);
+  await expect(page.getByLabel('Sandbox', { exact: true })).toHaveValue('read-only');
+  await expect(page.getByLabel('Saved upload location')).toBeVisible();
+  await page.getByLabel('Allow this run outside a Git repository').check();
+  await page.getByRole('button', { name: 'Retry task', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'View task progress' })).toBeVisible({
+    timeout: 15000,
+  });
+  const retried = calls.filter((call) => call.url.endsWith('/api/executions')).at(-1)!;
+  expect(retried.url).toBe(relay.origin + executionPath);
+  expect(retried.body).toMatchObject({
+    mode: 'new',
+    prompt: failedPrompt,
+    uploadIds,
+    cwd: dir,
+    bypass: false,
+    skipGitRepoCheck: true,
+    model: 'fixture-model',
+    reasoningEffort: 'high',
+    serviceTier: 'fast',
+    sandbox: 'read-only',
+  });
+  expect(retried.body.id).not.toBe(failedId);
+  await until(
+    () =>
+      b.pc.store.db
+        .prepare("SELECT json_extract(json,'$.status') AS status FROM executions WHERE id=?")
+        .get(retried.body.id)?.status === 'ended',
+    'Retry on PC B did not finish',
+  );
   expect(errors).toEqual([]);
   console.log(
-    'Workspace/actions PASS: per-PC update detection, idle checks, account-scoped web2local update, relay-only one-click installation, failure and reconnect recovery, and targeted installer download, local/all/individual PC switching and scoped enrollment, Back/Forward, failed switch rollback, management return, task/session filters and draft retention, PC-specific images, simultaneous live drafts, steering/stopping identical execution IDs, reply/upload/settings routing, offline draft recovery, Done/Reopen, new tasks, saved sessions, and responsive layout. Real local relay/backends; Codex is a fixture.',
+    'Workspace/actions PASS: per-PC update detection, idle checks, account-scoped web2local update, relay-only one-click installation, failure and reconnect recovery, and targeted installer download, local/all/individual PC switching and scoped enrollment, Back/Forward, failed switch rollback, management return, task/session filters and draft retention, PC-specific images, simultaneous live drafts, steering/stopping identical execution IDs, reply/upload/settings routing, failed startup retry with the original upload on its owning PC, offline draft recovery, Done/Reopen, new tasks, saved sessions, and responsive layout. Real local relay/backends; Codex is a fixture.',
   );
 } finally {
   clearInterval(collector);

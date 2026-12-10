@@ -24,6 +24,7 @@ import { useApiClient } from './ApiContext.js';
 export function Attachments({
   canUpload,
   uploads,
+  retainedUploads,
   onUploaded,
   items,
   onChange,
@@ -33,6 +34,7 @@ export function Attachments({
 }: {
   canUpload: boolean;
   uploads: UploadedTransfer[];
+  retainedUploads?: UploadedTransfer[];
   onUploaded: (uploads: UploadedTransfer[]) => void;
   items: Attachment[];
   onChange: (items: Attachment[]) => void;
@@ -288,6 +290,7 @@ export function Attachments({
                   delete next[upload.id];
                   return next;
                 });
+                if (retainedUploads?.some((item) => item.id === upload.id)) return;
                 void cancelTransfer(upload.id, client).catch(() =>
                   setError(
                     'Removed from this message. The stored transfer will expire if it has not been used.',
