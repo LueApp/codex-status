@@ -7,7 +7,6 @@ import {
   HttpError,
   json,
   limit,
-  prune,
   random,
   rate,
   requireUser,
@@ -32,7 +31,6 @@ export async function enrollment(req: Request, env: Env) {
   if (path === '/remote/enrollment/start') {
     await rate(env, 'pair-start-global-daily', 1000, 86400000);
     await rate(env, `pair-start:${req.headers.get('CF-Connecting-IP') ?? 'unknown'}`, 5);
-    await prune(env);
     const deviceId = field(input.deviceId, /^[a-f0-9]{32}$/),
       agentHash = field(input.agentHash, /^[a-f0-9]{64}$/),
       pollHash = field(input.pollHash, /^[a-f0-9]{64}$/);
@@ -43,9 +41,9 @@ export async function enrollment(req: Request, env: Env) {
       code = random(6).toUpperCase(),
       expiresAt = now + 600000;
     const saved = await env.ACCOUNT_DB.prepare(
-      "INSERT INTO pairings SELECT ?,?,?,?,?,?,NULL,'pending',?,? WHERE (SELECT COUNT(*) FROM pairings WHERE status!='approved')<1000",
+      "INSERT INTO pairings SELECT ?,?,?,?,?,?,NULL,'pending',?,? WHERE (SELECT COUNT(*) FROM pairings WHERE expires_at>? AND status!='approved')<1000",
     )
-      .bind(id, await hash(code), pollHash, deviceId, name, agentHash, expiresAt, now)
+      .bind(id, await hash(code), pollHash, deviceId, name, agentHash, expiresAt, now, now)
       .run();
     if (!saved.meta.changes) throw new HttpError(429, 'Too many pending pairing requests');
     return json({ id, code: `${code.slice(0, 6)}-${code.slice(6)}`, expiresAt });
@@ -90,7 +88,7 @@ export async function enrollment(req: Request, env: Env) {
     await env.ACCOUNT_DB.prepare('DELETE FROM pairings WHERE id=?').bind(id).run();
     return json({ ok: true });
   }
-  if (pair.expires_at <= now && pair.status !== 'approved')
+  if (pair.expires_at <= now && (pair.status !== 'approved' || pair.created_at < now - 86400000))
     throw new HttpError(410, 'Pairing expired. Start a new pairing on the PC.');
   const owner = pair.user_id
     ? await env.ACCOUNT_DB.prepare('SELECT id,login FROM users WHERE id=?')

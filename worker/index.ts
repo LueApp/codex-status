@@ -22,6 +22,7 @@ import {
   type Device,
   type Env,
 } from './common.js';
+import { cleanup } from './cleanup.js';
 import { enrollment } from './enrollment.js';
 import { oauth } from './oauth.js';
 import { createPreview, closePreview, servePreview } from './preview.js';
@@ -43,6 +44,9 @@ export class RemoteRelay implements DurableObject {
 }
 
 export default {
+  async scheduled(event, env) {
+    await cleanup(env.ACCOUNT_DB, event.scheduledTime);
+  },
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url),
       path = url.pathname;

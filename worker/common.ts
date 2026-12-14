@@ -200,19 +200,6 @@ export async function rate(
       (bucket + 1) * windowMs,
     );
 }
-export async function prune(env: Env) {
-  const now = Date.now();
-  await env.ACCOUNT_DB.batch([
-    env.ACCOUNT_DB.prepare('DELETE FROM previews WHERE expires_at<=?').bind(now),
-    env.ACCOUNT_DB.prepare('DELETE FROM sessions WHERE expires_at<=?').bind(now),
-    env.ACCOUNT_DB.prepare('DELETE FROM oauth_states WHERE expires_at<=?').bind(now),
-    env.ACCOUNT_DB.prepare(
-      "DELETE FROM pairings WHERE expires_at<=? AND (status!='approved' OR created_at<?)",
-    ).bind(now, now - 86400000),
-    env.ACCOUNT_DB.prepare('DELETE FROM rate_limits WHERE expires_at<=?').bind(now),
-    env.ACCOUNT_DB.prepare('DELETE FROM devices WHERE revoked_at<?').bind(now - 30 * 86400000),
-  ]);
-}
 export async function session(req: Request, env: Env): Promise<AccountSession | null> {
   const raw = readCookie(req, env, 'account');
   if (!/^[a-f0-9]{64}$/.test(raw)) return null;

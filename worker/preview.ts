@@ -33,7 +33,6 @@ export async function createPreview(req: Request, env: Env, machineId: string) {
   const user = await requireUser(req, env),
     device = await ownedDevice(env, machineId, user);
   await rate(env, `preview-create:${user.id}`, 10);
-  await env.ACCOUNT_DB.prepare('DELETE FROM previews WHERE expires_at<=?').bind(Date.now()).run();
   const input = await body(req);
   const target = typeof input.url === 'string' && localhostURL(input.url);
   if (!target) throw new HttpError(400, 'Enter an HTTP or HTTPS localhost URL.');

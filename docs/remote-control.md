@@ -137,7 +137,16 @@ Daily counters reset at midnight UTC and survive restarts. Transfer quota counts
 
 `BLOCKED_GITHUB_IDS` accepts a comma-separated list of numeric GitHub account IDs. Deploying that configuration denies those accounts login/control and new machine connections. It does not terminate already-running local Codex tasks. Each machine has a separate Durable Object; task execution remains on its PC. Hibernatable sockets and automatic heartbeat replies keep idle connections inexpensive, but actual request/storage usage is billable under your plan. Measure the deployed beta before increasing quotas. [Durable Object lifecycle](https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/), [pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)
 
-Expired login states/sessions, rate counters and stale pairing requests are pruned during sign-in/new pairing. Approved pairing records remain up to one day for acknowledgment recovery. Revoked machine rows are pruned after 30 days; their relay storage is scheduled for cleanup after 30 days. User IDs/logins remain as account records. The cloud stores hashed browser/machine credentials; a pending OAuth verifier is short-lived server-side state. Protect cloud access and backups.
+The relay runs one D1 cleanup batch every 15 minutes. Each batch can remove up to 100 expired rate counters and up to 25 eligible records from each of the previews, sessions, OAuth states, pairings and devices tables. This lets the relay retire up to 9,600 counters a day while spreading writes across the day. Live limits and grants continue to use their expiry timestamps during a backlog. Approved pairings allow one day for acknowledgment recovery. Revoked devices become eligible for deletion after 30 days. Their relay storage has a separate 30-day cleanup alarm.
+
+D1 retains the latest 672 cleanup runs (about seven days). To inspect a spike, run this query in the account database. Each JSON field gives D1’s measured `meta.rows_written` for that table’s delete statement. A null result means the batch committed but its measurements were not saved.
+
+```sql
+SELECT datetime(scheduled_at / 1000, 'unixepoch') AS scheduled_utc, rows_written
+FROM cleanup_runs ORDER BY id DESC LIMIT 96;
+```
+
+User IDs/logins remain as account records. The cloud stores hashed browser/machine credentials; a pending OAuth verifier is short-lived server-side state. Protect cloud access and backups.
 
 ## Privacy and upgrade behavior
 

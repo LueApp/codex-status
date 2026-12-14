@@ -35,5 +35,6 @@
     "DAILY_RELAY_BYTES": "2147483648",
     "BLOCKED_GITHUB_IDS": "",
   },
+  "triggers": { "crons": ["*/15 * * * *"] },
   "observability": { "enabled": false },
 }

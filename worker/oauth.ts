@@ -7,7 +7,6 @@ import {
   headers,
   HttpError,
   limit,
-  prune,
   random,
   rate,
   readCookie,
@@ -22,7 +21,6 @@ export async function oauth(req: Request, env: Env): Promise<Response> {
   await rate(env, 'oauth-global-daily', 2000, 86400000);
   await rate(env, `login:${req.headers.get('CF-Connecting-IP') ?? 'unknown'}`, 15);
   if (url.pathname === '/auth/github/start') {
-    await prune(env);
     const state = random(),
       verifier = random();
     const digest = new Uint8Array(
@@ -32,10 +30,11 @@ export async function oauth(req: Request, env: Env): Promise<Response> {
       .replaceAll('+', '-')
       .replaceAll('/', '_')
       .replace(/=+$/, '');
+    const now = Date.now();
     const saved = await env.ACCOUNT_DB.prepare(
-      'INSERT INTO oauth_states SELECT ?,?,? WHERE (SELECT COUNT(*) FROM oauth_states)<1000',
+      'INSERT INTO oauth_states SELECT ?,?,? WHERE (SELECT COUNT(*) FROM oauth_states WHERE expires_at>?)<1000',
     )
-      .bind(await hash(state), verifier, Date.now() + 600000)
+      .bind(await hash(state), verifier, now + 600000, now)
       .run();
     if (!saved.meta.changes)
       throw new HttpError(429, 'Too many sign-in requests. Try again later.');
