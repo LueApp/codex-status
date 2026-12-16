@@ -23,6 +23,7 @@ export type RpcId = number | string;
 
 /** A writable App Server connection owned by one monitored run. */
 export class ActiveSessionRpc {
+  constructor(private readonly responseLimit = ACTIVE_RESPONSE_LIMIT) {}
   private process: ChildProcessWithoutNullStreams | null = null;
   private nextId = 0;
   private pending = new Map<
@@ -55,10 +56,10 @@ export class ActiveSessionRpc {
     });
     void (async () => {
       try {
-        for await (const line of boundedLines(child.stdout, ACTIVE_RESPONSE_LIMIT)) {
+        for await (const line of boundedLines(child.stdout, this.responseLimit)) {
           if (line === null) {
             this.close(
-              `Codex App Server message exceeds the ${ACTIVE_RESPONSE_LIMIT / 1024 / 1024} MiB response limit`,
+              `Codex App Server message exceeds the ${this.responseLimit / 1024 / 1024} MiB response limit`,
             );
             break;
           }

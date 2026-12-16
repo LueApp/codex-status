@@ -23,6 +23,7 @@ import { ConversationHistory } from './ConversationHistory.js';
 export interface ResumeTarget {
   retry?: { settings?: RunSettings; uploads: UploadedTransfer[]; error: string; note: string };
   replyDraft?: string;
+  historyNote?: string;
   sessionId?: string;
   title?: string;
   model?: string;
@@ -503,6 +504,11 @@ export function RunForm({
                 {identityFields}
                 {directoryField}
               </>
+            )}
+            {target.historyNote && (
+              <p role="status" className="history-note">
+                {target.historyNote}
+              </p>
             )}
             {auth.canAttachFiles ? (
               <Attachments

@@ -27,6 +27,8 @@ import { questionAnswer } from '../shared/questions.js';
 import { eventSchema, hasActiveExecution } from '../shared/events.js';
 import { createAuth, type AuthConfig } from './auth.js';
 import { Store } from './store.js';
+import { ExchangeActions, ExchangeConflict } from './exchange-actions.js';
+import { exchangeRequest } from '../shared/exchange-actions.js';
 import { SessionStore } from './sessions.js';
 import { consumePairing, approvedPairingOrigin } from './pairing.js';
 import { serviceOrigin } from '../shared/connection.js';
@@ -284,6 +286,7 @@ export async function buildApp(config: AppConfig) {
     canCoordinate: !!coordination && (await auth.operator(req)),
     canRememberRunSettings: !!config.execution?.enabled && (await auth.operator(req)),
     canRenameSessions: await auth.operator(req),
+    canEditHistory: !!config.execution?.enabled && (await auth.operator(req)),
     canSummarizeRuns: !!summaries && (await auth.operator(req)),
     canReviewTasks: !!config.execution && (await auth.operator(req)),
     canManageRemote: !auth.isRemote(req) && (await auth.operator(req)),
@@ -689,6 +692,29 @@ export async function buildApp(config: AppConfig) {
       ...sessions.list(q.search, q.collector, q.archived, cursor, q.folder),
       canRename: await auth.operator(req),
     };
+  });
+  const exchangeActions = executions?.config.enabled
+    ? new ExchangeActions(store, executions)
+    : null;
+  app.post('/api/sessions/exchange', async (req, reply) => {
+    if (!exchangeActions || !(await auth.operator(req)))
+      return reply
+        .code(403)
+        .send({ error: 'Editing history requires execution and operator access.' });
+    const input = exchangeRequest.parse(req.body);
+    try {
+      const result = await exchangeActions.handle(input);
+      if (input.action !== 'preview') broadcast();
+      return result;
+    } catch (error) {
+      if (error instanceof ExchangeConflict) return reply.code(409).send({ error: error.message });
+      return reply
+        .code(502)
+        .send({
+          error:
+            'Could not verify Codex history. Refresh the conversation and check this machine’s Codex CLI before trying again.',
+        });
+    }
   });
   app.post('/api/sessions/rename', async (req, reply) => {
     if (!(await auth.operator(req)))

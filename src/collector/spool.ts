@@ -23,6 +23,8 @@ export class Spool {
       CREATE TABLE IF NOT EXISTS queue (n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, task TEXT NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, bytes INTEGER NOT NULL, json TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS queue_task ON queue(task,seq);
       CREATE TABLE IF NOT EXISTS run_threads (thread TEXT PRIMARY KEY, task TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS reset_threads (thread TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS thread_edits (thread TEXT PRIMARY KEY, pid INTEGER NOT NULL, identity TEXT, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS uncertain_runs(task TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS native_worker_status (task TEXT PRIMARY KEY, parent TEXT NOT NULL, at INTEGER NOT NULL, children TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS run_owners (task TEXT PRIMARY KEY, pid INTEGER NOT NULL, identity TEXT NOT NULL);
@@ -121,6 +123,11 @@ export class Spool {
         this.db.exec('COMMIT');
         return JSON.parse(previous.event as string) as TaskEvent;
       }
+      const thread = this.db
+        .prepare('SELECT thread FROM run_threads WHERE task=?')
+        .get(input.taskId);
+      if (thread && this.editing(String(thread.thread)))
+        throw new ReviewConflict('History is being edited. Refresh the task before reviewing it.');
       const run = this.db.prepare('SELECT seq,active FROM runs WHERE id=?').get(input.taskId);
       if (!run)
         throw new ReviewConflict(
@@ -218,9 +225,51 @@ export class Spool {
     if (!claim || claim.busy || !claim.uncertain) return false;
     return !!this.db.prepare('DELETE FROM uncertain_runs WHERE task=?').run(claim.task).changes;
   }
+  markReset(thread: string) {
+    this.db.prepare('INSERT OR IGNORE INTO reset_threads VALUES (?)').run(thread);
+  }
+  resetThreads() {
+    return new Set(
+      this.db
+        .prepare('SELECT thread FROM reset_threads')
+        .all()
+        .map((row) => String(row.thread)),
+    );
+  }
+  private editing(thread: string) {
+    const row = this.db.prepare('SELECT * FROM thread_edits WHERE thread=?').get(thread);
+    return (
+      row &&
+      (row.identity
+        ? launcherIdentity(Number(row.pid)) === row.identity
+        : Number(row.expires) > Date.now())
+    );
+  }
+  // Serialize with attach across processes without holding a SQLite transaction
+  // while waiting for Codex. A dead service cannot strand a Linux session.
+  reserveEdit(thread: string) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const claim = this.threadClaim(thread);
+      if (this.editing(thread) || claim?.busy || claim?.uncertain)
+        throw new SessionOwned('The local session is busy or its previous run is unconfirmed.');
+      this.db
+        .prepare('INSERT OR REPLACE INTO thread_edits VALUES (?,?,?,?)')
+        .run(thread, process.pid, launcherIdentity(process.pid), Date.now() + 180000);
+      this.db.exec('COMMIT');
+      return claim?.task;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  releaseEdit(thread: string) {
+    this.db.prepare('DELETE FROM thread_edits WHERE thread=? AND pid=?').run(thread, process.pid);
+  }
   attach(threadId: string, data: Extract<EventData, { kind: 'created' }>) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      if (this.editing(threadId)) throw new SessionOwned('Session history is being edited.');
       const existing = this.db
         .prepare(
           'SELECT runs.* FROM run_threads JOIN runs ON runs.id=run_threads.task WHERE thread=?',

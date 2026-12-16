@@ -86,6 +86,11 @@ export class SessionStore {
           'INSERT INTO sessions VALUES (?,?,?,?,?,?) ON CONFLICT(collector,id) DO UPDATE SET created=excluded.created,json=excluded.json,scan=excluded.scan,synced=excluded.synced',
         ).run(collector, session.id, session.createdAt, JSON.stringify(session), scanId, now);
       if (final) {
+        // A scan already in progress when the fork was created may miss it.
+        db.prepare("UPDATE sessions SET scan=? WHERE collector=? AND scan='new-fork'").run(
+          scanId,
+          collector,
+        );
         db.prepare('DELETE FROM sessions WHERE collector=? AND scan<>?').run(collector, scanId);
         db.prepare(
           `DELETE FROM session_names WHERE collector=?

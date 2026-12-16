@@ -23,6 +23,7 @@ export const eventDataSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('thread'), threadId: short }),
   z.object({
     kind: z.literal('started'),
+    turnId: z.string().max(200).optional(),
     request: message.optional(),
     progressRequested: z.boolean().optional(),
     workingDirectory: z.string().max(4000).optional(),
@@ -71,6 +72,7 @@ export const eventDataSchema = z.discriminatedUnion('kind', [
     text: message,
     attention: z.literal(true).optional(),
     answeredItemId: short.optional(),
+    retryTurnId: z.string().max(200).optional(),
   }),
   z.object({ kind: z.literal('review'), action: z.enum(['done', 'reopen']) }),
   z.object({
@@ -105,6 +107,7 @@ export function isCoordinationWait(status: Status) {
   return status === 'waiting_for_workers' || status === 'worker_update_queued';
 }
 export interface Task {
+  historyRevision?: string;
   coordination?: { group: string; coordinator: string; role: Participant['role'] };
   reportTiming?: ReportTiming;
   questionControl?: QuestionControl;

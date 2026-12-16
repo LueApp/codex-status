@@ -1104,6 +1104,7 @@ p {
   border-top: 1px solid #dce6df;
 }
 .exchange-navigation {
+  flex-wrap: wrap;
   position: sticky;
   top: var(--exchange-nav-offset, 0px);
   z-index: 1;
@@ -3354,3 +3355,68 @@ pre.command {
 .run-summary-claim details { margin-top: .25rem; font-size: .88em; }
 .run-summary-claim summary { cursor: pointer; text-decoration: underline; }
 .run-summary-claim pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.exchange-navigation > button[aria-haspopup] {
+  margin-left: auto;
+}
+.exchange-dialog {
+  width: min(450px, calc(100vw - 24px));
+  max-height: calc(100dvh - 36px);
+  padding: 20px;
+  border: 1px solid #dce6df;
+  border-radius: 16px;
+  background: white;
+  color: #193d2b;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.exchange-dialog::backdrop {
+  background: rgb(11 33 22 / 46%);
+}
+.exchange-dialog :is(h3, h4, p) {
+  margin: 0 0 8px;
+}
+.exchange-dialog small {
+  color: #5b7164;
+}
+.exchange-dialog blockquote,
+.history-note {
+  margin: 12px 0;
+  padding: 10px 12px;
+  background: #edf6ef;
+  color: #275f40;
+  border-radius: 8px;
+  max-height: 7em;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.exchange-dialog section {
+  padding: 14px 0;
+  border-top: 1px solid #dce6df;
+}
+.exchange-dialog section div,
+.exchange-dialog footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.exchange-dialog footer {
+  justify-content: flex-end;
+}
+.exchange-dialog button {
+  padding: 8px 12px;
+  border: 1px solid #ceded5;
+  border-radius: 8px;
+  color: #296747;
+  font-weight: 600;
+  min-height: 40px;
+  font-size: 12px;
+  white-space: normal;
+}
+.exchange-dialog .exchange-danger {
+  background: #fff3f0;
+  color: #9f2f1e;
+  border-color: #e5c2b9;
+}

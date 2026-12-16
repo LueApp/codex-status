@@ -1,6 +1,6 @@
 {
   "name": "codex-status",
-  "version": "0.28.1",
+  "version": "0.29.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -36,6 +36,7 @@
     "test:account-overview": "node --import tsx scripts/account-overview-browser-check.ts",
     "test:account-actions": "node --import tsx scripts/account-actions-browser-check.ts",
     "test:previews": "node --import tsx scripts/preview-browser-check.ts",
+    "test:exchanges": "node --import tsx scripts/exchange-browser-check.ts",
     "test:history": "node --import tsx scripts/history-browser-check.ts",
     "deploy:cloudflare": "node scripts/deploy-cloudflare.mjs",
     "test:non-git": "node --import tsx scripts/smoke-non-git.ts"

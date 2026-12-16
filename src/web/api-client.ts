@@ -36,7 +36,9 @@ export function localMachineClient(
       ...options,
       headers,
       signal: AbortSignal.any([
-        AbortSignal.timeout(path === '/api/usage/widget' ? 30000 : 10000),
+        AbortSignal.timeout(
+          path === '/api/usage/widget' || path === '/api/sessions/exchange' ? 30000 : 10000,
+        ),
         ...(options.signal ? [options.signal] : []),
         ...(lifetime ? [lifetime] : []),
       ]),

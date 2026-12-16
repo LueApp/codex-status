@@ -483,6 +483,22 @@ function App() {
     setSelected(null);
     setLaunch(target);
   };
+  const openEdited = auth.canEditHistory
+    ? (target: ResumeTarget) => {
+        if (connectionRef.current !== connectionVersion) return;
+        setSelected(null);
+        setLaunch(target);
+        void displayClient
+          .api<Snapshot>('/api/snapshot')
+          .then((next) => {
+            if (connectionRef.current === connectionVersion)
+              setSnapshot((current) =>
+                !current || next.revision >= current.revision ? next : current,
+              );
+          })
+          .catch(() => {});
+      }
+    : undefined;
   const followUp = (task: Task, replyDraft?: string) => {
     const action = followUpAction(task, auth);
     if (!action || action.reason || !task.threadId) return;
@@ -660,6 +676,7 @@ function App() {
             </Activity>
             <Activity mode={section === 'sessions' ? 'visible' : 'hidden'}>
               <Sessions
+                onEdited={openEdited}
                 collectors={collectors}
                 canCoordinate={auth.canCoordinate}
                 executionCollectorId={auth.canExecute ? auth.collectorId : undefined}
@@ -763,6 +780,11 @@ function App() {
             )}
             {selectedTask && (
               <TaskDetail
+                onEdited={
+                  !selectedTask.demo && selectedTask.collectorId === auth.collectorId
+                    ? openEdited
+                    : undefined
+                }
                 task={selectedTask}
                 canSummarizeRuns={auth.canSummarizeRuns}
                 now={now}

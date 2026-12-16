@@ -1,3 +1,4 @@
+import { useExchangeEditor, type OpenHistoryReply } from './ExchangeButton.js';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { HistoryPage, SessionRow } from '../shared/sessions.js';
 import { ConversationHistory } from './ConversationHistory.js';
@@ -11,13 +12,16 @@ export function SessionHistory({
   onClose,
   onTask,
   onResume,
+  onEdited,
 }: {
   session: SessionRow;
   enrollment?: ReactNode;
   onClose: () => void;
   onTask?: (id: string) => void;
+  onEdited?: OpenHistoryReply;
   onResume?: () => void;
 }) {
+  const editor = useExchangeEditor(session.collectorId, session.id, onEdited);
   const titleId = useId();
   const { connectionLabel, machineName } = useApiClient();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -137,9 +141,11 @@ export function SessionHistory({
             collectorId={session.collectorId}
             sessionId={session.id}
             onPage={setPage}
+            exchangeButton={editor.button}
           />
         </div>
       </div>
+      {editor.dialog}
     </dialog>
   );
 }

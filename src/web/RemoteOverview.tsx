@@ -341,6 +341,15 @@ export function RemoteOverview({
   const launchMachine = machines.find(
     (machine) => machine.id === launch?.machineId && machine.auth && machine.snapshot,
   );
+  const openEdited = (machine: MachineOverview) =>
+    machine.auth?.canEditHistory
+      ? (target: ResumeTarget) => {
+          if (!clientFor(machine).isAvailable()) return;
+          setSelected(null);
+          setLaunch({ machineId: machine.id, target });
+          refreshAfterAction(machine.id);
+        }
+      : undefined;
   const controls = (machine: MachineOverview, task: Task) => {
     const ready = clientFor(machine).isAvailable();
     const auth = machine.auth ?? { authenticated: false, mode: 'local' };
@@ -619,6 +628,7 @@ export function RemoteOverview({
               {machine.snapshot && clientFor(machine).isAvailable() ? (
                 <ApiProvider value={clientFor(machine)}>
                   <Sessions
+                    onEdited={openEdited(machine)}
                     canCoordinate={machine.auth?.canCoordinate}
                     collectors={machine.snapshot.collectors.map((collector) => ({
                       ...collector,
@@ -664,6 +674,11 @@ export function RemoteOverview({
           value={clientFor(selectedMachine)}
         >
           <TaskDetail
+            onEdited={
+              !selectedTask.demo && selectedTask.collectorId === selectedMachine.auth?.collectorId
+                ? openEdited(selectedMachine)
+                : undefined
+            }
             task={{ ...selectedTask, machine: selectedMachine.name }}
             canSummarizeRuns={selectedMachine.auth?.canSummarizeRuns}
             now={

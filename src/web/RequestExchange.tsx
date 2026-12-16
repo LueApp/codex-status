@@ -8,6 +8,7 @@ export function RequestExchange({
   counts,
   folded,
   onToggle,
+  actions,
   children,
 }: {
   request: string;
@@ -17,6 +18,7 @@ export function RequestExchange({
   counts: string;
   folded: boolean;
   onToggle: () => void;
+  actions?: ReactNode;
   children: ReactNode;
 }) {
   const id = useId();
@@ -72,7 +74,7 @@ export function RequestExchange({
           {at && <time dateTime={at}>{new Date(at).toLocaleString()}</time>}
         </span>
       </button>
-      {(!folded || hasActivity) && (
+      {(!folded || hasActivity || actions) && (
         <div className="exchange-navigation" role="group" aria-label="Exchange navigation">
           {!folded && (
             <button type="button" onClick={jumpToTop} aria-label="Jump to top of exchange">
@@ -106,6 +108,7 @@ export function RequestExchange({
               Fold
             </button>
           )}
+          {actions}
         </div>
       )}
       <div id={id} hidden={folded} className="exchange-body">

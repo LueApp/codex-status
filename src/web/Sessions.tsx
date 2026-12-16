@@ -1,3 +1,4 @@
+import type { OpenHistoryReply } from './ExchangeButton.js';
 import { SessionHistory } from './SessionHistory.js';
 import { EnrollmentButton } from './CoordinationPanel.js';
 import { RenameSession } from './RenameSession.js';
@@ -21,12 +22,14 @@ export function Sessions({
   canCoordinate,
   onTask,
   onResume,
+  onEdited,
   executionCollectorId,
   activeTaskIds = [],
 }: {
   collectors: Collector[];
   canCoordinate?: boolean;
   onTask: (id: string) => void;
+  onEdited?: OpenHistoryReply;
   onResume?: (session: SessionRow) => void;
   executionCollectorId?: string;
   activeTaskIds?: string[];
@@ -244,6 +247,15 @@ export function Sessions({
       {selected && (
         <SessionHistory
           session={selected}
+          onEdited={
+            onEdited && selected.collectorId === executionCollectorId && !selected.subagent
+              ? (target) => {
+                  setSelected(null);
+                  setRefresh((v) => v + 1);
+                  onEdited(target);
+                }
+              : undefined
+          }
           enrollment={
             canCoordinate &&
             selected.collectorId === executionCollectorId && (

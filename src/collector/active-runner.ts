@@ -410,12 +410,15 @@ export async function runActive(options: {
       if (firstTurn)
         emit({
           kind: 'started',
+          turnId: turnId ?? undefined,
           request: redact(userPrompt(options.prompt)).slice(0, 8000),
           progressRequested: requestProgress,
           workingDirectory: cwd,
           project: data.project,
           codexVersion,
         });
+      else if (turnId)
+        emit({ kind: 'notice', retryTurnId: turnId, text: 'Codex started the retry.' });
     }
     if (
       method === 'turn/completed' &&

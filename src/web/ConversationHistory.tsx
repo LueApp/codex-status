@@ -10,9 +10,11 @@ export function ConversationHistory({
   collectorId,
   sessionId,
   onPage,
+  exchangeButton,
 }: {
   collectorId: string;
   sessionId: string;
+  exchangeButton?: (turnId: string) => React.ReactNode;
   onPage?: (page: HistoryPage | null) => void;
 }) {
   const { api, isAvailable } = useApiClient();
@@ -140,6 +142,7 @@ export function ConversationHistory({
           return (
             <RequestExchange
               key={exchange.id}
+              actions={exchange.entries[0]?.turnId && exchangeButton?.(exchange.id)}
               request={exchange.request}
               at={exchange.at}
               summary={replies.at(-1)?.text}

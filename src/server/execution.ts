@@ -218,7 +218,10 @@ export class Executions {
       .prepare('UPDATE executions SET json=? WHERE id=?')
       .run(JSON.stringify(record), record.id);
   }
+  readonly editing = new Set<string>();
   private checkSession(input: ExecutionRequest) {
+    if (input.sessionId && this.editing.has(input.sessionId))
+      throw new ExecutionSessionConflictError();
     if (
       input.mode === 'resume' &&
       this.store.db
@@ -239,7 +242,7 @@ export class Executions {
   retryDetails(task: Task) {
     const events = this.store.db
       .prepare(
-        `SELECT json FROM events WHERE task=? AND json_extract(json,'$.data.kind')
+        `SELECT json FROM visible_events WHERE task=? AND json_extract(json,'$.data.kind')
        IN ('error','started','run-ended') ORDER BY seq DESC`,
       )
       .all(task.id)

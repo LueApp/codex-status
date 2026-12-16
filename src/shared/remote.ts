@@ -51,6 +51,7 @@ export function allowedRemoteRequest(method: string, path: string) {
         '/api/response-image',
         '/api/sessions/history',
         '/api/sessions/rename',
+        '/api/sessions/exchange',
       ].includes(pathname))
   );
 }

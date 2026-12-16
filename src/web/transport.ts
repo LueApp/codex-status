@@ -253,6 +253,7 @@ export interface AuthState {
   canCoordinate?: boolean;
   canRememberRunSettings?: boolean;
   canRenameSessions?: boolean;
+  canEditHistory?: boolean;
   canSummarizeRuns?: boolean;
   canReviewTasks?: boolean;
   canManageRemote?: boolean;

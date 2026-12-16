@@ -216,7 +216,7 @@ export class SessionCatalog {
     private machine: string,
     private redact: (text: string) => string,
     env?: NodeJS.ProcessEnv,
-    private spool?: Pick<Spool, 'liveChild'>,
+    private spool?: Pick<Spool, 'liveChild' | 'resetThreads'>,
   ) {
     this.rpc = new CatalogRpc(env);
   }
@@ -247,6 +247,7 @@ export class SessionCatalog {
   }
   async *scan() {
     await this.rpc.connect();
+    const reset = this.spool?.resetThreads();
     const scanId = randomUUID(),
       seen = new Set<string>();
     // Current App Server hides spawned threads in unscoped listings, even with
@@ -258,7 +259,28 @@ export class SessionCatalog {
         const sessions: SavedSession[] = [];
         for (const raw of rows) {
           if (seen.has(raw.id)) continue;
-          const summary = sessionSummary(raw, archived, this.machine, this.redact);
+          // Codex 0.177 can retain the old first prompt in thread/list even
+          // after a full revert. Read the current first turn only for these IDs.
+          let source = raw;
+          if (reset?.has(raw.id)) {
+            const first = await this.rpc
+              .request('thread/items/list', {
+                threadId: raw.id,
+                limit: 1,
+                sortDirection: 'asc',
+              })
+              .catch(() => null);
+            const item = first?.data?.[0]?.item;
+            const preview =
+              item?.type === 'userMessage'
+                ? item.content
+                    ?.filter((part: any) => part.type === 'text')
+                    .map((part: any) => part.text)
+                    .join('\n')
+                : '';
+            source = { ...raw, name: null, preview };
+          }
+          const summary = sessionSummary(source, archived, this.machine, this.redact);
           if (ancestor && !summary.subagent) continue;
           if (summary.subagent)
             summary.subagent.activity = await readWorkerActivity(

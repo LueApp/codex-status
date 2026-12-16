@@ -60,7 +60,7 @@ export async function readResponseImage(store: Store, collector: string, input: 
     if (!task || task.collectorId !== collector || task.demo) return null;
     cwd = task.workingDirectory;
     const rows = store.db
-      .prepare('SELECT json FROM events WHERE task=? AND json IS NOT NULL')
+      .prepare('SELECT json FROM visible_events WHERE task=? AND json IS NOT NULL')
       .all(task.id) as { json: string }[];
     found = rows.some(({ json }) => {
       const event = JSON.parse(json) as TaskEvent;

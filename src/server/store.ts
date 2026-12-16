@@ -25,6 +25,9 @@ export class Store {
       CREATE INDEX IF NOT EXISTS tasks_attention ON tasks(json_extract(json,'$.attentionAt') DESC, id);
       CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, task TEXT NOT NULL, seq INTEGER NOT NULL, digest TEXT NOT NULL, json TEXT, UNIQUE(task, seq));
       CREATE INDEX IF NOT EXISTS events_task_seq ON events(task, seq);
+      CREATE TABLE IF NOT EXISTS reverted_ranges (task TEXT NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY(task,last));
+      CREATE VIEW IF NOT EXISTS visible_events AS SELECT * FROM events e WHERE NOT EXISTS (
+        SELECT 1 FROM reverted_ranges r WHERE r.task=e.task AND e.seq BETWEEN r.first AND r.last);
       CREATE TABLE IF NOT EXISTS collectors (id TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
       INSERT OR IGNORE INTO meta VALUES ('revision', 0), ('taskRevision', 0);`);
@@ -37,7 +40,7 @@ export class Store {
         .prepare("SELECT id FROM tasks WHERE json_extract(json,'$.attentionAt') IS NULL")
         .all();
       const history = this.db.prepare(
-        'SELECT json FROM events WHERE task=? AND json IS NOT NULL ORDER BY seq',
+        'SELECT json FROM visible_events WHERE task=? AND json IS NOT NULL ORDER BY seq',
       );
       const save = this.db.prepare(
         "UPDATE tasks SET json=json_set(json,'$.attentionAt',?) WHERE id=?",
@@ -168,12 +171,14 @@ export class Store {
   timeline(id: string, before = Number.MAX_SAFE_INTEGER, limit = 40) {
     const rows = this.db
       .prepare(
-        'SELECT json FROM events WHERE task=? AND seq<? AND json IS NOT NULL ORDER BY seq DESC LIMIT ?',
+        'SELECT json FROM visible_events WHERE task=? AND seq<? AND json IS NOT NULL ORDER BY seq DESC LIMIT ?',
       )
       .all(id, before, limit + 1) as { json: string }[];
     const events: TaskEvent[] = rows.slice(0, limit).map((r) => JSON.parse(r.json));
     const omitted = Number(
-      this.db.prepare('SELECT COUNT(*) AS n FROM events WHERE task=? AND json IS NULL').get(id)!.n,
+      this.db
+        .prepare('SELECT COUNT(*) AS n FROM visible_events WHERE task=? AND json IS NULL')
+        .get(id)!.n,
     );
     return { events, nextCursor: rows.length > limit ? events.at(-1)!.seq : null, omitted };
   }

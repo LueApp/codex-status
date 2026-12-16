@@ -217,7 +217,11 @@ export class RunSummaries {
       partial || task.missingEvents > 0,
       AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(60_000)]),
     );
-    if (this.shutdown.signal.aborted) return;
+    if (
+      this.shutdown.signal.aborted ||
+      this.store.task(task.id)?.historyRevision !== task.historyRevision
+    )
+      return;
     try {
       this.store.db
         .prepare(

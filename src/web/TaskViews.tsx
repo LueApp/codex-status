@@ -17,6 +17,7 @@ import {
 import { useApiClient } from './ApiContext.js';
 import { Markdown } from './Markdown.js';
 import { FoldingControls, useExchangeFolding } from './ExchangeFolding.js';
+import { useExchangeEditor, type OpenHistoryReply } from './ExchangeButton.js';
 import { RequestExchange } from './RequestExchange.js';
 import { taskExchanges } from './exchanges.js';
 import { TaskQuestions } from './QuestionForm.js';
@@ -582,6 +583,7 @@ function EventContent({ e }: { e: TaskEvent }) {
 export function TaskDetail({
   task,
   canSummarizeRuns,
+  onEdited,
   now,
   canCoordinate,
   close,
@@ -600,6 +602,7 @@ export function TaskDetail({
   now: number;
   canCoordinate?: boolean;
   canSummarizeRuns?: boolean;
+  onEdited?: OpenHistoryReply;
   close: () => void;
   onRename?: (name: string) => void;
   onFollowUp?: (text?: string) => void;
@@ -622,6 +625,8 @@ export function TaskDetail({
   const [liveInputOpen, setLiveInputOpen] = useState(false);
   const canControlRun = !!canStop && hasActiveExecution(task);
   const folding = useExchangeFolding();
+  const editor = useExchangeEditor(task.collectorId, task.threadId, onEdited);
+  const timelineKey = task.id + ':' + (task.historyRevision ?? '');
   const timelineCache = useRef<{ taskId: string; events: TaskEvent[] }>({
     taskId: task.id,
     events: [],
@@ -646,7 +651,8 @@ export function TaskDetail({
           );
           return;
         }
-        const cached = timelineCache.current.taskId === task.id ? timelineCache.current.events : [];
+        const cached =
+          timelineCache.current.taskId === timelineKey ? timelineCache.current.events : [];
         const known = new Set(cached.map((event) => event.id));
         const newest = await api<Page>(`/api/tasks/${task.id}/events?limit=100`, {
           signal: abort.signal,
@@ -668,7 +674,7 @@ export function TaskDetail({
           .filter((event) => event.seq >= retainedFrom)
           .sort((a, b) => b.seq - a.seq);
         if (!abort.signal.aborted) {
-          timelineCache.current = { taskId: task.id, events: merged };
+          timelineCache.current = { taskId: timelineKey, events: merged };
           setPage({ ...newest, events: merged, nextCursor: null });
         }
       } catch (cause) {
@@ -678,7 +684,7 @@ export function TaskDetail({
       }
     })();
     return () => abort.abort();
-  }, [api, task.id, task.lastSeq, before, tab]);
+  }, [api, task.id, task.lastSeq, timelineKey, before, tab]);
   const exchanges = tab === 'timeline' ? taskExchanges(page?.events ?? []) : [];
   const visible = page?.events.filter(
     (e) =>
@@ -796,7 +802,7 @@ export function TaskDetail({
           )}
           {canSummarizeRuns && task.endedAt && !task.demo && !isCoordinationWait(task.status) && (
             <RunSummary
-              key={connectionScope() + task.id + '/' + task.lastSeq}
+              key={connectionScope() + timelineKey + '/' + task.lastSeq}
               taskId={task.id}
               seq={task.lastSeq}
             />
@@ -918,7 +924,8 @@ export function TaskDetail({
           </div>
           {tab === 'conversation' && task.threadId ? (
             <ConversationHistory
-              key={`${task.collectorId}:${task.threadId}`}
+              key={timelineKey}
+              exchangeButton={editor.button}
               collectorId={task.collectorId}
               sessionId={task.threadId}
             />
@@ -929,6 +936,7 @@ export function TaskDetail({
                   This timeline shows activity recorded by Codex Status.{' '}
                   <button onClick={() => setTab('conversation')}>Read previous conversation</button>{' '}
                   to see saved messages from this session.
+                  {onEdited && ' Use Conversation history to revert or fork older exchanges.'}
                 </p>
               )}
               {error && <p className="warning">{error}</p>}
@@ -954,6 +962,8 @@ export function TaskDetail({
                       (event) => event.data.kind === 'progress',
                     );
                     const latest = replies.at(-1)?.data;
+                    const start = exchange.entries.find((e) => e.data.kind === 'started')?.data;
+                    const turnId = start?.kind === 'started' && start.turnId;
                     const lastActivity = exchange.entries.findLast(
                       (event) =>
                         !['created', 'user-message', 'turn-ended', 'run-ended'].includes(
@@ -964,6 +974,7 @@ export function TaskDetail({
                     return (
                       <RequestExchange
                         key={exchange.id}
+                        actions={turnId && editor.button?.(turnId)}
                         request={exchange.request}
                         at={exchange.at}
                         summary={latest?.kind === 'progress' ? latest.text : undefined}
@@ -1049,6 +1060,7 @@ export function TaskDetail({
           </p>
         </div>
       </div>
+      {editor.dialog}
     </dialog>
   );
 }
