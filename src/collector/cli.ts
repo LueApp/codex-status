@@ -14,6 +14,21 @@ import { modelIdSchema, effortSchema, serviceTierSchema } from '../shared/models
 import { workingDirectory, DirectoryError } from './working-directory.js';
 import { promptTitle } from '../shared/titles.js';
 
+const maxPrompt = 256 * 1024;
+
+// The launcher may still be writing when the child opens the nonblocking pipe.
+// Wait for EOF and decode once, even when a character spans two chunks.
+async function pipedPrompt() {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    size += chunk.length;
+    if (size > maxPrompt) throw new Error('Prompt exceeds 256 KiB');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size).toString('utf8');
+}
+
 async function main() {
   process.umask(0o077);
   const command = process.argv[2];
@@ -207,8 +222,8 @@ async function main() {
       values.prompt ??
       (values['prompt-file']
         ? readFileSync(resolve(values['prompt-file']), 'utf8')
-        : readFileSync(0, 'utf8'));
-    if (!prompt.trim() || Buffer.byteLength(prompt) > 256 * 1024)
+        : await pipedPrompt());
+    if (!prompt.trim() || Buffer.byteLength(prompt) > maxPrompt)
       throw new Error('Provide a nonempty prompt up to 256 KiB');
     const session =
       command === 'resume'

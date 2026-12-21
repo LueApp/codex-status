@@ -94,7 +94,7 @@ export async function openBridge(paths: Paths, grant: Grant, serviceKey: string,
       await delay(250 * 2 ** n);
     }
   }
-  const source = new StatusSource(paths.dashboard, grant.group, grant.project, grant);
+  const source = new StatusSource(paths.dashboard, grant.group, grant.project, grant, paths.spool);
   if (!source.position()) throw Error('Coordinator unavailable.');
   const owner = hash(grant.group, grant.project, grant.id, serviceKey);
   const watch = (result: boolean) => {

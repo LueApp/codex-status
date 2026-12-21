@@ -22,6 +22,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { activeGrant, digest, grant, privatePath, resolveTarget, target } from './binding.js';
 import { files, localCall, runTunnel } from './connection.js';
+import { eligibleForAutomatic, policyFile, policyScope } from './assignments.js';
 
 process.umask(0o077);
 const home = homedir();
@@ -40,12 +41,14 @@ const config = files.extend({ target });
 const help = `Codex Status Dot · one private project
   prepare --project NAME --cwd ABSOLUTE_DIRECTORY [--client ABSOLUTE_TUNNEL_BINARY] [--replace-draft]
   status
+  assignments --project NAME --policy automatic|review
   profiles [--effort LEVEL --tier fast|default] [--auto-base FULL_COMMIT_ID]
   connect [--trust-private-tunnel]
   stop
   start
   disconnect
 Connect prompts on your terminal. Never paste credentials into chat. By default the dashboard operator approves each brief.
+Automatic queues briefs from every caller on this private connection while all sessions are sandboxed. Permission changes still need review.
 The optional trust mode gives every caller of this private tunnel direct access to the saved coordinator's permissions.
 Stop suspends connectivity. Disconnect also withdraws the grant and deletes the local tunnel credentials.
 Neither action stops already running work. Use the dashboard to pause dispatch or stop a running task.`;
@@ -171,6 +174,7 @@ async function main() {
       tier: { type: 'string' },
       'auto-base': { type: 'string' },
       project: { type: 'string' },
+      policy: { type: 'string' },
       cwd: { type: 'string' },
       client: { type: 'string' },
       'trust-private-tunnel': { type: 'boolean' },
@@ -185,7 +189,9 @@ async function main() {
     extra ||
     (cmd !== 'profiles' && (v.effort || v.tier || v['auto-base'])) ||
     (cmd !== 'connect' && v['trust-private-tunnel']) ||
-    (cmd !== 'prepare' && (v.project || v.cwd || v.client || v['replace-draft']))
+    (cmd !== 'assignments' && v.policy !== undefined) ||
+    (cmd !== 'assignments' && cmd !== 'prepare' && v.project !== undefined) ||
+    (cmd !== 'prepare' && (v.cwd || v.client || v['replace-draft']))
   )
     throw Error(help);
   if (cmd === 'prepare') {
@@ -252,6 +258,7 @@ async function main() {
         privatePath(state, true);
         for (const file of [
           grantFile,
+          policyFile(paths.spool),
           join(state, 'results.sqlite'),
           join(state, 'attention.sqlite'),
         ])
@@ -283,7 +290,11 @@ async function main() {
       Object.keys(approvedProfiles(paths.spool, b.group)).join(', ') || 'none',
     );
     if (current) {
-      await localCall(paths.port, read(serviceFile))({ op: 'check', project: b.project });
+      const info = await localCall(
+        paths.port,
+        read(serviceFile),
+      )({ op: 'check', project: b.project });
+      console.log('Assignment policy', info.assignmentPolicy ?? info.mode);
       console.log(
         'Local access verified. Tunnel client health',
         (await checkHealth(state)) ? 'OK' : 'unconfirmed',
@@ -291,10 +302,41 @@ async function main() {
     }
     return;
   }
-  if (!['connect', 'start', 'run', 'profiles'].includes(cmd)) throw Error(help);
+  if (!['connect', 'start', 'run', 'profiles', 'assignments'].includes(cmd)) throw Error(help);
   const { binding, profile } = onTarget(paths, b.project, b.cwd);
   if (JSON.stringify(binding) !== JSON.stringify(b))
     throw Error('Project profile or coordinator changed. Check enrollment before reconnecting.');
+  if (cmd === 'assignments') {
+    if (v.policy !== 'automatic' && v.policy !== 'review') throw Error(help);
+    if (
+      v.project !== b.project ||
+      !current ||
+      current.mode !== 'review' ||
+      policyScope(current) !== policyScope({ ...current, ...b })
+    )
+      throw Error('Specify the exact project on the current reviewed connection.');
+    const file = policyFile(paths.spool);
+    if (v.policy === 'automatic') {
+      const db = new DatabaseSync(paths.dashboard, { readOnly: true, timeout: 2000 });
+      try {
+        if (!eligibleForAutomatic(db, current))
+          throw Error(
+            'Use a workspace-write lead with scoped tools, sandboxed sessions and no pending permissions.',
+          );
+      } finally {
+        db.close();
+      }
+      store(file, policyScope(current));
+    } else rmSync(file, { force: true });
+    console.log(
+      'Saved assignment policy',
+      v.policy,
+      'for',
+      b.project,
+      '· run status to verify the live policy.',
+    );
+    return;
+  }
   if (cmd === 'profiles') {
     const file = paths.spool + '.creation-profiles.json';
     if (existsSync(file)) {

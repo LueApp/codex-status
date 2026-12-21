@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -243,8 +245,19 @@ test('actual CLI new/resume transport requests progress by default and honors ex
         env: { ...env, CODEX_STATUS_PROGRESS: machineDisabled ? '0' : '1' },
         stdio: ['pipe', 'ignore', 'ignore'],
       });
-      child.stdin.end(source === 'stdin' ? original : undefined);
-      const code = await new Promise<number | null>((resolve) => child.once('close', resolve));
+      const done = new Promise<number | null>((resolve) => child.once('close', resolve));
+      if (mode === 'new' && source === 'stdin') {
+        // Hold the nonblocking pipe open while the collector starts, including
+        // a split UTF-8 character. The launcher may send EOF on a later tick.
+        const bytes = Buffer.from(original);
+        const split = bytes.indexOf('中') + 1;
+        child.stdin.write(bytes.subarray(0, split));
+        for (let i = 0; i < 200 && !existsSync(env.SPOOL_PATH) && child.exitCode === null; i++)
+          await delay(10);
+        await delay(100);
+        if (child.stdin.writable) child.stdin.end(bytes.subarray(split));
+      } else child.stdin.end(source === 'stdin' ? original : undefined);
+      const code = await done;
       assert.equal(code, 0);
       const call = JSON.parse(readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n').at(-1)!);
       assert.equal(call.progressRequested, enabled);

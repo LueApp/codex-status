@@ -2219,6 +2219,10 @@ export class Coordination {
       }
       if (head.kind === 'dot' && !this.dot.allowed(head))
         throw new CoordinationError('Dot binding changed. Inspect and resubmit only if intended.');
+      if (head.kind === 'dot' && this.dot.returnForReview(head)) {
+        this.store.changed();
+        throw new Deferred();
+      }
       const claim = this.localRun(member.thread);
       if (!claim) throw needs(member.thread, 'Local collector ownership is unavailable.');
       if (claim.busy) throw new Deferred();

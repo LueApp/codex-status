@@ -16,7 +16,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { buildApp } from '../src/server/app.js';
 import { createAuth } from '../src/server/auth.js';
@@ -1958,6 +1958,157 @@ function dotSetup(f: Awaited<ReturnType<typeof fixture>>, mode: Grant['mode'] = 
   const auth = { authorization: 'Bearer ' + key };
   return { state, grant, key, paths, auth };
 }
+
+test('Dot automatic assignments are local to one grant and queue once without a dashboard vote', async () => {
+  const f = await fixture(1, 2);
+  try {
+    const { auth, grant, paths, state } = dotSetup(f);
+    const { project, group, coordinator, cwd, profileHash } = grant;
+    const dir = join(f.dir, '.config/codex-status/dot');
+    mkdirSync(dir, { mode: 0o700, recursive: true });
+    writeFileSync(
+      join(dir, 'project.json'),
+      JSON.stringify({ ...paths, target: { project, group, coordinator, cwd, profileHash } }),
+      { mode: 0o600 },
+    );
+    const configure = (policy: string, name = project) =>
+      spawnSync(
+        process.execPath,
+        [
+          '--import',
+          'tsx',
+          'src/server/dot/cli.ts',
+          'assignments',
+          '--project',
+          name,
+          '--policy',
+          policy,
+        ],
+        { env: { ...process.env, HOME: f.dir }, encoding: 'utf8' },
+      );
+    const submit = async (key: string) =>
+      (
+        await f.post(
+          '/api/coordination/dot',
+          { project, op: 'submit', key, brief: 'DOT_FIXTURE_EDIT ' + f.W.thread },
+          auth,
+        )
+      ).json();
+    const policy = async () =>
+      (await f.post('/api/coordination/dot', { project, op: 'check' }, auth)).json()
+        .assignmentPolicy;
+    const paused = await f.manage('pause');
+    const worker = paused.dot!.permissions![f.W.thread];
+    assert.equal(await policy(), 'review');
+    const setPermission = async (version: number, permission: string) => {
+      const result = await f.post('/api/coordination/dot-permission', {
+        group,
+        action: 'set',
+        session: worker.session,
+        version,
+        permission,
+      });
+      assert.equal(result.statusCode, 200, result.body);
+      return result.json<GroupView>().dot!.permissions![f.W.thread].version;
+    };
+    const broad = await setPermission(worker.version, 'full-access');
+    assert.notEqual(configure('automatic').status, 0);
+    worker.version = await setPermission(broad, 'workspace-write');
+    assert.equal((await submit('old')).state, 'approval');
+    assert.notEqual(configure('automatic', 'wrong').status, 0);
+    assert.equal(await policy(), 'review');
+    const optIn = configure('automatic');
+    assert.equal(optIn.status, 0, optIn.stderr);
+    const file = join(state, 'assignments');
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.equal(await policy(), 'automatic');
+    assert.equal((await submit('old')).state, 'approval');
+    const path = join(state, 'grant.json');
+    writeFileSync(path, JSON.stringify({ ...grant, id: randomUUID() }));
+    assert.equal(await policy(), 'review');
+    writeFileSync(path, JSON.stringify(grant));
+    chmodSync(file, 0o644);
+    assert.equal(await policy(), 'review');
+    chmodSync(file, 0o600);
+    const held = await submit('held');
+    assert.equal(held.state, 'queued');
+    assert.equal((await submit('held')).seq, held.seq);
+    assert.equal(f.events().filter((x) => x.execution).length, 0);
+    assert.equal(configure('review').status, 0);
+    await f.manage('resume');
+    await until(
+      () => f.event('held', 1, 'dot')?.state === 'approval',
+      'held request returns for review',
+    );
+    assert.equal(f.events().filter((x) => x.execution).length, 0);
+    await f.manage('pause');
+    assert.equal(configure('automatic').status, 0);
+    const proposal = {
+      project,
+      session: worker.session,
+      version: worker.version,
+      permission: 'full-access',
+    };
+    const change = (
+      await f.post(
+        '/api/coordination/dot',
+        { op: 'permission', key: 'privilege', ...proposal },
+        auth,
+      )
+    ).json();
+    assert.equal(change.state, 'pending');
+    assert.equal(await policy(), 'review');
+    assert.equal((await submit('pending')).state, 'approval');
+    assert.equal(
+      (
+        await f.post('/api/coordination/dot-permission', {
+          group,
+          action: 'reject',
+          session: worker.session,
+          version: worker.version,
+          permission: 'full-access',
+          proposal: change.seq,
+        })
+      ).statusCode,
+      200,
+    );
+    assert.equal(await policy(), 'automatic');
+    const request = await submit('one');
+    assert.equal(request.state, 'queued');
+    await f.restart();
+    assert.equal((await submit('one')).seq, request.seq);
+    const resumed = await f.manage('resume');
+    assert.equal(resumed.dot?.assignmentPolicy, 'automatic');
+    assert.equal(resumed.dot?.permissions?.[f.W.thread].permission, 'workspace-write');
+    await until(
+      () => f.event('DOT-EDIT', 1, 'report')?.state === 'ended',
+      'automatic worker and coordinator',
+    );
+    assert.equal(f.event('DOT-EDIT')?.accepted, 1);
+    assert.equal(f.events().filter((x) => x.kind === 'dot' && x.execution).length, 1);
+    assert.equal((await submit('one')).result.status, 'completed');
+    assert.equal(readFileSync(join(f.W.profile.cwd, 'dot-fixture.txt'), 'utf8'), 'fixture change');
+    if (process.env.CODEX_STATUS_DOT_BROWSER === '1') {
+      const { chromium, expect } = await import('@playwright/test');
+      const browser = await chromium.launch({ headless: true });
+      try {
+        const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+        await page.goto(f.port);
+        await page.getByLabel('Dashboard password').fill(f.config.viewerPassword);
+        await page.getByRole('button', { name: 'Open dashboard' }).click();
+        const card = page.getByRole('region', { name: 'Dot · ' + project });
+        await card.getByRole('button', { name: 'Review requests' }).click();
+        await expect(card).toContainText('New Dot assignments queue automatically');
+        await expect(card).toContainText('Accepted');
+        await expect(card.getByRole('button', { name: 'Approve and queue' })).toHaveCount(3);
+      } finally {
+        await browser.close();
+      }
+    }
+  } finally {
+    await f.close();
+  }
+});
 
 test('Dot submits one private brief through MCP, reviewed by A with one slot, a writable worker, one result and no echo', async () => {
   const f = await fixture(1, 2);

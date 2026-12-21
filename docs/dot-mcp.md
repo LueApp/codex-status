@@ -1,17 +1,17 @@
 # Connect one private project to Dot
 
-Codex Status 0.34.0 on Linux can route a software brief from a private custom MCP connection to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard remains the authority for queue, execution and acceptance state. An explicit coordinator note is the answer returned to Dot.
+Codex Status 0.35.0 on Linux can route a software brief from a private custom MCP connection to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard remains the authority for queue, execution and acceptance state. An explicit coordinator note is the answer returned to Dot.
 
 ## Use a connected project
 
 After upgrading both the dashboard and service to 0.34.0, open [ChatGPT Plugins](https://chatgpt.com/plugins) and refresh the existing private Codex Status connection once. Check for `cancel_project_task` and an optional key on `submit_project_task`. Keep the same Dot conversation and connection.
 
 1. Start in Dot. Ask for the work in ordinary language and say if you want a notification. For example, “Have the existing worker add a test for a stationary trace. Run the tests, leave changes uncommitted and tell me when finished.” Keep the laptop awake and online. The bridge fills in the sole project and a stable request key.
-2. On the laptop or the paired website, open **Overview**. Check the PC and project in the **Dot** card above the tasks. Select **Review requests**. The dashboard loads the full brief when opened. Verify the working folder, access and complete instructions before choosing **Approve and queue** or **Decline request**. A paused group holds approved work.
+2. If automatic queuing is enabled, skip to step 3. For requests awaiting review on the laptop or the paired website, open **Overview**. Check the PC and project in the **Dot** card above the tasks. Select **Review requests**. The dashboard loads the full brief when opened. Verify the working folder, access and complete instructions before choosing **Approve and queue** or **Decline request**. A paused group holds approved work.
 3. Under **Workers**, check assignments, queue and current estimates. **Unfinished work** keeps the original brief and saved decisions visible through restarts and conversation compaction. A question, failure or missing result stays visible for review. Choose **View requests** on the Dot card and expand an entry under **Recent coordinator updates**. The five newest notes show the request key, time and outcome. Delegation means the lead handed work to a worker. Check its completed result and evidence before treating the work as finished. The operator can also read these updates without a Dot subscription.
 4. Continue chatting in Dot. Ask for a status check after a missed notification. Answer a question as a follow-up to the original request. Before dispatch, withdraw a pending request and submit the corrected brief. If work has started, ask to cancel and check **Overview** for the operator **Stop** control. Verify which turn you are stopping. A correction does not interrupt running work.
 
-**Approve and queue** is a single decision on an active reviewed group with project write access for the coordinator, no full-access participants and no pending permission changes. Follow-ups and higher-risk requests keep a second confirmation. Review each brief before approving it.
+With manual review, **Approve and queue** is a single decision on an active reviewed group with project write access for the coordinator, no full-access participants and no pending permission changes. Follow-ups and higher-risk requests keep a second confirmation. Review each brief before approving it.
 
 The card requires operator access, a matching project grant and an updated dashboard and service. If a PC is unavailable, reconnect before reviewing. For 0.32.0 or to inspect earlier activity, open **Overview → Manage enrollment**, select the group and inspect **Recent assignments and returns**. Permission changes still require the local dashboard.
 
@@ -38,6 +38,28 @@ node "$bridge" connect
 The default requires an authenticated dashboard operator to approve each new brief. The optional `connect --trust-private-tunnel` explicitly allows all callers to launch arbitrary instructions under the saved coordinator permissions. A full-bypass coordinator can access data outside its project. Avoid direct dispatch on a shared tunnel or a full-bypass profile. A project alias limits routing. It does not sandbox prompts or replace OS permissions.
 
 5. Open the private custom connection under [ChatGPT Plugins](https://chatgpt.com/plugins), select **Refresh** and verify the tools below. If creating a new private connection, use **+ → Add custom MCP server → Tunnel** and select the same tunnel. Keep the tunnel private. Never expose the dashboard port. See [OpenAI connection and refresh instructions](https://developers.openai.com/plugins/deploy/connect-chatgpt). If a plugin only allows `demo`, it still advertises the old pilot schema or points to a different server. Check the private tunnel and workspace, select **Refresh** on the existing connection and use a fresh chat with the plugin selected via `@` to verify the new tools. Keep your existing Dot. Recheck there before sending a brief. Changing a sandbox cannot refresh a plugin. Never send a real task to the demo.
+
+## Queue assignments directly from Dot
+
+On 0.35.0 or later, you can choose once to let a dedicated private connection queue assignments and follow-ups. Every caller on that connection can then launch work and consume plan usage. The service cannot tell who typed an instruction in chat. Keep the connection private. Session permission changes still require a local decision.
+
+Run the following on the service machine after connecting in the default review mode. Substitute the exact connected project name.
+
+```sh
+bridge="$HOME/.local/lib/codex-status/dist/server/dot/cli.js"
+node "$bridge" assignments --project dot-workflow-test --policy automatic
+node "$bridge" status
+```
+
+Check **Assignment policy** in the output or `assignmentPolicy` from `get_project_status`. The grant stays in review mode for permission controls. New assignments queue automatically when the coordinator has project write access and scoped tools, all enrolled sessions are sandboxed and no permission change is pending. Otherwise new requests await review. The dashboard shows the effective policy under **View requests** or **Review requests**.
+
+Pause still holds the queue. Requests already waiting for review keep their state. Before starting a queued automatic request, the service checks the policy again. To restore manual review, run the following command. It leaves running work alone.
+
+```sh
+node "$bridge" assignments --project dot-workflow-test --policy review
+```
+
+The setting survives restarts on the same connection. Disconnect removes it. Enabling it grants no additional worker profiles or permissions.
 
 ## Check before submitting
 

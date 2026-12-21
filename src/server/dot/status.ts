@@ -1,6 +1,7 @@
 import { messageField } from '../coordination-payload.js';
 import { commitments } from './ledger.js';
 import { sessionList } from './permissions.js';
+import { assignmentPolicy } from './assignments.js';
 import { matchesTarget, type Grant } from './binding.js';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
@@ -35,6 +36,7 @@ export class StatusSource {
     private readonly group: string,
     readonly project: string,
     private readonly binding?: Grant,
+    private readonly spool?: string,
   ) {
     reference.parse(project);
     this.db = new DatabaseSync(path, { readOnly: true, timeout: 1500 });
@@ -102,6 +104,9 @@ export class StatusSource {
         ...(this.binding
           ? {
               resultCursor,
+              assignmentPolicy: this.spool
+                ? assignmentPolicy(this.db, this.spool, this.binding)
+                : this.binding.mode,
               ...(afterResult !== undefined
                 ? { results, moreResults: !!this.nextResult(resultCursor, group.last) }
                 : {}),

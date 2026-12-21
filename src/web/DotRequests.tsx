@@ -190,9 +190,11 @@ export function DotRequests({
       <p>
         {dot.mode === 'direct'
           ? 'Direct dispatch enabled'
-          : dot.mode === 'review'
-            ? 'Start requests in Dot. Review them here before dispatch.'
-            : 'Reconnect before approving work'}
+          : dot.assignmentPolicy === 'automatic'
+            ? 'New Dot assignments queue automatically. Permission changes still need review.'
+            : dot.mode === 'review'
+              ? 'Start requests in Dot. Review them here before dispatch.'
+              : 'Reconnect before approving work'}
       </p>
       {dot.permissions &&
         Object.values(dot.permissions).some((i) => i.permission === 'full-access') && (

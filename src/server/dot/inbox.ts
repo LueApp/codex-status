@@ -1,4 +1,5 @@
 import { messageField } from '../coordination-payload.js';
+import { assignmentPolicy } from './assignments.js';
 import { commitments, linkedTasks } from './ledger.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { configuredRedactor } from '../../collector/redact.js';
@@ -217,6 +218,20 @@ export class DotInbox {
       physicalDirectory(b.cwd) === b.cwd
     );
   }
+  // Check again immediately before launch. A held request can't inherit a
+  // broader permission or keep an opt-in revoked while the queue was paused.
+  returnForReview(m: Row) {
+    if (m.execution || !JSON.parse(m.payload).automatic) return false;
+    const b = this.binding();
+    if (b?.group === m.gid && assignmentPolicy(this.db, this.spool, b) === 'automatic')
+      return false;
+    this.db
+      .prepare(
+        "UPDATE coord_messages SET state='approval', payload=json_remove(payload,'$.automatic') WHERE seq=? AND kind='dot' AND state='queued' AND execution IS NULL",
+      )
+      .run(m.seq);
+    return true;
+  }
   prompt(m: Row) {
     const { brief, project, followUpTo } = JSON.parse(m.payload);
     const parent = followUpTo ? this.context(m.gid, followUpTo) : undefined;
@@ -332,6 +347,7 @@ export class DotInbox {
     return {
       project: b?.group === gid ? b.project : undefined,
       mode: b?.group === gid ? b.mode : undefined,
+      assignmentPolicy: b?.group === gid ? assignmentPolicy(this.db, this.spool, b) : undefined,
       stops: currentOnly && b ? this.stopRequests(b) : undefined,
       backlog: currentOnly && b ? commitments(this.db, b, before) : undefined,
       results:
@@ -397,7 +413,8 @@ export class DotInbox {
     const b = this.binding();
     if (!b || !token || !equal(digest(token), b.tokenHash) || cmd.project !== b.project)
       throw new DotError('Dot connection unavailable.', 403);
-    if (cmd.op === 'check') return { mode: b.mode };
+    if (cmd.op === 'check')
+      return { mode: b.mode, assignmentPolicy: assignmentPolicy(this.db, this.spool, b) };
     if (cmd.op === 'cancel') {
       const row = this.find(b.group, cmd.key);
       if (!row || JSON.parse(row.payload).grant !== b.id)
@@ -453,6 +470,7 @@ export class DotInbox {
       .prepare('SELECT thread,role,profile FROM coord_members WHERE gid=? AND thread=?')
       .get(b.group, b.coordinator) as { thread: string; role: string; profile: string };
     const version = b.mode === 'review' ? permissionInfo(this.db, b, lead).version : 0;
+    const policy = assignmentPolicy(this.db, this.spool, b);
     this.db
       .prepare(
         `INSERT INTO coord_messages(gid,key,kind,task,revision,sender,recipient,returnTo,payload,state,enqueued,reporting,dotPermission)
@@ -468,9 +486,10 @@ export class DotInbox {
           project: b.project,
           brief: cmd.brief,
           grant: b.id,
+          automatic: policy === 'automatic' || undefined,
           followUpTo: cmd.followUpTo,
         }),
-        b.mode === 'review' ? 'approval' : 'queued',
+        policy === 'review' ? 'approval' : 'queued',
         Date.now(),
         version || null,
       );

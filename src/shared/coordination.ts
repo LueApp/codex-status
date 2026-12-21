@@ -171,6 +171,7 @@ export interface GroupView {
   dot?: {
     project?: string;
     mode?: 'review' | 'direct';
+    assignmentPolicy?: 'review' | 'automatic' | 'direct';
     permissions?: Record<string, PermissionInfo>;
     requests: { seq: number; key: string; state: string; brief: string; followUpTo?: string }[];
     backlog?: {

@@ -106,7 +106,7 @@ function requestTool(project: string, write: boolean) {
   return {
     name: write ? 'submit_project_task' : 'get_project_request',
     description: write
-      ? 'For ordinary requests to change or test software, send the user’s requirements as brief. Use the only connected project ' +
+      ? 'Submit only an explicit user assignment to change or test software. It may run immediately. Send the user’s requirements as brief. Use the only connected project ' +
         project +
         '. Project and key are automatic. Reuse the exact brief on retries. Link corrections or answers via followUpTo. For requested notifications subscribe to status.request_updated before submission, refresh until final, and check the same key after gaps. Never infer approval or completion. No devices, releases, purchases or credentials.'
       : 'Look up one original task or permission request key in ' +
@@ -131,7 +131,7 @@ function requestTool(project: string, write: boolean) {
                 maxLength: 64,
                 pattern: referencePattern.source,
                 description:
-                  'Original request key for a follow-up, clarification or correction. A new reviewed request preserves its history.',
+                  'Original request key for a follow-up, clarification or correction. The new request preserves its history.',
               },
             }
           : {}),
