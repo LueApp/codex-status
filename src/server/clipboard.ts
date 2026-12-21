@@ -2,7 +2,6 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import type { FastifyRequest } from 'fastify';
 
 const execute = promisify(execFile);
 const readerPath = fileURLToPath(
@@ -19,21 +18,6 @@ export class ClipboardError extends Error {
 export interface ClipboardReader {
   available: boolean;
   read(): Promise<{ paths: string[]; backend: string }>;
-}
-export function localClipboardRequest(req: FastifyRequest) {
-  let host = '';
-  try {
-    host = new URL('http://' + req.headers.host).hostname;
-  } catch {
-    return false;
-  }
-  return (
-    ['127.0.0.1', 'localhost', '[::1]'].includes(host) &&
-    ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.ip) &&
-    !['x-codex-remote-internal', 'forwarded', 'x-forwarded-for', 'cf-connecting-ip'].some(
-      (name) => req.headers[name],
-    )
-  );
 }
 export function clipboardFilePaths(text: string) {
   if (Buffer.byteLength(text) > 256 * 1024)

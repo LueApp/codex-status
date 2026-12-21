@@ -2019,9 +2019,110 @@ test('Dot submits one private brief through MCP, reviewed by A with one slot, a 
     const tools = (await rpc('tools/list')).result.tools;
     assert.deepEqual(
       tools.map((t: any) => t.name),
-      ['get_project_status', 'get_project_request', 'submit_project_task'],
+      [
+        'get_project_status',
+        'request_session_permission',
+        'get_project_request',
+        'submit_project_task',
+      ],
     );
-    assert.equal(tools[2].annotations.readOnlyHint, false);
+    assert.equal(tools[3].annotations.readOnlyHint, false);
+    assert.equal(tools[1].annotations.readOnlyHint, false);
+    assert.equal((await call('get_project_status', { project })).sessions, undefined);
+    const sessionView = await call('get_project_status', { project, includeSessions: true });
+    assert.equal(sessionView.sessions.length, 2);
+    for (const privateValue of [f.A.thread, f.W.thread, f.dir, key])
+      assert.ok(!JSON.stringify(sessionView).includes(privateValue));
+    const { session, version } = sessionView.sessions.find((m: any) => m.role === 'worker');
+    const proposal = { project, session, version, key: 'PERM-1', permission: 'read-only' };
+    const proposed = await call('request_session_permission', proposal);
+    assert.equal(proposed.state, 'pending');
+    assert.deepEqual(await call('request_session_permission', proposal), proposed);
+    assert.ok(
+      (await call('request_session_permission', { ...proposal, permission: 'full-access' })).error,
+    );
+    assert.ok((await call('request_session_permission', { ...proposal, key: 'PERM-2' })).error);
+    assert.ok((await call('request_session_permission', { ...proposal, action: 'approve' })).error);
+    assert.ok((await submit({ key: proposal.key })).error);
+    assert.equal(f.events().length, 0);
+    const change = '/api/coordination/dot-permission';
+    const vote = {
+      group: grant.group,
+      action: 'approve',
+      version,
+      session,
+      permission: proposal.permission,
+      proposal: proposed.seq,
+    };
+    assert.ok((await f.post(change, vote, auth)).statusCode >= 400);
+    assert.equal(allowedRemoteRequest('POST', change), false);
+    for (const header of [
+      'x-codex-remote-internal',
+      'forwarded',
+      'x-forwarded-for',
+      'cf-connecting-ip',
+    ]) {
+      assert.equal(
+        (await f.post(change, vote, { ...f.headers, [header]: 'stub' })).statusCode,
+        403,
+      );
+    }
+    assert.equal((await f.post(change, { ...vote, permission: 'full-access' })).statusCode, 409);
+    await f.restart();
+    if (process.env.CODEX_STATUS_DOT_BROWSER === '1') {
+      const { chromium, expect } = await import('@playwright/test');
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+      await page.goto(f.port);
+      await page.getByLabel('Dashboard password').fill(f.config.viewerPassword);
+      await page.getByRole('button', { name: 'Open dashboard' }).click();
+      await page.getByRole('button', { name: 'Manage enrollment', exact: true }).click();
+      const worker = page.getByRole('group', {
+        name: 'Workflow permissions for worker · ' + session,
+      });
+      await expect(worker).toContainText(proposal.key);
+      page.once('dialog', (d) => d.accept());
+      await worker.getByRole('button', { name: 'Approve permission' }).click();
+      const options = worker.getByRole('combobox');
+      await expect(options).toHaveValue('read-only');
+      await options.selectOption('full-access');
+      await expect(worker).toContainText('Files outside this project');
+      page.once('dialog', (d) => d.dismiss());
+      await worker.getByRole('button', { name: 'Apply permission' }).click();
+      await expect(worker).toContainText('Workflow access · Read only');
+      await options.selectOption('workspace-write');
+      page.once('dialog', (d) => d.accept());
+      await worker.getByRole('button', { name: 'Apply permission' }).click();
+      await expect(worker).toContainText('Workflow access · Project write access');
+      assert.equal(await worker.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), true);
+      await browser.close();
+      browser = undefined;
+    } else {
+      assert.equal((await f.post(change, vote)).statusCode, 200);
+      assert.equal(
+        (
+          await f.post(change, {
+            group: grant.group,
+            action: 'set',
+            session,
+            version: proposed.seq,
+            permission: 'workspace-write',
+          })
+        ).statusCode,
+        200,
+      );
+    }
+    assert.equal((await f.post(change, vote)).statusCode, 409);
+    assert.equal(
+      (await call('get_project_request', { project, key: proposal.key })).state,
+      'approved',
+    );
+    assert.equal(
+      (await call('get_project_status', { project, includeSessions: true })).sessions[1].permission,
+      'workspace-write',
+    );
+    assert.equal(f.events().length, 0);
+    assert.equal(deliveries.length, 0);
     assert.deepEqual(
       (await rpc('events/list')).result.events.map((e: any) => e.name),
       ['status.attention_required', 'status.request_updated'],
@@ -2125,6 +2226,146 @@ test('Dot submits one private brief through MCP, reviewed by A with one slot, a 
   }
 });
 
+test('Reviewed permissions target just one idle enrolled session and never broaden manual resumes', async () => {
+  const f = await fixture(1, 3);
+  try {
+    const { grant, auth, state } = dotSetup(f);
+    const group = grant.group;
+    const view = () => f.manage('pause');
+    const before = await view();
+    const [lead, worker, third] = f.ids.map((id) => before.dot!.permissions![id]);
+    const url = '/api/coordination/dot-permission';
+    const set = (session: string, version: number, permission: string) =>
+      f.post(url, { action: 'set', group, session, version, permission });
+    const propose = (permission: string, key: string) =>
+      f.post(
+        '/api/coordination/dot',
+        {
+          op: 'permission',
+          project: grant.project,
+          session: worker.session,
+          key,
+          version: 0,
+          permission,
+        },
+        auth,
+      );
+    const r = (await propose('full-access', 'review-perm')).json();
+    const decision = {
+      group,
+      session: worker.session,
+      version: 0,
+      permission: 'full-access',
+      proposal: r.seq,
+      action: 'reject',
+    };
+    assert.equal((await f.post(url, decision)).statusCode, 200);
+    assert.equal((await propose('full-access', 'review-perm')).json().state, 'rejected');
+    assert.equal((await f.post(url, { ...decision, action: 'approve' })).statusCode, 409);
+    assert.equal((await set(lead.session, 0, 'read-only')).statusCode, 200);
+    assert.equal((await set(worker.session, 0, 'full-access')).statusCode, 200);
+    assert.equal((await set(worker.session, 0, 'read-only')).statusCode, 409);
+    assert.equal((await set(third.session, 0, 'workspace-write')).statusCode, 200);
+    const now = (await view()).dot!.permissions!;
+    assert.equal(now[f.A.thread].permission, 'read-only');
+    assert.equal(now[f.W.thread].permission, 'full-access');
+    assert.equal(now[f.ids[2]].permission, 'workspace-write');
+    assert.equal(f.events().length, 0);
+    await f.call(f.A, ['submit', f.W.thread, 'PERM', '1'], 'FIXTURE_REPORT');
+    assert.equal((await set(worker.session, now[f.W.thread].version, 'read-only')).statusCode, 409);
+    await f.restart();
+    await f.manage('resume');
+    await until(() => f.event('PERM', 1, 'report')?.state === 'ended', 'review returned');
+    const run = f.rec(String(f.event('PERM')?.execution))!;
+    const review = f.rec(String(f.event('PERM', 1, 'report')?.execution))!;
+    assert.equal(run.runSettings?.bypass, true);
+    assert.equal(run.runSettings?.serviceTier, 'fast');
+    assert.equal(run.model, 'fixture-model');
+    assert.equal(run.reasoningEffort, 'high');
+    assert.equal(review.runSettings?.bypass, false);
+    assert.equal(review.runSettings?.sandbox, 'read-only');
+    assert.equal(run.coordination?.dotPermission, now[f.W.thread].version);
+    const manual = await f.server.app.inject({
+      url: '/api/executions?sessionId=' + f.W.thread,
+      headers: f.headers,
+    });
+    assert.equal(manual.json().replySettings.bypass, false);
+    const latest = (await view()).dot!.permissions![f.W.thread];
+    assert.equal((await set(worker.session, latest.version, 'workspace-write')).statusCode, 200);
+    rmSync(join(state, 'grant.json'));
+    assert.equal((await set(lead.session, now[f.A.thread].version, 'full-access')).statusCode, 403);
+    assert.equal((await view()).dot, undefined);
+  } finally {
+    await f.close();
+  }
+});
+
+test('App Server must confirm the reviewed sandbox before starting a worker turn', async () => {
+  const f = await fixture(1, 2);
+  try {
+    const { grant } = dotSetup(f);
+    const info = (await f.manage('pause')).dot!.permissions![f.W.thread];
+    const apply = () =>
+      f.post('/api/coordination/dot-permission', {
+        group: grant.group,
+        action: 'set',
+        session: info.session,
+        version: 0,
+        permission: 'read-only',
+      });
+    const run = await f.launch(f.W.thread, 'WAIT_FOR_STOP');
+    await f.control(run);
+    assert.equal((await apply()).statusCode, 409);
+    await f.stop(run);
+    await until(() => f.rec(run)?.status === 'stopped', 'worker stopped');
+    assert.equal((await apply()).statusCode, 200);
+    writeFileSync(join(f.dir, 'mismatch-sandbox'), '');
+    await f.call(f.A, ['submit', f.W.thread, 'GUARD', '1'], 'FIXTURE_REPORT');
+    await f.manage('resume');
+    const row = await until(() => {
+      const r = f.event('GUARD');
+      return r?.execution && f.rec(String(r.execution))?.status === 'failed' ? r : undefined;
+    }, 'permission mismatch');
+    assert.equal(f.rec(String(row.execution))?.turnStarted, false);
+    assert.equal(f.event('GUARD', 1, 'report'), undefined);
+  } finally {
+    await f.close();
+  }
+});
+
+test('Queued permission choices fail closed on disconnect and read-only participants cannot take another writer’s checkout', async () => {
+  const f = await fixture(1, 3);
+  try {
+    const { grant, state } = dotSetup(f);
+    const db = f.server.store.db;
+    const group = grant.group;
+    const third = f.ids[2];
+    db.prepare("UPDATE coord_members SET profile=json_set(profile,'$.cwd',?) WHERE thread=?").run(
+      f.W.profile.cwd,
+      third,
+    );
+    const view = await f.manage('pause');
+    const permissions = view.dot!.permissions!;
+    const set = (id: string, permission: string) =>
+      f.post('/api/coordination/dot-permission', {
+        group,
+        action: 'set',
+        session: permissions[id].session,
+        version: 0,
+        permission,
+      });
+    assert.equal((await set(third, 'full-access')).statusCode, 409);
+    assert.equal((await set(f.W.thread, 'read-only')).statusCode, 200);
+    await f.call(f.A, ['submit', f.W.thread, 'REVOKED', '1'], 'Do not dispatch.');
+    rmSync(join(state, 'grant.json'));
+    await f.manage('resume');
+    await until(() => f.event('REVOKED')?.state === 'needs-setup', 'withdrawn policy');
+    assert.equal(f.event('REVOKED')?.execution, null);
+  } finally {
+    await f.close();
+  }
+});
+
 test('Dot direct requests respect pause, fail closed on grant withdrawal and do not infer success', async () => {
   const f = await fixture(1, 2);
   try {
@@ -2137,6 +2378,23 @@ test('Dot direct requests respect pause, fail closed on grant withdrawal and do 
         headers,
       );
     assert.equal((await post('brief', { authorization: 'Bearer invalid' })).statusCode, 403);
+    assert.equal(
+      (
+        await f.post(
+          '/api/coordination/dot',
+          {
+            op: 'permission',
+            project: grant.project,
+            key: 'p',
+            session: 's-' + 'a'.repeat(24),
+            version: 0,
+            permission: 'full-access',
+          },
+          auth,
+        )
+      ).statusCode,
+      403,
+    );
     const first = (await post('brief')).json();
     assert.equal(first.state, 'queued');
     assert.equal(first.execution, null);

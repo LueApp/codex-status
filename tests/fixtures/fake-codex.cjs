@@ -247,7 +247,11 @@ if (args[0] === 'app-server') {
         }
         threadId = params.threadId ?? id;
         cwd = params.cwd ?? cwd;
-        sandbox = params.sandbox;
+        sandbox =
+          process.env.CODEX_STATUS_FIXTURE_COORD_ROOT &&
+          fs.existsSync(join(process.env.CODEX_STATUS_FIXTURE_COORD_ROOT, 'mismatch-sandbox'))
+            ? 'danger-full-access'
+            : params.sandbox;
         selectedModel = params.model ?? 'fixture-model';
         selectedServiceTier = params.serviceTier;
         resumed = true;

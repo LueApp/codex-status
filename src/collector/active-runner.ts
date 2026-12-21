@@ -598,6 +598,22 @@ export async function runActive(options: {
       throw new Error('Codex App Server did not return a session ID');
     if (sessionId && threadId !== sessionId)
       throw new Error('Codex resumed a different native thread. Turn was withheld.');
+    if (process.env.CODEX_STATUS_DOT_PERMISSION === '1') {
+      const wanted = settings.bypass
+        ? 'dangerFullAccess'
+        : settings.sandbox === 'read-only'
+          ? 'readOnly'
+          : 'workspaceWrite';
+      if (
+        !sessionId ||
+        thread.thread?.cwd !== cwd ||
+        thread.sandbox?.type !== wanted ||
+        thread.approvalPolicy !== 'never'
+      )
+        throw new Error(
+          'Coordination needs setup. Codex did not confirm the reviewed Dot session permissions. Turn withheld.',
+        );
+    }
     if (typeof thread.model === 'string' || typeof thread.reasoningEffort === 'string') {
       modelSettings.observed = {
         model: typeof thread.model === 'string' ? thread.model : null,

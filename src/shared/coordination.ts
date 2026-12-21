@@ -23,6 +23,28 @@ export const profileSchema = runSettingsSchema.extend({
   reasoningEffort: effortSchema.optional(),
 });
 export type Profile = z.infer<typeof profileSchema>;
+export const sessionPermission = z.enum(['read-only', 'workspace-write', 'full-access']);
+export type SessionPermission = z.infer<typeof sessionPermission>;
+export const permissionTarget = {
+  session: z.string().regex(/^s-[0-9a-f]{24}$/),
+  version: z.int().nonnegative(),
+  permission: sessionPermission,
+};
+export const permissionDecision = z
+  .strictObject({
+    group: z.uuid(),
+    ...permissionTarget,
+    action: z.enum(['set', 'approve', 'reject']),
+    proposal: z.int().positive().optional(),
+  })
+  .refine((v) => (v.action === 'set') === (v.proposal === undefined));
+export type PermissionDecision = z.infer<typeof permissionDecision>;
+export interface PermissionInfo {
+  session: string;
+  version: number;
+  permission: SessionPermission;
+  pending?: { seq: number; key: string; permission: SessionPermission };
+}
 const field = z.string().trim().min(1).max(800);
 export const workerReport = z.strictObject({
   status: z.enum(['ready', 'blocked', 'question', 'result']),
@@ -133,6 +155,7 @@ export interface GroupView {
   dot?: {
     project?: string;
     mode?: 'review' | 'direct';
+    permissions?: Record<string, PermissionInfo>;
     requests: { seq: number; key: string; state: string; brief: string }[];
   };
   groups?: { id: string; coordinator: string; title: string }[];

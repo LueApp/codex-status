@@ -31,6 +31,7 @@ import {
   type MemberInfo,
   type MessageInfo,
   type Participant,
+  type PermissionDecision,
   type Profile,
 } from '../shared/coordination.js';
 import { reportDuration, type ReportTiming } from '../shared/time-remaining.js';
@@ -60,6 +61,7 @@ type Group = {
 type Member = Participant & { gid: string; profile: string };
 type OverviewMember = NonNullable<Task['coordination']> & { thread: string; paused: number };
 type Message = MessageInfo & {
+  dotPermission: number | null;
   enqueued: number;
   reporting: string | null;
   gid: string;
@@ -73,6 +75,7 @@ const helperPath = (spool: string, group: string, thread: string) =>
   join(memberDirectory(spool, thread), group, 'coordinate');
 const inFlight = (s: string) => s === 'starting' || s === 'running';
 function publicMessage({
+  dotPermission: _dotPermission,
   reporting: _reporting,
   enqueued: _enqueued,
   gid: _group,
@@ -131,6 +134,12 @@ export class Coordination {
       CREATE INDEX IF NOT EXISTS coord_unfinished ON coord_messages(gid,recipient,seq) WHERE state IN ('queued','starting','running');
       CREATE INDEX IF NOT EXISTS coord_execution ON coord_messages(gid,execution);
       CREATE INDEX IF NOT EXISTS coord_assignments ON coord_messages(gid,task,revision,kind);
+      CREATE TABLE IF NOT EXISTS coord_dot_permissions(
+        seq INTEGER PRIMARY KEY, gid TEXT NOT NULL, grantId TEXT NOT NULL, thread TEXT NOT NULL, session TEXT NOT NULL,
+        key TEXT, version INTEGER NOT NULL, permission TEXT NOT NULL, state TEXT NOT NULL,
+        requested INTEGER NOT NULL, decided INTEGER, UNIQUE(gid,grantId,key));
+      CREATE INDEX IF NOT EXISTS coord_permission_history ON coord_dot_permissions(gid,session,state,seq);
+      CREATE UNIQUE INDEX IF NOT EXISTS coord_one_proposal ON coord_dot_permissions(gid,session) WHERE state='pending';
       CREATE TABLE IF NOT EXISTS coord_steers(gid TEXT NOT NULL,key TEXT NOT NULL,digest TEXT NOT NULL,state TEXT NOT NULL,PRIMARY KEY(gid,key));
       CREATE TABLE IF NOT EXISTS coord_inspected(execution TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS coord_workspace_guests(gid TEXT PRIMARY KEY,execution TEXT UNIQUE NOT NULL);
@@ -144,6 +153,8 @@ export class Coordination {
     const columns = this.db.prepare('PRAGMA table_info(coord_messages)').all();
     if (!columns.some((c) => c.name === 'enqueued'))
       this.db.exec('ALTER TABLE coord_messages ADD COLUMN enqueued INTEGER NOT NULL DEFAULT 0');
+    if (!columns.some((c) => c.name === 'dotPermission'))
+      this.db.exec('ALTER TABLE coord_messages ADD COLUMN dotPermission INTEGER');
     if (!columns.some((c) => c.name === 'reporting'))
       this.db.exec('ALTER TABLE coord_messages ADD COLUMN reporting TEXT');
     this.runs.guardWorkspace = (input, cwd, managed) => {
@@ -511,11 +522,18 @@ export class Coordination {
       )
       .all(ownSeq, ownThread || 'none');
     const members = this.db
-      .prepare(`SELECT gid,thread,profile FROM coord_members WHERE hash IS NOT NULL AND thread!=?`)
+      .prepare(
+        `SELECT gid,thread,role,profile FROM coord_members WHERE hash IS NOT NULL AND thread!=?`,
+      )
       .all(ownThread);
     const occupied: (string | null)[] = pending.map((p) => String(p.root));
     for (const member of members) {
-      const peerRoot = writerRoot(JSON.parse(String(member.profile)));
+      // A narrower workflow setting never releases the original worktree reservation.
+      let peerRoot = writerRoot(JSON.parse(String(member.profile)));
+      if (!peerRoot) {
+        const override = this.dot.settings(member as Member);
+        if (override) peerRoot = writerRoot(override.profile);
+      }
       if (peerRoot !== root) continue;
       if (!owner || member.gid !== owner.gid) {
         occupied.push(root);
@@ -1110,9 +1128,15 @@ export class Coordination {
     payload: string,
     reporting?: string,
   ) {
+    // Bind queued turns too. Disconnecting a reviewed grant must never silently
+    // fall back to a broader enrollment while the recipient waits for capacity.
+    const permission =
+      recipient && kind !== 'compaction'
+        ? this.dot.settings(this.member(g, recipient))?.version
+        : null;
     this.db
       .prepare(
-        'INSERT INTO coord_messages(gid,key,kind,task,revision,sender,recipient,returnTo,payload,enqueued,reporting) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+        'INSERT INTO coord_messages(gid,key,kind,task,revision,sender,recipient,returnTo,payload,enqueued,reporting,dotPermission) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
       )
       .run(
         g.id,
@@ -1126,6 +1150,7 @@ export class Coordination {
         payload,
         Date.now(),
         reporting ?? null,
+        permission ?? null,
       );
     this.store.changed();
     return this.message(g, key)!;
@@ -1135,10 +1160,39 @@ export class Coordination {
       Message | undefined;
   }
   dotRequest(token: string, input: DotInput) {
-    if (input.op !== 'submit') return this.dot.call(token, input);
+    if (input.op !== 'submit' && input.op !== 'permission') return this.dot.call(token, input);
     const result = this.transaction(() => this.dot.call(token, input));
     this.store.changed();
     return result;
+  }
+  dotPermission(input: PermissionDecision) {
+    this.transaction(() => {
+      const g = this.group(input.group);
+      if (!g || !this.owned(g))
+        throw new CoordinationError('Open the current group on its original machine.');
+      this.dot.permissions(input, (thread, profile) => {
+        this.requireIdle(g.id, [this.member(g, thread)]);
+        if (
+          this.workspaceGuest(g.id) ||
+          this.db
+            .prepare(
+              `
+          SELECT 1 FROM coord_messages WHERE gid=? AND (
+          (recipient=? AND state IN ('approval','queued','starting','running')) OR
+          (kind='dot' AND state IN ('approval','queued','starting','running'))) LIMIT 1`,
+            )
+            .get(g.id, thread)
+        )
+          throw new CoordinationError(
+            'Finish or decline outstanding work and return any temporary workspace first.',
+          );
+        if (physicalDirectory(profile.cwd) !== profile.cwd)
+          throw new CoordinationError('Check the original enrolled directory.');
+        this.checkWriter(profile, 0, thread);
+      });
+    });
+    this.store.changed();
+    return this.view({ group: input.group });
   }
   dotDecision(group: string, seq: number, action: 'approve' | 'reject') {
     this.transaction(() => this.dot.decide(group, seq, action));
@@ -1877,7 +1931,13 @@ export class Coordination {
     let prompt =
       'Review these worker returns. Readiness is a claim. Acceptance belongs to the current revision.';
     for (const m of rows) {
-      if (m.state !== 'queued' || m.launch || !['report', 'outcome'].includes(m.kind)) break;
+      if (
+        m.dotPermission !== rows[0].dotPermission ||
+        m.state !== 'queued' ||
+        m.launch ||
+        !['report', 'outcome'].includes(m.kind)
+      )
+        break;
       const assignment = this.byTask(g, m.task, m.revision);
       const latest = this.db
         .prepare(
@@ -1927,7 +1987,10 @@ export class Coordination {
     const rows = read();
     const head = rows[0];
     if (!head || head.state !== 'queued' || this.unknown(member.thread)) return;
-    const planned: Profile = JSON.parse(head.launch ?? member.profile);
+    const override = head.kind === 'compaction' ? undefined : this.dot.settings(member);
+    const planned: Profile = head.launch
+      ? JSON.parse(head.launch)
+      : (override?.profile ?? JSON.parse(member.profile));
     if (
       (planned.bypass || planned.sandbox !== 'read-only') &&
       this.db
@@ -1950,6 +2013,13 @@ export class Coordination {
         this.unknown(member.thread)
       )
         throw new Deferred();
+      if (head.kind !== 'compaction') {
+        const currentVersion = this.dot.settings(member)?.version ?? null;
+        if (head.dotPermission !== currentVersion || (override?.version ?? null) !== currentVersion)
+          throw new CoordinationError(
+            'The Dot permission changed. Inspect the original reservation.',
+          );
+      }
       if (head.kind === 'dot' && !this.dot.allowed(head))
         throw new CoordinationError('Dot binding changed. Inspect and resubmit only if intended.');
       const claim = this.localRun(member.thread);
@@ -1983,7 +2053,7 @@ export class Coordination {
               ? this.dot.prompt(head)
               : this.assignmentPrompt(g, head);
         input = executionSchema.parse({
-          ...JSON.parse(member.profile),
+          ...planned,
           mode: 'resume',
           sessionId: member.thread,
           id: randomUUID(),
@@ -1994,6 +2064,7 @@ export class Coordination {
         group: g.id,
         role: member.role,
         reporting: mode,
+        dotPermission: override?.version,
         workerReport:
           member.role === 'coordinator' && !compact && this.dot.useTools(g.id)
             ? { role: 'coordinator' }

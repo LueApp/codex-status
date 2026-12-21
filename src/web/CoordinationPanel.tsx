@@ -5,6 +5,9 @@ import {
   coordinatorSetup,
   maxParticipants,
   type GroupView,
+  type PermissionInfo,
+  type PermissionDecision,
+  type SessionPermission,
   type MemberInfo,
   type Participant,
   type Profile,
@@ -297,6 +300,107 @@ function EnrollmentForm({
   );
 }
 
+const permissionLabels: Record<SessionPermission, string> = {
+  'read-only': 'Read only',
+  'workspace-write': 'Project write access',
+  'full-access': 'Full access (no sandbox)',
+};
+
+function SessionPermissions({
+  member,
+  info,
+  busy,
+  change,
+}: {
+  member: MemberInfo;
+  info: PermissionInfo;
+  busy: boolean;
+  change: (action: PermissionDecision['action'], permission: SessionPermission) => void;
+}) {
+  const [choice, setChoice] = useState(info.permission);
+  const local = useApiClient().isLocalConnection();
+  const { pending } = info;
+  const title = member.role + ' · ' + info.session;
+  function confirm(action: PermissionDecision['action']) {
+    const permission = pending?.permission ?? choice;
+    const warning =
+      permission === 'full-access'
+        ? '\nThis disables sandbox and command approvals. The session can access files and credentials outside this project.'
+        : '';
+    if (
+      action === 'reject' ||
+      window.confirm(
+        'Change future workflow turns for ' +
+          title +
+          ' in ' +
+          member.profile.cwd +
+          ' from ' +
+          permissionLabels[info.permission] +
+          ' to ' +
+          permissionLabels[permission] +
+          '?' +
+          warning,
+      )
+    )
+      change(action, permission);
+  }
+  return (
+    <div
+      className="workflow-permission"
+      role="group"
+      aria-label={'Workflow permissions for ' + title}
+    >
+      <small>
+        <code>{info.session}</code> · {member.profile.cwd}
+      </small>
+      <div>
+        Workflow access · <strong>{permissionLabels[info.permission]}</strong>
+      </div>
+      {pending && (
+        <p>
+          Dot request <code>{pending.key}</code> · {permissionLabels[pending.permission]}
+        </p>
+      )}
+      {!local ? (
+        <small>Open the local dashboard to change permissions.</small>
+      ) : pending ? (
+        <div>
+          <button disabled={busy} onClick={() => confirm('approve')}>
+            Approve permission
+          </button>{' '}
+          <button disabled={busy} onClick={() => confirm('reject')}>
+            Decline permission
+          </button>
+        </div>
+      ) : (
+        <div>
+          <select
+            aria-label={'Permission for ' + title}
+            value={choice}
+            disabled={busy}
+            onChange={(e) => setChoice(e.target.value as SessionPermission)}
+          >
+            {Object.entries(permissionLabels).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>{' '}
+          <button disabled={busy || choice === info.permission} onClick={() => confirm('set')}>
+            Apply permission
+          </button>
+        </div>
+      )}
+      {(info.permission === 'full-access' || (pending?.permission ?? choice) === 'full-access') && (
+        <small className="warning">
+          Full access disables the sandbox and command approvals. Files outside this project are
+          accessible.
+        </small>
+      )}
+    </div>
+  );
+}
+
 export function CoordinationPanel({
   showHeading = true,
   session,
@@ -342,6 +446,35 @@ export function CoordinationPanel({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ op, group: view?.group, execution }),
+        }),
+      );
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function permissionChange(
+    info: PermissionInfo,
+    action: PermissionDecision['action'],
+    permission: SessionPermission,
+  ) {
+    if (!view?.group) return;
+    setBusy(true);
+    setError('');
+    try {
+      updated(
+        await api<GroupView>('/api/coordination/dot-permission', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            group: view.group,
+            session: info.session,
+            version: info.version,
+            permission,
+            action,
+            proposal: info.pending?.seq,
+          } satisfies PermissionDecision),
         }),
       );
     } catch (e) {
@@ -482,12 +615,28 @@ export function CoordinationPanel({
                     ? 'Review requests before dispatch'
                     : 'Reconnect before approving work'}
               </p>
+              {view.dot.permissions && (
+                <small>
+                  Change access under Enrolled participants. Each approved choice applies to future
+                  automatic turns in this group while this connection is configured. Manual runs and
+                  creation profiles keep their own settings.
+                </small>
+              )}
+              {view.dot.permissions &&
+                Object.values(view.dot.permissions).some((i) => i.permission === 'full-access') && (
+                  <p className="warning">
+                    This group includes sessions with full access. They can read or change files
+                    outside this project.
+                  </p>
+                )}
               {view.dot.requests.length > 0 && (
                 <p>
                   Coordinator folder <code>{coordinator?.profile.cwd}</code> ·{' '}
-                  {coordinator?.profile.bypass
-                    ? 'Full bypass. The coordinator can access files outside this project.'
-                    : 'Project write access'}
+                  {coordinator && view.dot.permissions?.[coordinator.thread]
+                    ? permissionLabels[view.dot.permissions[coordinator.thread].permission]
+                    : coordinator?.profile.bypass
+                      ? 'Full bypass. The coordinator can access files outside this project.'
+                      : 'Project write access'}
                 </p>
               )}
               {view.dot.requests.map((r) => (
@@ -626,6 +775,23 @@ export function CoordinationPanel({
             <div key={p.thread}>
               <strong>{p.role}</strong> <code>{p.thread}</code>{' '}
               <CopyButton text={p.thread} label={'Copy ' + p.role + ' native thread ID'} />
+              {view.dot?.permissions?.[p.thread] && (
+                <SessionPermissions
+                  key={
+                    view.dot.permissions[p.thread].session +
+                    '-' +
+                    view.dot.permissions[p.thread].version +
+                    '-' +
+                    view.dot.permissions[p.thread].pending?.seq
+                  }
+                  member={p}
+                  info={view.dot.permissions[p.thread]}
+                  busy={busy}
+                  change={(action, permission) =>
+                    void permissionChange(view.dot!.permissions![p.thread], action, permission)
+                  }
+                />
+              )}
               {p.control && <small>Running</small>}
               {p.latestAssignment && (
                 <small>

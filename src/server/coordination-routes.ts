@@ -1,7 +1,8 @@
+import { directLocalRequest } from './direct-local.js';
 import { dotInput } from './dot/binding.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { agentCommand, enrollmentSchema } from '../shared/coordination.js';
+import { agentCommand, enrollmentSchema, permissionDecision } from '../shared/coordination.js';
 import { Coordination, CoordinationError } from './coordination.js';
 
 export function coordinationRoutes(
@@ -38,6 +39,11 @@ export function coordinationRoutes(
       throw new CoordinationError('Dot requires a local connection.', 403);
     const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? '');
     return service.dotRequest(token?.[1] ?? '', dotInput.parse(req.body));
+  });
+  app.post('/api/coordination/dot-permission', { preHandler: check }, async (req) => {
+    if (!directLocalRequest(req))
+      throw new CoordinationError('Change permissions on the original machine.', 403);
+    return service.dotPermission(permissionDecision.parse(req.body));
   });
   app.post('/api/coordination/dot-decision', { preHandler: check }, async (req) => {
     const { group, seq, action } = z

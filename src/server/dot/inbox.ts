@@ -1,18 +1,29 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { configuredRedactor } from '../../collector/redact.js';
-import type { AgentCommand, MessageInfo } from '../../shared/coordination.js';
+import type {
+  AgentCommand,
+  MessageInfo,
+  PermissionDecision,
+  Profile,
+} from '../../shared/coordination.js';
 import { physicalDirectory } from '../coordination-workspace.js';
-import { activeGrant, digest, matchesTarget, type DotInput, type Grant } from './binding.js';
+import {
+  DotError,
+  activeGrant,
+  digest,
+  matchesTarget,
+  type DotInput,
+  type Grant,
+} from './binding.js';
 import { equal } from './webhook.js';
 
-export class DotError extends Error {
-  constructor(
-    message: string,
-    readonly status = 409,
-  ) {
-    super(message);
-  }
-}
+import {
+  permissionInfo,
+  permissionReceipt,
+  propose,
+  decidePermission,
+  effective,
+} from './permissions.js';
 
 type Row = MessageInfo & { gid: string };
 type Note = { status: string; text: string; task?: string; revision?: number };
@@ -44,6 +55,20 @@ export class DotInbox {
   useTools(group: string) {
     const b = this.binding();
     return b?.group === group && b.stdio === true;
+  }
+  permissions(d: PermissionDecision, check: (thread: string, profile: Profile) => void) {
+    const b = this.binding();
+    if (!b || b.group !== d.group || b.mode !== 'review')
+      throw new DotError('Use the active reviewed connection.', 403);
+    decidePermission(this.db, b, d, check);
+  }
+  settings(m: { gid: string; thread: string; role: string; profile: string }) {
+    const b = this.binding();
+    if (b?.group !== m.gid || b.mode !== 'review') return;
+    const info = permissionInfo(this.db, b, m);
+    return info.version
+      ? { ...info, profile: effective(JSON.parse(m.profile), info.permission) }
+      : undefined;
   }
   private find(group: string, key: string) {
     return this.db
@@ -163,6 +188,18 @@ export class DotInbox {
     return {
       project: b?.group === gid ? b.project : undefined,
       mode: b?.group === gid ? b.mode : undefined,
+      permissions:
+        b?.group === gid && b.mode === 'review'
+          ? Object.fromEntries(
+              (
+                this.db
+                  .prepare(
+                    'SELECT thread,role,profile FROM coord_members WHERE gid=? AND hash IS NOT NULL',
+                  )
+                  .all(gid) as { thread: string; role: string; profile: string }[]
+              ).map((m) => [m.thread, permissionInfo(this.db, b, m)]),
+            )
+          : undefined,
       requests,
     };
   }
@@ -199,7 +236,13 @@ export class DotInbox {
     if (!b || !token || !equal(digest(token), b.tokenHash) || cmd.project !== b.project)
       throw new DotError('Dot connection unavailable.', 403);
     if (cmd.op === 'check') return { mode: b.mode };
+    const permission = permissionReceipt(this.db, b, cmd);
+    if (permission) return permission;
     const m = this.find(b.group, cmd.key);
+    if (cmd.op === 'permission') {
+      if (m) throw new DotError('This request key already has different input.');
+      return propose(this.db, b, cmd);
+    }
     if (m) {
       const payload = JSON.parse(m.payload);
       if (payload.project !== b.project || (cmd.op === 'submit' && payload.brief !== cmd.brief))
@@ -216,10 +259,14 @@ export class DotInbox {
       .get(b.group);
     if (Number(count?.n) >= 5)
       throw new DotError('Five requests are outstanding. Check the existing requests first.');
+    const lead = this.db
+      .prepare('SELECT thread,role,profile FROM coord_members WHERE gid=? AND thread=?')
+      .get(b.group, b.coordinator) as { thread: string; role: string; profile: string };
+    const version = b.mode === 'review' ? permissionInfo(this.db, b, lead).version : 0;
     this.db
       .prepare(
-        `INSERT INTO coord_messages(gid,key,kind,task,revision,sender,recipient,returnTo,payload,state,enqueued,reporting)
-      VALUES(?,?,'dot',?,1,'dot',?,?,?, ?,?,'substantial')`,
+        `INSERT INTO coord_messages(gid,key,kind,task,revision,sender,recipient,returnTo,payload,state,enqueued,reporting,dotPermission)
+      VALUES(?,?,'dot',?,1,'dot',?,?,?, ?,?,'substantial',?)`,
       )
       .run(
         b.group,
@@ -230,6 +277,7 @@ export class DotInbox {
         JSON.stringify({ project: b.project, brief: cmd.brief, grant: b.id }),
         b.mode === 'review' ? 'approval' : 'queued',
         Date.now(),
+        version || null,
       );
     return this.receipt(b, this.find(b.group, cmd.key)!);
   }

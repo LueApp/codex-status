@@ -1,4 +1,5 @@
-import { DotError } from './dot/inbox.js';
+import { DotError } from './dot/binding.js';
+import { directLocalRequest } from './direct-local.js';
 import { RunSummaries, type SummaryConfig } from './run-summary.js';
 import { isCoordinationWait } from '../shared/events.js';
 import { usageRoutes, type UsageConfig } from './usage-routes.js';
@@ -15,12 +16,7 @@ import { releaseVersion } from '../shared/service-version.js';
 import { Previews } from './previews.js';
 import { previewRoutes } from './preview-routes.js';
 import { reviewRequest, reviewTask } from './task-review.js';
-import {
-  NativeClipboard,
-  ClipboardError,
-  localClipboardRequest,
-  type ClipboardReader,
-} from './clipboard.js';
+import { NativeClipboard, ClipboardError, type ClipboardReader } from './clipboard.js';
 import { ReviewConflict } from '../collector/spool.js';
 import { z } from 'zod';
 import type { ServerResponse, OutgoingHttpHeaders } from 'node:http';
@@ -286,7 +282,7 @@ export async function buildApp(config: AppConfig) {
       config.mode === 'local' &&
       !!config.execution?.enabled &&
       clipboard.available &&
-      localClipboardRequest(req) &&
+      directLocalRequest(req) &&
       (await auth.operator(req)),
     canSkipGitRepoCheck: !!config.execution?.enabled && (await auth.operator(req)),
     canCoordinate: !!coordination && (await auth.operator(req)),
@@ -431,7 +427,7 @@ export async function buildApp(config: AppConfig) {
     if (
       config.mode !== 'local' ||
       !config.execution?.enabled ||
-      !localClipboardRequest(req) ||
+      !directLocalRequest(req) ||
       req.headers['x-codex-status'] !== '1' ||
       !(await auth.operator(req))
     )

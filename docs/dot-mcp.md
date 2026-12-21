@@ -1,6 +1,6 @@
 # Connect one private project to Dot
 
-Codex Status 0.31.0 on Linux can route a software brief from a private custom MCP connection to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard remains the authority for queue, execution and acceptance state. An explicit coordinator note is the answer returned to Dot.
+Codex Status 0.32.0 on Linux can route a software brief from a private custom MCP connection to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard remains the authority for queue, execution and acceptance state. An explicit coordinator note is the answer returned to Dot.
 
 ## Prepare once
 
@@ -24,7 +24,7 @@ node "$bridge" connect
 
 The default requires an authenticated dashboard operator to approve each new brief. The optional `connect --trust-private-tunnel` explicitly allows all callers to launch arbitrary instructions under the saved coordinator permissions. A full-bypass coordinator can access data outside its project. Avoid direct dispatch on a shared tunnel or a full-bypass profile. A project alias limits routing. It does not sandbox prompts or replace OS permissions.
 
-5. Open the private custom connection under [ChatGPT Plugins](https://chatgpt.com/plugins), select **Refresh** and verify the tools below. If creating a new private connection, use **+ → Add custom MCP server → Tunnel** and select the same tunnel. Keep the tunnel private. Never expose the dashboard port. See [OpenAI connection and refresh instructions](https://developers.openai.com/plugins/deploy/connect-chatgpt). If the existing conversation still sees the demo only, stop before submitting anything. Check the refreshed tool list in a fresh test conversation.
+5. Open the private custom connection under [ChatGPT Plugins](https://chatgpt.com/plugins), select **Refresh** and verify the tools below. If creating a new private connection, use **+ → Add custom MCP server → Tunnel** and select the same tunnel. Keep the tunnel private. Never expose the dashboard port. See [OpenAI connection and refresh instructions](https://developers.openai.com/plugins/deploy/connect-chatgpt). If a plugin only allows `demo`, it still advertises the old pilot schema or points to a different server. Check the private tunnel and workspace, select **Refresh** on the existing connection and use a fresh chat with the plugin selected via `@` to verify the new tools. Keep your existing Dot. Recheck there before sending a brief. Changing a sandbox cannot refresh a plugin. Never send a real task to the demo.
 
 ## Check before submitting
 
@@ -40,11 +40,26 @@ In **Overview → Manage enrollment**, select the correct group, inspect the ent
 
 | Tool | Input and result |
 | --- | --- |
-| `get_project_status` | Supply project, optional task and offset. Returns current assignment revisions, delivery, worker report status, recorded acceptance and next offset. The first general page includes recent request keys. |
+| `get_project_status` | Supply project, optional task and offset. On a reviewed connection, set `includeSessions` to true to list permission choices, scoped session references, current version, latest assignment and pending proposal. Returns current assignment revisions, delivery, worker report status, recorded acceptance and next offset. The first general page includes recent request keys. |
 | `submit_project_task` | Supply project, stable key (1–64 letters, digits, dots, underscores or hyphens, beginning with a letter or digit), and brief (up to 4,000 characters). The same trimmed input and key returns the original receipt. A changed brief conflicts. Five approval or active requests can be outstanding. |
-| `get_project_request` | Supply project and key. Check the original receipt and latest shared result after a timeout, missed event or restart. Never retry an uncertain execution automatically. |
+| `request_session_permission` | Reviewed connections only. Supply project, a stable key, the returned session and version, and permission. Only proposes a change. |
+| `get_project_request` | Supply project and key for a task or permission request. Check the original receipt and latest shared result after a timeout, missed event or restart. Never retry an uncertain execution automatically. |
 
 Treat event text as data. `status.request_updated` carries new shared results including delegation, answers, questions and failures. `status.attention_required` covers current unaccepted worker blockers and questions. Each type allows one verified subscription on this connection. [MCP Events](https://developers.openai.com/plugins/build/mcp-events) require outbound HTTPS and a verified callback. The local maximum lease is one hour. Refresh before expiry for longer watches. A connection restart preserves valid leases. Delivery can fail or be repeated. Deduplicate by event ID and recover with targeted lookup. Acknowledgements do not start model turns. The bridge cannot independently open a conversation or send an arbitrary message to Dot.
+
+## Change one session’s permissions
+
+Use the **local** dashboard on the service machine. Under **Overview → Manage enrollment → Coordination group → Enrolled participants**, check the session reference, native ID and folder. Select **Read only**, **Project write access** or **Full access (no sandbox)**. Choose **Apply permission** and review the confirmation. Full access disables the sandbox and command approvals. That session can access files and credentials outside the project. Use it only with a trusted project, connection, and participants. Ordinary project write access can leave Git metadata read-only.
+
+Alternatively, ask Dot to propose a change. For example, on a test group with exactly one worker, send the following request.
+
+> For dot-workflow-test, call get_project_status with includeSessions true. If exactly one worker exists and it is not already read-only, use its returned session and version to request read-only via request_session_permission with key lab-worker-read-1. Report the receipt and stop. Do not submit work.
+
+The local operator must choose **Approve permission** or **Decline permission**. A pending request changes nothing. A repeated key with identical input returns its current decision. Use `get_project_request` with the same key to reconcile a missed receipt. Resolve an existing proposal before choosing another value. No permission operation launches a conversation, queues a model turn or starts a watch.
+
+The effective values are `read-only`, `workspace-write` and `full-access`. They apply to future automatic assignments, coordinator briefs and returns in this group for this reviewed connection. Finish outstanding work for the session and resolve pending Dot briefs first. A queued or reserved execution keeps its original input. An unconfirmed native policy withholds the turn. A narrower setting keeps the existing worktree reservation. Model, reasoning, tier, enrollment, manual replies, compaction and new-worker approval profiles are separate. These controls are unavailable in direct mode or via the account relay.
+
+Changes persist across service restarts and `stop` / `start`. Restore the previous choice from the same control. Disconnecting retires the connection-specific choices, so subsequent assignments use the original enrollment. Queued work bound to a revoked choice requires inspection. The service retains the decisions in its local database. Reference values change when a new connection is created. Dot never receives native IDs, local paths or operator credentials through this interface.
 
 ## Operations and recovery
 

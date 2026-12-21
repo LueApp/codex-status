@@ -51,6 +51,7 @@ type CoordinatedLaunch = {
   guard: () => void;
   role?: string;
   reporting?: string;
+  dotPermission?: number;
   workerReport?: { task: string; revision: number } | { role: 'coordinator' };
   sequences?: number[];
   authorizeMaintenance?: () => void;
@@ -276,9 +277,10 @@ export class Executions {
     return { executions: [record], context, retryDraft };
   }
   replySettings(sessionId: string) {
+    // A reviewed Dot grant must never become the default for an ordinary manual resume.
     const row = this.store.db
       .prepare(
-        "SELECT json FROM executions WHERE json_extract(json,'$.sessionId')=? ORDER BY rowid DESC LIMIT 1",
+        "SELECT json FROM executions WHERE json_extract(json,'$.sessionId')=? AND json_extract(json,'$.coordination.dotPermission') IS NULL ORDER BY rowid DESC LIMIT 1",
       )
       .get(sessionId);
     // Older releases did not record these choices. Never infer permission from
@@ -365,6 +367,7 @@ export class Executions {
               role: coordination.role,
               group: coordination.group,
               reporting: coordination.reporting ?? 'substantial',
+              dotPermission: coordination.dotPermission,
               sequences: coordination.sequences ?? [],
             },
           }
@@ -469,6 +472,7 @@ export class Executions {
     const env = {
       ...process.env,
       CODEX_STATUS_CREATION: coordination?.creation ? '1' : '',
+      CODEX_STATUS_DOT_PERMISSION: coordination?.dotPermission ? '1' : '',
       CODEX_STATUS_REPORTING: coordination?.reporting ?? '',
       CODEX_STATUS_REPORT_TARGET: coordination?.workerReport
         ? JSON.stringify(coordination.workerReport)

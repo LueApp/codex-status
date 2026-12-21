@@ -3091,6 +3091,17 @@ pre.command {
 .coordination-panel select {
   max-width: 100%;
 }
+.workflow-permission {
+  border-inline-start: 3px solid #82aa95;
+  padding: 4px 12px;
+  margin: 8px 0 16px;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.workflow-permission > div { min-width: 0; }
+.workflow-permission select { margin: 3px 0; }
+.workflow-permission small, .workflow-permission p { margin: 0; }
 .enrollment-form > div + div {
   margin-top: 12px;
 }

@@ -3,7 +3,7 @@ import { lstatSync, readFileSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { profileSchema, profileRef } from '../../shared/coordination.js';
+import { profileSchema, profileRef, permissionTarget } from '../../shared/coordination.js';
 import { physicalDirectory, writerRoot } from '../coordination-workspace.js';
 
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -22,6 +22,12 @@ export const grant = target.extend({
 });
 export type Grant = z.infer<typeof grant>;
 export const dotInput = z.discriminatedUnion('op', [
+  z.strictObject({
+    op: z.literal('permission'),
+    project: profileRef,
+    key: profileRef,
+    ...permissionTarget,
+  }),
   z.strictObject({
     op: z.literal('submit'),
     project: profileRef,
@@ -98,4 +104,13 @@ export function matchesTarget(db: DatabaseSync, binding: Grant) {
     digest(String(row.profile)) === binding.profileHash &&
     JSON.parse(String(row.profile)).cwd === binding.cwd
   );
+}
+
+export class DotError extends Error {
+  constructor(
+    message: string,
+    readonly status = 409,
+  ) {
+    super(message);
+  }
 }

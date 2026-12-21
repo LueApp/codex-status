@@ -1,3 +1,4 @@
+import { sessionList } from './permissions.js';
 import { matchesTarget, type Grant } from './binding.js';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
@@ -59,7 +60,11 @@ export class StatusSource {
     return group && { paused: !!group.paused, last: Number(group.last) };
   }
 
-  status(task?: string, offset = 0) {
+  get canRequestPermissions() {
+    return this.binding?.mode === 'review';
+  }
+
+  status(task?: string, offset = 0, includeSessions = false) {
     this.db.exec('BEGIN');
     try {
       const group = this.position();
@@ -80,6 +85,9 @@ export class StatusSource {
                 )
                 .all(this.group, this.project),
             }
+          : {}),
+        ...(includeSessions && this.binding?.mode === 'review'
+          ? { sessions: sessionList(this.db, this.binding) }
           : {}),
         paused: group.paused,
         tasks: rows.slice(0, pageSize).map((row) => rowSchema.parse(row)),
