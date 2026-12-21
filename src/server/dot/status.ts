@@ -1,3 +1,4 @@
+import { messageField } from '../coordination-payload.js';
 import { commitments } from './ledger.js';
 import { sessionList } from './permissions.js';
 import { matchesTarget, type Grant } from './binding.js';
@@ -16,7 +17,7 @@ const current = `
     AND NOT EXISTS (SELECT 1 FROM coord_messages n WHERE n.gid=a.gid AND n.task=a.task
       AND n.kind='assignment' AND n.revision>a.revision)`;
 const fields = `a.task,a.revision,a.state,a.accepted,
-  CASE WHEN json_valid(r.payload) THEN json_extract(r.payload,'$.status') END AS report`;
+  ${messageField('r', 'status')} AS report`;
 const rowSchema = z.object({
   task: reference,
   revision: z.int().positive(),
@@ -121,7 +122,7 @@ export class StatusSource {
           ? {
               requests: this.db
                 .prepare(
-                  "SELECT task AS key,state FROM coord_messages WHERE gid=? AND kind='dot' AND CASE WHEN kind='dot' THEN json_extract(payload,'$.grant') END=? ORDER BY seq DESC LIMIT 5",
+                  `SELECT task AS key,state FROM coord_messages WHERE gid=? AND kind='dot' AND ${messageField('', 'grant')}=? ORDER BY seq DESC LIMIT 5`,
                 )
                 .all(this.group, this.binding.id),
             }
@@ -143,7 +144,7 @@ export class StatusSource {
       .prepare(
         `SELECT r.seq,r.task,r.enqueued,r.payload FROM coord_messages r
       JOIN coord_messages d ON d.gid=r.gid AND d.kind='dot' AND d.task=r.task
-      WHERE r.gid=? AND r.kind='dot-result' AND CASE WHEN d.kind='dot' THEN json_extract(d.payload,'$.grant') END=? AND r.seq>? AND r.seq<=?
+      WHERE r.gid=? AND r.kind='dot-result' AND ${messageField('d', 'grant')}=? AND r.seq>? AND r.seq<=?
       ORDER BY r.seq LIMIT 1`,
       )
       .get(this.group, this.binding?.id ?? null, after, through);
@@ -163,7 +164,7 @@ export class StatusSource {
       .prepare(
         `SELECT ${fields}, r.seq,r.enqueued ${current}
       AND g.paused=0 AND a.accepted=0 AND a.state!='cancelled' AND r.seq>? AND r.seq<=?
-      AND json_extract(r.payload,'$.status') IN ('blocked','question')
+      AND ${messageField('r', 'status')} IN ('blocked','question')
       ORDER BY r.seq LIMIT 1`,
       )
       .get(this.group, after, through);

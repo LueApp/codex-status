@@ -1,3 +1,4 @@
+import { messageField } from './coordination-payload.js';
 import { DotInbox } from './dot/inbox.js';
 import type { DotInput } from './dot/binding.js';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
@@ -111,7 +112,7 @@ type Creation = {
 };
 const collectionMs = 1500;
 const returnBudget = 40 * 1024;
-const routineReport = "kind='report' AND json_extract(payload,'$.status') IN ('ready','result')";
+const routineReport = `kind='report' AND ${messageField('', 'status')} IN ('ready','result')`;
 export class Coordination {
   private db: DatabaseSync;
   private readonly dot: DotInbox;
@@ -1065,7 +1066,7 @@ export class Coordination {
               .get(g.id, m.thread) as MemberInfo['latestAssignment'],
             latestReport: this.db
               .prepare(
-                "SELECT task,revision,json_extract(payload,'$.status') status FROM coord_messages WHERE gid=? AND kind='report' AND sender=? ORDER BY seq DESC LIMIT 1",
+                `SELECT task,revision,${messageField('', 'status')} status FROM coord_messages WHERE gid=? AND kind='report' AND sender=? ORDER BY seq DESC LIMIT 1`,
               )
               .get(g.id, m.thread) as MemberInfo['latestReport'],
             hold: this.unknown(m.thread),
@@ -1216,7 +1217,7 @@ export class Coordination {
     const group = g.id;
     // Select the active revision ahead of any follow-ups queued on the same session.
     const assignment = this.db.prepare(`SELECT task,revision,state,execution,accepted,
-       (SELECT json_extract(r.payload,'$.status') FROM coord_messages r WHERE r.gid=a.gid
+       (SELECT ${messageField('r', 'status')} FROM coord_messages r WHERE r.gid=a.gid
          AND r.kind='report' AND r.task=a.task AND r.revision=a.revision ORDER BY r.seq DESC LIMIT 1) report
        FROM coord_messages a WHERE gid=? AND recipient=? AND kind='assignment'
        ORDER BY CASE WHEN state IN ('running','starting') THEN 0 WHEN state='queued' THEN 1 ELSE 2 END,
@@ -2237,7 +2238,7 @@ export class Coordination {
           const urgent = this.db
             .prepare(
               `SELECT 1 FROM coord_messages WHERE gid=? AND recipient=? AND state='queued'
-            AND (kind='outcome' OR (kind='report' AND json_extract(payload,'$.status') IN ('question','blocked'))) LIMIT 1`,
+            AND (kind='outcome' OR (kind='report' AND ${messageField('', 'status')} IN ('question','blocked'))) LIMIT 1`,
             )
             .get(g.id, member.thread);
           if (!urgent && Date.now() < head.enqueued + collectionMs) return;

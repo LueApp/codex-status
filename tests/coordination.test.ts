@@ -2980,3 +2980,53 @@ test('Dot cancellation targets a specific running worker and waits for operator 
     await f.close();
   }
 });
+
+test('Upgraded Dot dashboards and result replay tolerate plain-text assignments', async () => {
+  const f = await fixture(1, 2);
+  try {
+    await f.manage('pause');
+    const { grant, auth } = dotSetup(f);
+    const { project, group } = grant;
+    // Older installations added these indexes after coord_assignments. The
+    // resulting plan may evaluate a JSON predicate before filtering by kind.
+    f.server.store.db.exec(`
+      DROP INDEX coord_unfinished;
+      DROP INDEX coord_execution;
+      CREATE INDEX coord_unfinished ON coord_messages(gid,recipient,seq) WHERE state IN ('queued','starting','running');
+      CREATE INDEX coord_execution ON coord_messages(gid,execution);
+    `);
+    await f.call(f.A, ['submit', f.W.thread, 'REGRESSION', '1'], 'Plain text, not a JSON object.');
+    const request = {
+      project,
+      key: 'overview-regression',
+      op: 'submit',
+      brief: 'Check the dashboard',
+    };
+    const endpoint = '/api/coordination/dot';
+    const receipt = await f.post(endpoint, request, auth);
+    await f.restart();
+    const get = async (url: string) => f.server.app.inject({ url, headers: f.headers });
+    const snap = await get('/api/snapshot');
+    assert.equal(snap.statusCode, 200);
+    assert.equal(receipt.statusCode, 200);
+    assert.equal(snap.json().dot.approvals, 1);
+    const review = await get('/api/coordination?dot=' + group);
+    assert.equal(review.statusCode, 200);
+    assert.deepEqual(review.json().dot.stops, []);
+    assert.equal(review.json().dot.backlog.items[0].key, request.key);
+    assert.equal(review.json().dot.workers[0].task, 'REGRESSION');
+    const { StatusSource } = await import('../src/server/dot/status.js');
+    const source = new StatusSource(f.config.dbPath, group, project, grant);
+    try {
+      assert.deepEqual(source.status(undefined, 0, true, 0)?.results, []);
+      const cancel = await f.post(endpoint, { op: 'cancel', project, key: request.key }, auth);
+      assert.equal(cancel.statusCode, 200);
+      assert.equal(source.nextResult(0, source.position()!.last)?.data.status, 'cancelled');
+      assert.equal(source.next(0, source.position()!.last), undefined);
+    } finally {
+      source.close();
+    }
+  } finally {
+    await f.close();
+  }
+});

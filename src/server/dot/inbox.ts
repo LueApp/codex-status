@@ -1,3 +1,4 @@
+import { messageField } from '../coordination-payload.js';
 import { commitments, linkedTasks } from './ledger.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { configuredRedactor } from '../../collector/redact.js';
@@ -186,10 +187,10 @@ export class DotInbox {
     const rows = this.db
       .prepare(
         `SELECT DISTINCT d.task FROM coord_messages d JOIN coord_messages m ON m.gid=d.gid
-      AND m.key='dot:'||d.task AND CASE WHEN m.kind='dot' THEN json_extract(m.payload,'$.grant') END=? WHERE d.gid=? AND d.kind='dot-result'
-      AND json_extract(d.payload,'$.task')=? AND json_extract(d.payload,'$.revision')=?
+      AND m.kind='dot' AND m.key='dot:'||d.task AND ${messageField('m', 'grant')}=? WHERE d.gid=? AND d.kind='dot-result'
+      AND ${messageField('d', 'task')}=? AND ${messageField('d', 'revision')}=?
       AND NOT EXISTS(SELECT 1 FROM coord_messages f WHERE f.gid=d.gid AND f.kind='dot-result' AND f.task=d.task
-        AND json_extract(f.payload,'$.status') IN ('completed','failed','unknown','stopped','cancelled','needs-setup')) LIMIT 8`,
+        AND ${messageField('f', 'status')} IN ('completed','failed','unknown','stopped','cancelled','needs-setup')) LIMIT 8`,
       )
       .all(b.id, gid, task, revision);
     return rows.length ? rows.map((r) => String(r.task)) : undefined;
@@ -251,7 +252,7 @@ export class DotInbox {
        FROM coord_dot_stops s JOIN coord_messages d ON d.seq=s.request AND d.kind='dot'
        JOIN executions e ON e.id=s.execution AND json_extract(e.json,'$.status') IN ('starting','running')
        JOIN coord_messages a ON a.execution=e.id AND a.gid=d.gid AND a.kind IN ('assignment','dot')
-       WHERE d.gid=? AND CASE WHEN d.kind='dot' THEN json_extract(d.payload,'$.grant') END=?`,
+       WHERE d.gid=? AND ${messageField('d', 'grant')}=?`,
       )
       .all(b.group, b.id)
       .map((row) => ({
@@ -276,7 +277,7 @@ export class DotInbox {
        WHERE a.gid=? AND json_extract(e.json,'$.status') IN ('starting','running')
        AND (a.seq=? OR (a.kind='assignment' AND a.accepted=0 AND a.seq>? AND EXISTS(
          SELECT 1 FROM coord_messages r WHERE r.gid=a.gid AND r.kind='dot-result' AND r.task=?
-         AND json_extract(r.payload,'$.task')=a.task AND json_extract(r.payload,'$.revision')=a.revision)))`,
+         AND ${messageField('r', 'task')}=a.task AND ${messageField('r', 'revision')}=a.revision)))`,
       )
       .all(m.gid, m.seq, m.seq, m.task);
     if (candidates.length !== 1)
@@ -291,16 +292,16 @@ export class DotInbox {
     if (!b) return;
     const approvals = this.db
       .prepare(
-        "SELECT count(*) n FROM coord_messages WHERE gid=? AND kind='dot' AND state='approval' AND execution IS NULL AND CASE WHEN kind='dot' THEN json_extract(payload,'$.grant') END=?",
+        `SELECT count(*) n FROM coord_messages WHERE gid=? AND kind='dot' AND state='approval' AND execution IS NULL AND ${messageField('', 'grant')}=?`,
       )
       .get(b.group, b.id);
     // An ended lead run can still be waiting for a delegated worker.
     const latest = this.db
       .prepare(
-        `SELECT m.task AS key, CASE WHEN m.kind='dot-result' THEN json_extract(m.payload,'$.status')
+        `SELECT m.task AS key, CASE WHEN m.kind='dot-result' THEN ${messageField('m', 'status')}
         ELSE m.state END AS status
-       FROM coord_messages m JOIN coord_messages d ON d.gid=m.gid AND d.key='dot:'||m.task
-       WHERE m.gid=? AND m.kind IN ('dot','dot-result') AND CASE WHEN d.kind='dot' THEN json_extract(d.payload,'$.grant') END=?
+       FROM coord_messages m JOIN coord_messages d ON d.gid=m.gid AND d.kind='dot' AND d.key='dot:'||m.task
+       WHERE m.gid=? AND m.kind IN ('dot','dot-result') AND ${messageField('d', 'grant')}=?
        ORDER BY m.seq DESC LIMIT 1`,
       )
       .get(b.group, b.id) as DotOverview['latest'];
@@ -317,9 +318,9 @@ export class DotInbox {
     if (currentOnly && b?.group !== gid) return;
     const requests = this.db
       .prepare(
-        `SELECT seq,task AS key,state,json_extract(payload,'$.brief') AS brief,json_extract(payload,'$.followUpTo') AS followUpTo FROM coord_messages
+        `SELECT seq,task AS key,state,${messageField('', 'brief')} AS brief,${messageField('', 'followUpTo')} AS followUpTo FROM coord_messages
       WHERE gid=? AND kind='dot' AND state IN ('approval','queued') AND execution IS NULL
-      AND (? IS NULL OR CASE WHEN kind='dot' THEN json_extract(payload,'$.grant') END=?) ORDER BY seq LIMIT 10`,
+      AND (? IS NULL OR ${messageField('', 'grant')}=?) ORDER BY seq LIMIT 10`,
       )
       .all(gid, currentOnly ? b!.id : null, currentOnly ? b!.id : null) as {
       seq: number;
@@ -337,10 +338,10 @@ export class DotInbox {
         b?.group === gid
           ? (this.db
               .prepare(
-                `SELECT r.seq,r.task AS key,r.enqueued AS at,json_extract(r.payload,'$.status') AS status,
-          json_extract(r.payload,'$.text') AS text
-        FROM coord_messages r JOIN coord_messages d ON d.gid=r.gid AND d.key='dot:'||r.task
-        WHERE r.gid=? AND r.kind='dot-result' AND CASE WHEN d.kind='dot' THEN json_extract(d.payload,'$.grant') END=?
+                `SELECT r.seq,r.task AS key,r.enqueued AS at,${messageField('r', 'status')} AS status,
+          ${messageField('r', 'text')} AS text
+        FROM coord_messages r JOIN coord_messages d ON d.gid=r.gid AND d.kind='dot' AND d.key='dot:'||r.task
+        WHERE r.gid=? AND r.kind='dot-result' AND ${messageField('d', 'grant')}=?
         ORDER BY r.seq DESC LIMIT 5`,
               )
               .all(gid, b.id) as NonNullable<GroupView['dot']>['results'])
