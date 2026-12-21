@@ -58,7 +58,10 @@ export function coordinationRoutes(
   });
   app.get('/api/coordination', { preHandler: check }, async (req) => {
     if (Object.hasOwn(req.query as object, 'dot')) {
-      return service.dotReview(z.strictObject({ dot: z.uuid() }).parse(req.query).dot);
+      const q = z
+        .strictObject({ dot: z.uuid(), before: z.coerce.number().int().positive().optional() })
+        .parse(req.query);
+      return service.dotReview(q.dot, q.before);
     }
     if (z.object({ workspaces: z.literal('1').optional() }).parse(req.query).workspaces)
       return { workspaces: service.workspaceChoices() };

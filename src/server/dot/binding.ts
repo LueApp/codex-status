@@ -30,6 +30,7 @@ export const dotInput = z.discriminatedUnion('op', [
   }),
   z.strictObject({
     op: z.literal('submit'),
+    followUpTo: profileRef.optional(),
     project: profileRef,
     key: profileRef,
     brief: z
@@ -39,6 +40,7 @@ export const dotInput = z.discriminatedUnion('op', [
       .max(4000)
       .regex(/^[^\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]+$/u),
   }),
+  z.strictObject({ op: z.literal('cancel'), project: profileRef, key: profileRef }),
   z.strictObject({ op: z.literal('request'), project: profileRef, key: profileRef }),
   z.strictObject({ op: z.literal('check'), project: profileRef }),
 ]);

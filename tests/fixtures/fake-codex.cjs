@@ -442,6 +442,57 @@ if (args[0] === 'app-server') {
             dependencies: 'none',
             blockers: 'none',
           };
+          if (prompt.startsWith('FIXTURE_REPORT_GIT_')) {
+            const root = process.env.CODEX_STATUS_FIXTURE_COORD_ROOT;
+            if (
+              !root ||
+              !cwd.startsWith(join(root, 'scratch', 'codex-')) ||
+              sandbox !== 'workspace-write'
+            )
+              throw Error('Unexpected Git fixture target');
+            const git = (...args) =>
+              require('node:child_process')
+                .execFileSync(
+                  'git',
+                  [
+                    '-C',
+                    cwd,
+                    '-c',
+                    'user.name=Fixture',
+                    '-c',
+                    'user.email=fixture@localhost',
+                    '-c',
+                    'commit.gpgsign=false',
+                    '-c',
+                    'core.hooksPath=/dev/null',
+                    ...args,
+                  ],
+                  { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+                )
+                .trim();
+            const position = assignment.task;
+            if (position === 'INTEGRATE') {
+              if (assignment.requires.length !== 2) throw Error('Missing integration dependencies');
+              git('cherry-pick', 'refs/heads/fixture-left');
+              let conflict = false;
+              try {
+                git('cherry-pick', 'refs/heads/fixture-right');
+              } catch {
+                conflict = git('diff', '--name-only', '--diff-filter=U') === 'sample.txt';
+              }
+              if (!conflict) throw Error('Expected a real integration conflict');
+              fs.writeFileSync(join(cwd, 'sample.txt'), 'left + right');
+              git('add', 'sample.txt');
+              git('cherry-pick', '--continue');
+              report.tests = 'Resolved sample.txt conflict and retained both edits.';
+            } else if (position === 'LEFT' || position === 'RIGHT') {
+              fs.writeFileSync(join(cwd, 'sample.txt'), position.toLowerCase());
+              git('add', 'sample.txt');
+              git('commit', '-qm', position);
+              git('branch', 'fixture-' + position.toLowerCase());
+            } else throw Error('Unknown Git fixture role');
+            report.commit = git('rev-parse', 'HEAD');
+          }
           if (reportTool && !prompt.includes('codex_status_worker report tool'))
             throw Error('Missing tool guidance');
           const receipt = reportTool

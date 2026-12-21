@@ -1,5 +1,6 @@
 import { useId, useState } from 'react';
 import type { DotOverview, DotReview, SessionPermission } from '../shared/coordination.js';
+import { StopButton } from './StopButton.js';
 import { useApiClient } from './ApiContext.js';
 import { useCoordinationRead } from './useCoordinationRead.js';
 
@@ -18,6 +19,11 @@ const stateLabels: Record<string, string> = {
   'needs-report': 'Awaiting coordinator report',
   'needs-setup': 'Setup needed',
   unknown: 'Needs inspection',
+  question: 'Needs an answer',
+  result: 'Result ready',
+  ready: 'Ready for review',
+  accepted: 'Accepted',
+  cancelled: 'Cancelled',
 };
 function label(status: string) {
   return stateLabels[status] ?? status.charAt(0).toUpperCase() + status.slice(1);
@@ -37,11 +43,12 @@ export function DotOverviewCard({
   const id = useId();
   const [open, setOpen] = useState(false);
   const { project, approvals, latest } = summary;
+  const attention = approvals || summary.stops;
   const client = useApiClient();
   const unavailable = stale || !client.isAvailable();
   return (
     <section
-      className={'dot-overview' + (approvals ? ' dot-pending' : '')}
+      className={'dot-overview' + (attention ? ' dot-pending' : '')}
       aria-label={'Dot · ' + project + (machine ? ' on ' + machine : '')}
     >
       <div className="dot-strip">
@@ -51,6 +58,8 @@ export function DotOverviewCard({
           <div className="dot-status">
             {unavailable ? (
               'Updates unavailable'
+            ) : summary.stops ? (
+              summary.stops + ' stop requested'
             ) : approvals ? (
               approvals + ' awaiting approval'
             ) : latest ? (
@@ -63,7 +72,7 @@ export function DotOverviewCard({
           </div>
         </div>
         <button
-          className={approvals && !open ? 'primary-button' : 'browse-button'}
+          className={attention && !open ? 'primary-button' : 'browse-button'}
           aria-controls={id}
           aria-expanded={open && !unavailable}
           disabled={unavailable}
@@ -71,7 +80,7 @@ export function DotOverviewCard({
         >
           {open && !unavailable
             ? 'Close requests'
-            : approvals
+            : attention
               ? 'Review requests'
               : 'View requests'}
         </button>
@@ -86,8 +95,9 @@ export function DotOverviewCard({
 function Review({ summary, onDecision }: { summary: DotOverview; onDecision?: () => void }) {
   const { api } = useApiClient();
   const { group, project } = summary;
+  const [before, setBefore] = useState<number>();
   const { data, error, replace } = useCoordinationRead<DotReview>(
-    '/api/coordination?dot=' + encodeURIComponent(group),
+    '/api/coordination?dot=' + encodeURIComponent(group) + (before ? '&before=' + before : ''),
   );
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState('');
@@ -102,6 +112,7 @@ function Review({ summary, onDecision }: { summary: DotOverview; onDecision?: ()
           body: JSON.stringify({ group, seq, action, compact: true }),
         }),
       );
+      setBefore(undefined);
       onDecision?.();
     } catch (e) {
       setIssue((e as Error).message);
@@ -131,6 +142,23 @@ function Review({ summary, onDecision }: { summary: DotOverview; onDecision?: ()
         </p>
       )}
       <DotRequests view={data} busy={busy} decide={decide} />
+      {data.dot.backlog && (before || data.dot.backlog.nextBefore) && (
+        <div className="dot-actions">
+          {before && (
+            <button className="browse-button" onClick={() => setBefore(undefined)}>
+              Newest open requests
+            </button>
+          )}
+          {data.dot.backlog.nextBefore && (
+            <button
+              className="browse-button"
+              onClick={() => setBefore(data.dot?.backlog?.nextBefore ?? undefined)}
+            >
+              Older open requests
+            </button>
+          )}
+        </div>
+      )}
     </>
   );
 }
@@ -146,6 +174,16 @@ export function DotRequests({
 }) {
   const { dot, coordinatorFolder, coordinatorAccess } = view;
   if (!dot) return null;
+  // Only skip the second dialog for an ordinary, sandboxed, unpaused approval.
+  const standard =
+    !!dot.workers &&
+    dot.mode === 'review' &&
+    !view.paused &&
+    view.coordinatorAccess === 'workspace-write' &&
+    !!dot.permissions &&
+    Object.values(dot.permissions).every((p) => p.permission !== 'full-access' && !p.pending);
+  const pending =
+    dot.backlog?.items.filter((item) => !dot.requests.some((r) => r.key === item.key)) ?? [];
   return (
     <section className="dot-requests" aria-label="Dot requests">
       <h3>Dot · {dot.project ?? 'Disconnected'}</h3>
@@ -163,6 +201,20 @@ export function DotRequests({
             this project.
           </p>
         )}
+      {dot.stops?.map((s) => (
+        <div key={s.execution} className="dot-brief warning">
+          <p>
+            <strong>
+              Stop requested · <bdi>{s.key}</bdi>
+            </strong>
+            <br />
+            {s.target} is still active. Stopping preserves existing edits.
+          </p>
+          <div className="dot-actions">
+            <StopButton control={{ id: s.execution, stopping: s.stopping }} />
+          </div>
+        </div>
+      ))}
       {dot.requests.length > 0 && (
         <p>
           Coordinator folder <code>{coordinatorFolder}</code> ·{' '}
@@ -175,6 +227,11 @@ export function DotRequests({
             <bdi>{r.key}</bdi>
           </strong>{' '}
           · {label(r.state)}
+          {r.followUpTo && (
+            <p>
+              Follow-up to <bdi>{r.followUpTo}</bdi>
+            </p>
+          )}
           <pre dir="auto">{r.brief}</pre>
           <div className="dot-actions">
             {r.state === 'approval' && (
@@ -183,6 +240,7 @@ export function DotRequests({
                 disabled={busy || !dot.mode}
                 onClick={() => {
                   if (
+                    (standard && !r.followUpTo) ||
                     window.confirm(
                       'Send ' +
                         r.key +
@@ -208,6 +266,59 @@ export function DotRequests({
         </div>
       ))}
       {!dot.requests.length && <p>No requests awaiting approval or queued.</p>}
+      {!!dot.workers?.length && (
+        <div className="dot-roster">
+          <h4>Workers</h4>
+          {dot.workers.map((w) => (
+            <div key={w.session} className="dot-worker">
+              <div>
+                <strong>
+                  {label(w.role)} · {w.session.slice(-6)}
+                </strong>{' '}
+                · {permissionLabels[w.permission]}
+                {w.task && (
+                  <div>
+                    <bdi>{w.task}</bdi> · revision {w.revision}
+                  </div>
+                )}
+              </div>
+              <div>
+                <strong>{label(w.state)}</strong>
+                {w.queued > 0 && w.state !== 'queued' && ' · ' + w.queued + ' queued'}
+                {['running', 'starting', 'queued'].includes(w.state) && (
+                  <div>{w.eta ?? 'No current estimate'}</div>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {pending.length > 0 && (
+        <div className="dot-results">
+          <h4>Unfinished work</h4>
+          {pending.map((item) => (
+            <details key={item.seq}>
+              <summary>
+                <bdi>{item.key}</bdi> · {label(item.status)}
+              </summary>
+              {item.parent && (
+                <p>
+                  Follow-up to <bdi>{item.parent}</bdi>
+                </p>
+              )}
+              <p dir="auto">{item.brief}</p>
+              {item.checkpoint && (
+                <p>
+                  <strong>Saved decisions and next steps</strong>
+                  <br />
+                  {item.checkpoint}
+                </p>
+              )}
+              {item.decision && <p>{item.decision}</p>}
+            </details>
+          ))}
+        </div>
+      )}
       {!!dot.results?.length && (
         <div className="dot-results">
           <h4>Recent coordinator updates</h4>

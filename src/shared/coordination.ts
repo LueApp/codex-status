@@ -73,6 +73,10 @@ export const creationProfile = profileSchema
   .extend({
     role: creationRole,
     root: z.string().min(1).max(4000),
+    autoBase: z
+      .string()
+      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+      .optional(),
     bypass: z.literal(false),
   })
   .strict();
@@ -88,6 +92,8 @@ export const agentCommand = z.discriminatedUnion('op', [
       revision: ref.revision.optional(),
     })
     .refine((v) => (v.status === 'delegated' ? !!v.task && !!v.revision : !v.task && !v.revision)),
+  z.strictObject({ op: z.literal('dot-context'), key: profileRef.optional(), before: cursor }),
+  z.strictObject({ op: z.literal('dot-note'), key: profileRef, text: field }),
   z.strictObject({ op: z.literal('inspect'), offset: cursor }),
   z.strictObject({ op: z.literal('reports'), before: cursor, after: cursor }),
   z.strictObject({ op: z.literal('history'), before: cursor }),
@@ -104,12 +110,14 @@ export const agentCommand = z.discriminatedUnion('op', [
     name: z.string().trim().min(1).max(100),
     cwd: z.string().min(1).max(4000),
     profile: profileRef,
+    requires: z.array(z.strictObject(ref)).min(1).max(8).optional(),
     ...ref,
     text: instruction,
     reporting: z.enum(['substantial', 'routine']).optional(),
   }),
   z.strictObject({
     op: z.literal('submit'),
+    requires: z.array(z.strictObject(ref)).min(1).max(8).optional(),
     reporting: z.enum(['substantial', 'routine']).optional(),
     to: z.uuid(),
     ...ref,
@@ -156,6 +164,7 @@ export interface DotOverview {
   group: string;
   project: string;
   approvals: number;
+  stops?: number;
   latest?: { key: string; status: string };
 }
 export interface GroupView {
@@ -163,13 +172,37 @@ export interface GroupView {
     project?: string;
     mode?: 'review' | 'direct';
     permissions?: Record<string, PermissionInfo>;
-    requests: { seq: number; key: string; state: string; brief: string }[];
+    requests: { seq: number; key: string; state: string; brief: string; followUpTo?: string }[];
+    backlog?: {
+      items: {
+        seq: number;
+        key: string;
+        brief: string;
+        status: string;
+        parent?: string;
+        decision?: string;
+        checkpoint?: string;
+      }[];
+      nextBefore: number | null;
+    };
+    stops?: { key: string; seq: number; execution: string; stopping: boolean; target: string }[];
+    workers?: {
+      role: string;
+      session: string;
+      permission: SessionPermission;
+      task?: string;
+      revision?: number;
+      state: string;
+      queued: number;
+      eta?: string;
+    }[];
     results?: { seq: number; key: string; status: string; text: string; at: number }[];
   };
   groups?: { id: string; coordinator: string; title: string }[];
   profiles?: {
     ref: string;
     role: string;
+    autoBase?: string;
     root: string;
     model: string;
     sandbox: string;
@@ -237,7 +270,7 @@ export function coordinatorSetup(view: GroupView) {
     '"$coord" inspect',
     ...(view.profiles
       ? [
-          'Create-and-assign uses prepared absolute directories under approved profile roots. One managed writer per Git worktree. Use a stable creation key and "creation KEY" for status.',
+          'Create-and-assign uses prepared absolute directories under approved profile roots, or @new with an explicitly approved autoBase. One managed writer per Git worktree. Use a stable creation key and "creation KEY" for status.',
           'Approved profiles: ' + JSON.stringify(view.profiles ?? []),
           ...(view.dot?.project
             ? [

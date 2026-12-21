@@ -448,3 +448,74 @@ test('callback policy rejects plain HTTP, unrelated hosts and non-public address
   assert(isPublic('8.8.8.8'));
   assert(isPublic('2606:4700:4700::1111'));
 });
+
+test('Result watches refresh, expire without sending, and recover only for the same verified receiver', async (t) => {
+  const f = await fixture(t);
+  let clock = Date.now();
+  let tail = 2;
+  const source = {
+    project,
+    position: () => ({ last: tail, paused: false }),
+    nextResult: (after: number) =>
+      after < tail
+        ? { seq: after + 1, timestamp: '2026-01-01T00:00:00Z', data: { status: 'completed' } }
+        : undefined,
+  } as unknown as StatusSource;
+  const delivered: string[] = [];
+  const open = () =>
+    new Events(
+      source,
+      join(f.dir, 'results.sqlite'),
+      'issuer',
+      async (_, packet) => {
+        const data = JSON.parse(packet.body);
+        if (data.type === 'verification')
+          return { status: 200, body: JSON.stringify({ challenge: data.challenge }) };
+        delivered.push(data.eventId);
+        return { status: 200, body: '' };
+      },
+      () => clock,
+      () => {},
+      'status.request_updated',
+    );
+  let watch = open();
+  t.after(() => watch.close());
+  const sub = { ...start(), name: 'status.request_updated', ttlMs: 10000 };
+  const e = await watch.subscribe(sub);
+  assert.equal(Date.parse(e.refreshBefore), clock + 10000);
+  clock += 9000;
+  tail++;
+  const fresh = await watch.subscribe(sub);
+  assert.equal(fresh.id, e.id);
+  clock += 2000;
+  await watch.tick();
+  assert.equal(delivered.length, 1);
+  clock += 10000;
+  tail++;
+  await watch.tick();
+  assert.equal(watch.monitoring().active, false);
+  assert.equal(delivered.length, 1);
+  watch.close();
+  watch = open();
+  await watch.subscribe(sub);
+  await watch.tick();
+  await watch.tick();
+  assert.equal(new Set(delivered).size, 2);
+  clock += 20000;
+  tail++;
+  await watch.tick();
+  const changed = {
+    ...sub,
+    delivery: { ...sub.delivery, url: 'https://test.chatgpt.com/different' },
+  };
+  await watch.subscribe(changed);
+  await watch.tick();
+  assert.equal(delivered.length, 2);
+  clock += 20000;
+  tail++;
+  await watch.tick();
+  watch.unsubscribe({ ...changed, delivery: { mode: 'webhook', url: changed.delivery.url } });
+  await watch.subscribe(changed);
+  await watch.tick();
+  assert.equal(delivered.length, 2);
+});

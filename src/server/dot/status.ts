@@ -1,3 +1,4 @@
+import { commitments } from './ledger.js';
 import { sessionList } from './permissions.js';
 import { matchesTarget, type Grant } from './binding.js';
 import { DatabaseSync } from 'node:sqlite';
@@ -64,7 +65,13 @@ export class StatusSource {
     return this.binding?.mode === 'review';
   }
 
-  status(task?: string, offset = 0, includeSessions = false) {
+  status(
+    task?: string,
+    offset = 0,
+    includeSessions = false,
+    afterResult?: number,
+    beforeRequest?: number,
+  ) {
     this.db.exec('BEGIN');
     try {
       const group = this.position();
@@ -75,15 +82,48 @@ export class StatusSource {
         AND (? IS NULL OR a.task=?) ORDER BY a.seq DESC LIMIT ? OFFSET ?`,
         )
         .all(this.group, task ?? null, task ?? null, pageSize + 1, offset);
+      const pending =
+        this.binding && !task && !offset
+          ? commitments(this.db, this.binding, beforeRequest)
+          : undefined;
+      const results = [];
+      let resultCursor = afterResult ?? group.last;
+      if (this.binding && afterResult !== undefined) {
+        while (results.length < 10) {
+          const r = this.nextResult(resultCursor, group.last);
+          if (!r) break;
+          results.push({ seq: r.seq, ...r.data });
+          resultCursor = r.seq;
+        }
+      }
       return {
         project: this.project,
+        ...(this.binding
+          ? {
+              resultCursor,
+              ...(afterResult !== undefined
+                ? { results, moreResults: !!this.nextResult(resultCursor, group.last) }
+                : {}),
+            }
+          : {}),
+        ...(pending
+          ? {
+              open: pending.items.map(({ seq, key, status, parent }) => ({
+                seq,
+                key,
+                status,
+                parent,
+              })),
+              nextBefore: pending.nextBefore,
+            }
+          : {}),
         ...(this.binding && !task && !offset
           ? {
               requests: this.db
                 .prepare(
-                  "SELECT task AS key,state FROM coord_messages WHERE gid=? AND kind='dot' AND json_extract(payload,'$.project')=? ORDER BY seq DESC LIMIT 5",
+                  "SELECT task AS key,state FROM coord_messages WHERE gid=? AND kind='dot' AND CASE WHEN kind='dot' THEN json_extract(payload,'$.grant') END=? ORDER BY seq DESC LIMIT 5",
                 )
-                .all(this.group, this.project),
+                .all(this.group, this.binding.id),
             }
           : {}),
         ...(includeSessions && this.binding?.mode === 'review'
@@ -103,10 +143,10 @@ export class StatusSource {
       .prepare(
         `SELECT r.seq,r.task,r.enqueued,r.payload FROM coord_messages r
       JOIN coord_messages d ON d.gid=r.gid AND d.kind='dot' AND d.task=r.task
-      WHERE r.gid=? AND r.kind='dot-result' AND json_extract(d.payload,'$.project')=? AND r.seq>? AND r.seq<=?
+      WHERE r.gid=? AND r.kind='dot-result' AND CASE WHEN d.kind='dot' THEN json_extract(d.payload,'$.grant') END=? AND r.seq>? AND r.seq<=?
       ORDER BY r.seq LIMIT 1`,
       )
-      .get(this.group, this.project, after, through);
+      .get(this.group, this.binding?.id ?? null, after, through);
     if (!row) return;
     const note = z
       .object({ status: z.string().regex(/^[a-z-]{1,32}$/), text: z.string().max(1000) })

@@ -8,20 +8,22 @@ Use the absolute participant helper shown by the dashboard, from any directory.
   coordinate detail SEQUENCE
   coordinate profiles
   coordinate compact THREAD KEY
-  coordinate create KEY ROLE NAME ABSOLUTE_DIRECTORY PROFILE TASK REVISION [routine|substantial] < instruction.txt
+  coordinate create KEY ROLE NAME ABSOLUTE_DIRECTORY|@new PROFILE TASK REVISION [routine|substantial [REQUIRES_JSON]] < instruction.txt
   coordinate creation KEY
   coordinate repair KEY
   coordinate attempts KEY [before-attempt]
   coordinate reports [before-sequence | after SEQUENCE]
-  coordinate submit THREAD TASK REVISION [routine|substantial] < instruction.txt
+  coordinate submit THREAD TASK REVISION [routine|substantial [REQUIRES_JSON]] < instruction.txt
   coordinate steer THREAD EXECUTION TURN REQUEST_UUID < correction.txt
   coordinate report TASK REVISION < report.json
+  coordinate dot-context [KEY | before SEQUENCE]
+  coordinate dot-note KEY < decisions.txt
   coordinate dot-result KEY delegated TASK REVISION < note.txt
   coordinate dot-result KEY completed|blocked|question|failed < note.txt
 Only the coordinator can send a Dot result. Send a shareable note of at most 800 characters. No credentials or logs.
   coordinate cancel TASK REVISION
   coordinate accept TASK REVISION
-Create requires a group-approved worker or integration profile and a prepared absolute directory.
+Create requires an approved profile and a prepared absolute directory. Only profiles with autoBase allow @new. Append a JSON array of accepted task and revision pairs after reporting to gate dependent submit or create.
 Keep the same creation key on retry. A queued receipt has thread=null; creation KEY gives its current identity.
 Repair checks known pre-turn setup. Inspect uncertain allocation or work on the original machine.
 Compact waits for the recipient to become idle. Read its receipt sequence with detail.
@@ -42,17 +44,19 @@ async function run() {
     inspect: [0, 1],
     history: [0, 1],
     detail: [1],
-    create: [7, 8],
+    create: [7, 8, 9],
     creation: [1],
     repair: [1],
     attempts: [1, 2],
     profiles: [0],
     compact: [2],
     reports: [0, 1, 2],
-    submit: [3, 4],
+    submit: [3, 4, 5],
     steer: [4],
     report: [2],
     'dot-result': [2, 4],
+    'dot-note': [1],
+    'dot-context': [0, 1, 2],
     cancel: [2],
     accept: [2],
   };
@@ -81,6 +85,7 @@ async function run() {
       task: args[5],
       revision: Number(args[6]),
       reporting: args[7],
+      requires: args[8] ? JSON.parse(args[8]) : undefined,
     });
   if (op === 'submit')
     Object.assign(body, {
@@ -88,11 +93,18 @@ async function run() {
       task: args[1],
       revision: Number(args[2]),
       reporting: args[3],
+      requires: args[4] ? JSON.parse(args[4]) : undefined,
     });
   if (op === 'steer')
     Object.assign(body, { to: args[0], execution: args[1], turn: args[2], key: args[3] });
   if (['report', 'cancel', 'accept'].includes(op))
     Object.assign(body, { task: args[0], revision: Number(args[1]) });
+  if (op === 'dot-context' || op === 'dot-note') {
+    if (args.length === 2) {
+      if (args[0] !== 'before') throw Error('Use before SEQUENCE.');
+      body.before = Number(args[1]);
+    } else if (args.length) body.key = args[0];
+  }
   if (op === 'dot-result')
     Object.assign(body, {
       key: args[0],
@@ -100,7 +112,7 @@ async function run() {
       task: args[2],
       revision: args[3] === undefined ? undefined : Number(args[3]),
     });
-  if (['submit', 'steer', 'report', 'create', 'dot-result'].includes(op)) {
+  if (['submit', 'steer', 'report', 'create', 'dot-result', 'dot-note'].includes(op)) {
     const chunks = [];
     let size = 0;
     for await (const chunk of process.stdin) {

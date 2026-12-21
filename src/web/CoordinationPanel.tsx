@@ -769,6 +769,12 @@ export function CoordinationPanel({
               {view.profiles.map((p) => (
                 <p key={p.ref}>
                   <code>{p.ref}</code> · {p.role} · {p.model} · {p.sandbox} · {p.root}
+                  {p.autoBase && (
+                    <>
+                      {' '}
+                      · Automatic checkout at <code>{p.autoBase}</code>
+                    </>
+                  )}
                 </p>
               ))}
             </details>

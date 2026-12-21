@@ -60,14 +60,19 @@ The private service setting `DB_PATH` points to the dashboard’s recorded event
 
 ## Connect one Dot project
 
-On 0.31.0 or later, follow the [private Dot connection guide](dot-mcp.md). The default route sends each brief to **Overview → Manage enrollment** for review before queuing. An enrolled lead can publish an explicit shareable note. Only the note and compact task metadata are intended for the private connection. Keep logs, credentials and local paths out of notes.
+Follow the [private Dot connection guide](dot-mcp.md). In 0.34.0 the default route sends each brief to **Overview → Review requests** for review before queuing. An enrolled lead can publish an explicit shareable note. Only the note and compact task metadata are intended for the private connection. Keep logs, credentials and local paths out of notes.
 
 ```sh
+"$coord" dot-context
+"$coord" dot-context REQUEST_KEY
+"$coord" dot-note REQUEST_KEY < decisions.txt
 "$coord" dot-result REQUEST_KEY delegated TASK 1 < note.txt
 "$coord" dot-result REQUEST_KEY completed < result.txt
 ```
 
-Use a short note up to 800 characters. Other result states are `blocked`, `question` and `failed`. Each delegation links an assignment to the request key. Later return batches carry the linked keys. On a network-isolated lead, use the equivalent `dot_result` tool when advertised. Worker creation profiles may explicitly select `"reportTransport": "stdio"` to provide a task-bound reporting tool on this App Server. A failed probe withholds the turn.
+After a restart or compaction, list outstanding keys with `dot-context`, then load the specific brief, latest decision and linked revisions by key. Use `dot-context before SEQUENCE` with the returned nextBefore for older entries. Save the current decisions and remaining checks together. Each `dot-note` replaces the previous private checkpoint. Only the coordinator can write these notes. Keep sensitive data out of them.
+
+Use a short shareable result up to 800 characters. Other result states are `blocked`, `question` and `failed`. Each delegation links an assignment to the request key. Later return batches carry the linked keys. On a network-isolated lead, use the equivalent `dot_result` tool when advertised. Worker creation profiles may explicitly select `"reportTransport": "stdio"` to provide a task-bound reporting tool on this App Server. A failed probe withholds the turn.
 
 ## Local helper
 
@@ -170,6 +175,12 @@ The operator configures grants in `<absolute SPOOL_PATH>.creation-profiles.json`
 ```
 
 Use the group from **Copy session A setup**. A profile for integration uses role `integration`. Each request names its profile explicitly. A group without grants can adopt existing conversations. Grants are read again before allocation and before the first turn. Prepare an existing physical directory beneath the approved root. A writable profile requires the Git worktree top level inside that root. Paths through aliases and subdirectories reserve the same worktree. Separate linked worktrees have separate roots. Close independent terminals using a managed worktree. The registry can check service-managed writers and monitored launcher claims.
+
+On 0.34.0, automatic preparation is optional. For a trusted connected Git project with a physical `worktrees` folder under the coordinator root, the local operator can run `node "$bridge" profiles --auto-base FULL_COMMIT_ID` using the [installed bridge](dot-mcp.md). Inspect the selected commit and profile before confirming. Existing profiles stay unchanged. This grants the coordinator permission to start new worker and integration sessions, which can consume plan usage. Leave profiles unconfigured to use only existing workers.
+
+With an approved `workspace-write` profile that pins `autoBase`, A can use `@new` for the directory. The service prepares a detached worktree from that commit. It rechecks the worktree before launch. Review and retain the resulting work before removing the worktree. Existing profiles without that grant still require a prepared directory.
+
+A can declare up to eight required revisions on submit or create. For example, append `substantial '[{"task":"PARSER","revision":1}]'` after the revision argument. Each prerequisite must be the current accepted and ended revision when submitted and when dispatched. A superseded prerequisite holds dispatch for review. The integration worker must still combine changes, resolve any conflicts and report checks. The service never merges branches on its own.
 
 **Create and assign** with a short task brief and document references. This example uses a preapproved profile and an already prepared worker directory.
 

@@ -40,7 +40,7 @@ const config = files.extend({ target });
 const help = `Codex Status Dot · one private project
   prepare --project NAME --cwd ABSOLUTE_DIRECTORY [--client ABSOLUTE_TUNNEL_BINARY] [--replace-draft]
   status
-  profiles [--effort LEVEL --tier fast|default]
+  profiles [--effort LEVEL --tier fast|default] [--auto-base FULL_COMMIT_ID]
   connect [--trust-private-tunnel]
   stop
   start
@@ -169,6 +169,7 @@ async function main() {
       'replace-draft': { type: 'boolean' },
       effort: { type: 'string' },
       tier: { type: 'string' },
+      'auto-base': { type: 'string' },
       project: { type: 'string' },
       cwd: { type: 'string' },
       client: { type: 'string' },
@@ -182,7 +183,7 @@ async function main() {
   }
   if (
     extra ||
-    (cmd !== 'profiles' && (v.effort || v.tier)) ||
+    (cmd !== 'profiles' && (v.effort || v.tier || v['auto-base'])) ||
     (cmd !== 'connect' && v['trust-private-tunnel']) ||
     (cmd !== 'prepare' && (v.project || v.cwd || v.client || v['replace-draft']))
   )
@@ -308,6 +309,7 @@ async function main() {
       throw Error('Use a prepared physical worktrees directory under the project.');
     const settings = {
       root: folder,
+      autoBase: v['auto-base'],
       model: profile.model,
       reasoningEffort: v.effort ?? profile.reasoningEffort,
       serviceTier: v.tier ?? profile.serviceTier,
@@ -335,6 +337,13 @@ async function main() {
       settings.serviceTier ?? 'model default',
       '· workspace write, no bypass, scoped report tool',
     );
+    if (settings.autoBase)
+      console.log(
+        'Permit automatic isolated worktree creation from pinned commit',
+        settings.autoBase,
+        'in',
+        b.cwd,
+      );
     const confirm = 'APPROVE ' + b.project;
     if (ask('Type ' + confirm + ' to write new profiles, or press enter to skip: ') !== confirm)
       return;
@@ -392,7 +401,7 @@ async function main() {
       console.log(
         'All callers can immediately run arbitrary instructions with the coordinator permissions. Use only a dedicated private tunnel you alone control.',
       );
-    else console.log('Review each new brief in Overview → Manage enrollment before it can run.');
+    else console.log('Review each new brief in Overview → Review requests before it can run.');
     const confirmation = mode === 'direct' ? 'TRUST ' + b.project : 'CONNECT ' + b.project;
     if (ask('Type ' + confirmation + ' to continue: ') !== confirmation) return;
     const tunnel = tunnelId.parse(ask('Tunnel ID (hidden): ', true));

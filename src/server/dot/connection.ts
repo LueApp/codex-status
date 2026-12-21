@@ -1,4 +1,5 @@
 import type { Post } from './webhook.js';
+import { setTimeout as delay } from 'node:timers/promises';
 import { randomBytes } from 'node:crypto';
 import { existsSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -24,7 +25,11 @@ export function localCall(port: number, key: string) {
     try {
       response = await fetch('http://127.0.0.1:' + port + '/api/coordination/dot', {
         method: 'POST',
-        headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' },
+        headers: {
+          authorization: 'Bearer ' + key,
+          'content-type': 'application/json',
+          connection: 'close',
+        },
         body: JSON.stringify(input),
         redirect: 'error',
         signal: AbortSignal.timeout(8000),
@@ -71,7 +76,24 @@ export async function openBridge(paths: Paths, grant: Grant, serviceKey: string,
   };
   if (!valid()) throw Error('Dot grant unavailable.');
   const call = localCall(paths.port, serviceKey);
-  await call({ op: 'check', project: grant.project });
+  // At login systemd can start both services before the dashboard starts listening.
+  // Retry only the read-only readiness probe, never a submission or decision.
+  for (let n = 0; ; n++) {
+    try {
+      await call({ op: 'check', project: grant.project });
+      break;
+    } catch (error) {
+      if (
+        n >= 4 ||
+        !(error instanceof RpcError) ||
+        error.code !== -32000 ||
+        !error.message.startsWith('Service unreachable.') ||
+        !valid()
+      )
+        throw error;
+      await delay(250 * 2 ** n);
+    }
+  }
   const source = new StatusSource(paths.dashboard, grant.group, grant.project, grant);
   if (!source.position()) throw Error('Coordinator unavailable.');
   const owner = hash(grant.group, grant.project, grant.id, serviceKey);

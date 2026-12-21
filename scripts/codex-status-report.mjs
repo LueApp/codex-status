@@ -33,6 +33,21 @@ function tool(name, description, fields, readOnlyHint, encode) {
 }
 tool('probe', 'Verify the scoped connection.', {}, true, () => [['probe']]);
 if (lead) {
+  const requestKey = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/);
+  tool(
+    'dot_context',
+    'Recover one original brief, decisions and assignments, or list open commitments. Use nextBefore to page.',
+    { key: requestKey.optional(), before: z.int().positive().optional() },
+    true,
+    (a) => [['dot-context', ...(a.key ? [a.key] : a.before ? ['before', String(a.before)] : [])]],
+  );
+  tool(
+    'dot_note',
+    'Save a concise replacement checkpoint of requirements, decisions and remaining work for this request. No secrets.',
+    { key: requestKey, text: field },
+    false,
+    (a) => [['dot-note', a.key], a.text],
+  );
   tool(
     'inspect',
     'Read compact enrolled recipients and holds. Use nextOffset for more.',
@@ -40,17 +55,69 @@ if (lead) {
     true,
     (a) => [['inspect', String(a.offset ?? 0)]],
   );
+  const requires = z.array(z.strictObject(ref)).min(1).max(8).optional();
+  tool('profiles', 'List approved profiles. Creation requires autoBase.', {}, true, () => [
+    ['profiles'],
+  ]);
+  tool(
+    'creation',
+    'Reconcile the same creation key before any retry.',
+    { key: requestKey },
+    true,
+    (a) => [['creation', a.key]],
+  );
+  tool(
+    'create',
+    'Only for a defined responsibility with no suitable existing owner. Use a listed autoBase profile and one stable key. Never duplicate an uncertain request.',
+    {
+      key: requestKey,
+      role: z.enum(['worker', 'integration']),
+      name: z.string().trim().min(1).max(100),
+      profile: requestKey,
+      ...ref,
+      requires,
+      text: z.string().trim().min(1).max(12000),
+      reporting: z.enum(['routine', 'substantial']).optional(),
+    },
+    false,
+    (a) => [
+      [
+        'create',
+        a.key,
+        a.role,
+        a.name,
+        '@new',
+        a.profile,
+        a.task,
+        String(a.revision),
+        a.reporting ?? 'substantial',
+        ...(a.requires ? [JSON.stringify(a.requires)] : []),
+      ],
+      a.text,
+    ],
+  );
   tool(
     'submit',
     'Delegate to one enrolled worker. Reuse identical input for retries. Then link the task with dot_result.',
     {
       to: z.uuid(),
+      requires,
       ...ref,
       text: z.string().trim().min(1).max(12000),
       reporting: z.enum(['routine', 'substantial']).optional(),
     },
     false,
-    (a) => [['submit', a.to, a.task, String(a.revision), a.reporting ?? 'substantial'], a.text],
+    (a) => [
+      [
+        'submit',
+        a.to,
+        a.task,
+        String(a.revision),
+        a.reporting ?? 'substantial',
+        ...(a.requires ? [JSON.stringify(a.requires)] : []),
+      ],
+      a.text,
+    ],
   );
   tool('accept', 'Accept a checked current revision with evidence.', ref, false, (a) => [
     ['accept', a.task, String(a.revision)],

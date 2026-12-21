@@ -245,12 +245,21 @@ test(
     const coordinator = async () => (await snapshot()).find((t) => t.threadId === f.A.thread)!;
     try {
       const [a, w, i] = f.ids;
+      const { grant } = dotSetup(f);
+      const workers = async () =>
+        (
+          await f.server.app.inject({
+            url: '/api/coordination?dot=' + grant.group,
+            headers: f.headers,
+          })
+        ).json().dot.workers;
       await f.manage('pause');
       spool.enqueue(taskId(w), { kind: 'progress', text: 'Time remaining: 9 hours' });
       await f.call(f.A, ['submit', w, 'FEATURE', '1'], 'WAIT_FOR_STOP feature');
       await f.call(f.A, ['submit', i, 'INTEGRATE', '1'], 'WAIT_FOR_STOP integration');
       const queued = await coordinator();
       assert.equal(queued.reportTiming?.queued, 2);
+      assert.equal((await workers())[0].eta, undefined);
       assert.equal(queued.reportTiming.earliest, 0);
       const roster = await snapshot();
       assert.deepEqual(
@@ -319,6 +328,9 @@ test(
       progress(w, 'about 5–10 minutes');
       progress(i, 'roughly 8–15 minutes, depending on checks');
       const live = (await coordinator()).reportTiming!;
+      const rows = await workers();
+      assert.match(rows[0].eta, /5–10 min/, JSON.stringify(rows));
+      assert.match(rows[1].eta, /8–15 min/);
       assert.deepEqual(live, {
         pending: 2,
         queued: 0,
@@ -342,6 +354,9 @@ test(
       );
       await f.call(f.A, ['submit', w, 'FEATURE', '2'], 'queued follow-up');
       assert.equal((await coordinator()).reportTiming?.queued, 1);
+      const queuedBehind = (await workers())[0];
+      assert.equal(queuedBehind.revision, 1);
+      assert.equal(queuedBehind.queued, 1);
       await f.call(f.A, ['cancel', 'FEATURE', '2']);
       progress(w, 'unknown — next checkpoint in 1 min');
       assert.equal((await coordinator()).reportTiming?.missing, 1);
@@ -349,6 +364,9 @@ test(
       const incomplete = (await coordinator()).reportTiming!;
       assert.equal(incomplete.blocked, 1);
       assert.equal(incomplete.missing, 1);
+      const waiting = await workers();
+      assert.equal(waiting[1].state, 'awaiting input');
+      assert.equal(waiting[0].eta, undefined);
       await f.call(
         f.W,
         ['report', 'FEATURE', '1'],
@@ -1064,7 +1082,8 @@ test('economy sample for a six-report burst', async () => {
     assert.ok(Buffer.byteLength(JSON.stringify(receipt)) < 512);
     assert.equal((await f.call(f.A, ['detail', String(receipt.seq)])).payload, body);
     assert.ok(!calls[0].params.input[0].text.includes('codex_status_plan'));
-    assert.ok(Buffer.byteLength(calls[0].params.input[0].text) < 4096);
+    assert.ok(Buffer.byteLength(calls[0].params.input[0].text) < 2300);
+    assert.ok(!calls[0].params.input[0].text.includes('"blockers":"none"'));
     const reports = (await f.call(f.A, ['reports', 'after', String(receipt.seq)])).messages;
     assert.equal(reports.length, 6);
     assert.equal(
@@ -2025,6 +2044,7 @@ test('Dot submits one private brief through MCP, reviewed by A with one slot, a 
         'request_session_permission',
         'get_project_request',
         'submit_project_task',
+        'cancel_project_task',
       ],
     );
     assert.equal(tools[3].annotations.readOnlyHint, false);
@@ -2253,6 +2273,8 @@ test('Dot submits one private brief through MCP, reviewed by A with one slot, a 
       await expect(overview.locator('.dot-status')).toContainText('Completed');
       await overview.locator('summary').filter({ hasText: 'Completed' }).click({ timeout: 10000 });
       await expect(overview).toContainText(status.result.text);
+      await expect(overview.locator('.dot-worker')).toContainText('DOT-EDIT');
+      await expect(overview.locator('.dot-worker')).toContainText('Accepted');
       await expect(overview.getByRole('button', { name: 'Approve and queue' })).toHaveCount(0);
     }
     assert.equal(f.rec(status.execution)?.sessionId, f.A.thread);
@@ -2312,6 +2334,7 @@ test('Dot submits one private brief through MCP, reviewed by A with one slot, a 
         const card = phone.getByRole('region', { name: 'Dot · ' + project + ' on fixture' });
         await card.getByRole('button', { name: 'Review requests' }).click({ timeout: 10000 });
         await expect(card).toContainText('LAB-002-r1');
+        await expect(card.locator('.dot-worker')).toContainText('DOT-EDIT');
         await card.locator('summary').filter({ hasText: 'Completed' }).click();
         await expect(card).toContainText(status.result.text);
         await expect(card.getByRole('button', { name: 'Approve permission' })).toHaveCount(0);
@@ -2574,6 +2597,386 @@ test('scoped stdio reporting gates a new writable worker and binds each subseque
       2,
     );
   } finally {
+    await f.close();
+  }
+});
+
+test('Dot ordinary brief, retries, cancellation, clarification and recovery stay scoped across restarts', async () => {
+  const f = await fixture(1, 2);
+  const { grant, paths, key, auth, state } = dotSetup(f);
+  let bridge: Awaited<ReturnType<typeof openBridge>> | undefined;
+  const { group, project } = grant;
+  const observed: any[] = [];
+  let offline = true;
+  const open = () =>
+    openBridge(paths, grant, key, async (_, packet) => {
+      const data = JSON.parse(packet.body);
+      if (data.type === 'verification')
+        return { status: 200, body: JSON.stringify({ challenge: data.challenge }) };
+      observed.push(data);
+      return { status: offline ? 503 : 200, body: '' };
+    });
+  async function rpc(method: string, params: object) {
+    const response = await fetch(bridge!.address + '/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-internal-auth': readFileSync(join(bridge!.work, 'header.key'), 'utf8'),
+      },
+      body: JSON.stringify({ id: randomUUID(), jsonrpc: '2.0', method, params }),
+    });
+    return response.json();
+  }
+  async function call(name: string, args: object = {}) {
+    const r = await rpc('tools/call', { name, arguments: args });
+    return r.error ? r : JSON.parse(r.result.content[0].text);
+  }
+  const submit = (brief: string, extra: object = {}) =>
+    call('submit_project_task', { brief, ...extra });
+  const cancel = (key: string) => call('cancel_project_task', { key });
+  const poll = (key: string) => call('get_project_request', { key });
+  const dashboard = async () =>
+    (
+      await f.server.app.inject({ url: '/api/coordination?dot=' + group, headers: f.headers })
+    ).json().dot;
+  const approve = async (seq: number) =>
+    assert.equal(
+      (await f.post('/api/coordination/dot-decision', { group, seq, action: 'approve' }))
+        .statusCode,
+      200,
+    );
+  const sub = {
+    name: 'status.request_updated',
+    arguments: { project },
+    delivery: {
+      mode: 'webhook',
+      url: 'https://test.chatgpt.com/results',
+      secret: 'whsec_' + randomBytes(32).toString('base64'),
+    },
+  };
+  try {
+    await f.manage('pause');
+    bridge = await open();
+    const schema = (await rpc('tools/list', {})).result.tools;
+    assert.deepEqual(
+      schema.find((x: any) => x.name === 'submit_project_task').inputSchema.required,
+      ['brief'],
+    );
+    const before = await call('get_project_status');
+    assert.equal(before.monitoring.active, false);
+    assert.ok((await submit('test', { project: 'other' })).error);
+    const start = await submit('Add a test for negative samples.');
+    assert.equal(start.project, project);
+    assert.match(start.key, /^req-[a-f0-9]{24}$/);
+    assert.deepEqual(await submit(' Add a test for negative samples. '), start);
+    assert.equal((await cancel(start.key)).result.status, 'cancelled');
+    assert.equal((await cancel(start.key)).state, 'cancelled');
+    assert.equal((await submit('Add a test for negative samples.')).state, 'cancelled');
+    await assert.rejects(f.call(f.W, ['dot-context']), /Coordinator access/);
+    const original = await submit('Test only in this repository.');
+    assert.ok((await submit('Change it.', { followUpTo: original.key })).error);
+    assert.equal((await call('get_project_status')).open.length, 1);
+    await approve(original.seq);
+    const withdrawn = await submit('A queued test');
+    await approve(withdrawn.seq);
+    assert.equal((await cancel(withdrawn.key)).state, 'cancelled');
+    assert.equal(f.events().filter((m) => m.execution).length, 0);
+    const subscription = (await rpc('events/subscribe', sub)).result;
+    assert.ok(subscription.id);
+    assert.equal((await poll(original.key)).monitoring.active, true);
+    await f.manage('resume');
+    await until(() => f.event(original.key, 1, 'dot')?.state === 'ended', 'original request');
+    assert.ok((await cancel(original.key)).error);
+    await f.call(f.A, ['dot-note', original.key], 'Use only synthetic traces. Awaiting input.');
+    await f.call(f.A, ['dot-result', original.key, 'question'], 'Which samples?');
+    await until(() => observed.length > 0, 'delivery interrupted');
+    await bridge.close();
+    bridge = undefined;
+    await f.restart();
+    offline = false;
+    bridge = await open();
+    await until(
+      () => observed.length > 1 && observed.some((x) => x.data.status === 'question'),
+      'callback recovered',
+    );
+    assert.equal(observed[0].eventId, observed[1].eventId);
+    assert.equal((await rpc('events/subscribe', sub)).result.id, subscription.id);
+    const context = await f.call(f.A, ['dot-context', original.key]);
+    assert.equal(context.checkpoint, 'Use only synthetic traces. Awaiting input.');
+    assert.equal(context.decision, 'Which samples?');
+    const board = await dashboard();
+    assert.equal(board.backlog.items[0].key, original.key);
+    assert.equal(board.backlog.items[0].status, 'question');
+    assert.equal(board.workers.length, 1);
+    assert.equal(board.workers[0].state, 'idle');
+    const reply = await submit('Use [-2,-8,-3].', { followUpTo: original.key });
+    assert.equal(reply.followUpTo, original.key);
+    assert.equal(reply.state, 'approval');
+    assert.equal((await submit('Use [-2,-8,-3].', { followUpTo: original.key })).seq, reply.seq);
+    assert.ok((await submit('changed', { key: reply.key, followUpTo: original.key })).error);
+    await approve(reply.seq);
+    await until(() => f.event(reply.key, 1, 'dot')?.state === 'ended', 'clarification');
+    const prompt = JSON.parse(String(f.event(reply.key, 1, 'dot')!.launch)).prompt;
+    assert.match(prompt, /Use only synthetic traces/);
+    assert.match(prompt, /Which samples/);
+    await f.call(f.A, ['dot-result', reply.key, 'blocked'], 'Waiting for a fixture.');
+    assert.equal((await poll(reply.key)).result.status, 'blocked');
+    await f.call(f.A, ['dot-result', reply.key, 'failed'], 'Fixture unavailable.');
+    await until(() => observed.some((x) => x.data.status === 'failed'), 'failure event');
+    assert.ok(observed.some((x) => x.data.status === 'blocked'));
+    const history = await call('get_project_status', { afterResult: before.resultCursor });
+    assert.ok(history.results.some((r: any) => r.status === 'failed'));
+    assert.ok(!JSON.stringify(history).includes('Use only synthetic'));
+    assert.ok(!JSON.stringify(history).includes('Test only in this repository.'));
+    assert.deepEqual(
+      (await call('get_project_status', { afterResult: history.resultCursor })).results,
+      [],
+    );
+    // Seed older ended turns without running ten more workers. A newer page must
+    // never hide the unanswered question or replay private briefs over MCP.
+    await f.manage('pause');
+    const archived = f.server.store.db.prepare(`INSERT INTO coord_messages
+      (gid,key,kind,task,revision,sender,recipient,returnTo,payload,state,enqueued)
+      VALUES(?,?,'dot',?,1,'dot',?,?,?,'ended',?)`);
+    for (let n = 0; n < 10; n++) {
+      const key = 'backlog-' + n;
+      archived.run(
+        group,
+        'dot:' + key,
+        key,
+        grant.coordinator,
+        grant.coordinator,
+        JSON.stringify({ grant: grant.id, project, brief: 'Private archived brief ' + n }),
+        Date.now(),
+      );
+    }
+    const newest = await call('get_project_status');
+    assert.equal(newest.open.length, 10);
+    assert.ok(newest.nextBefore);
+    assert.ok(!JSON.stringify(newest).includes('Private archived brief'));
+    const older = await call('get_project_status', { beforeRequest: newest.nextBefore });
+    assert.deepEqual(
+      older.open.map((row: any) => row.key),
+      [reply.key, original.key],
+    );
+    assert.equal(older.nextBefore, null);
+    const dashboardPage = await f.server.app.inject({
+      url: '/api/coordination?dot=' + group + '&before=' + newest.nextBefore,
+      headers: f.headers,
+    });
+    assert.deepEqual(
+      dashboardPage.json().dot.backlog.items.map((item: any) => item.key),
+      [reply.key, original.key],
+    );
+    assert.equal(dashboardPage.json().dot.backlog.items[1].checkpoint, context.checkpoint);
+    const earlier = await f.call(f.A, ['dot-context', 'before', String(newest.nextBefore)]);
+    assert.deepEqual(
+      earlier.items.map((item: any) => item.key),
+      [reply.key, original.key],
+    );
+    const replacement = { ...grant, id: randomUUID() };
+    writeFileSync(join(state, 'grant.json'), JSON.stringify(replacement));
+    assert.equal(
+      (await f.post('/api/coordination/dot', { op: 'request', project, key: original.key }, auth))
+        .statusCode,
+      409,
+    );
+    assert.deepEqual((await dashboard()).backlog.items, []);
+  } finally {
+    await bridge?.close();
+    await f.close();
+  }
+});
+
+test('Approved automatic worktrees isolate two writers and gate real Git conflict integration on accepted dependencies', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const f = await fixture(3, 1);
+  try {
+    await f.manage('pause');
+    const repo = f.A.profile.cwd;
+    const git = (...args: string[]) =>
+      execFileSync(
+        'git',
+        [
+          '-C',
+          repo,
+          '-c',
+          'user.name=Fixture',
+          '-c',
+          'user.email=fixture@localhost',
+          '-c',
+          'commit.gpgsign=false',
+          '-c',
+          'core.hooksPath=/dev/null',
+          ...args,
+        ],
+        { encoding: 'utf8' },
+      ).trim();
+    git('init', '-q', '-b', 'main');
+    writeFileSync(join(repo, 'sample.txt'), 'base');
+    git('add', 'sample.txt');
+    git('commit', '-qm', 'base');
+    const autoBase = git('rev-parse', 'HEAD');
+    writeFileSync(join(repo, 'sample.txt'), 'dirty lead');
+    const root = join(f.dir, 'scratch');
+    mkdirSync(root);
+    const profile = {
+      root,
+      model: 'fixture-model',
+      reasoningEffort: 'high',
+      serviceTier: 'fast',
+      sandbox: 'workspace-write',
+      bypass: false,
+      skipGitRepoCheck: false,
+      reportTransport: 'stdio',
+    };
+    writeFileSync(
+      f.config.execution.spoolPath + '.creation-profiles.json',
+      JSON.stringify({
+        [f.view.group!]: {
+          manual: { ...profile, role: 'worker' },
+          writer: { ...profile, role: 'worker', autoBase },
+          merge: { ...profile, role: 'integration', autoBase },
+        },
+      }),
+    );
+    const deps = JSON.stringify([
+      { task: 'LEFT', revision: 1 },
+      { task: 'RIGHT', revision: 1 },
+    ]);
+    const create = (
+      task: string,
+      profile = task === 'INTEGRATE' ? 'merge' : 'writer',
+      requirements?: string,
+    ) =>
+      f.call(
+        f.A,
+        [
+          'create',
+          'req-' + task,
+          task === 'INTEGRATE' ? 'integration' : 'worker',
+          task,
+          '@new',
+          profile,
+          task,
+          '1',
+          'routine',
+          ...(requirements ? [requirements] : []),
+        ],
+        'FIXTURE_REPORT_GIT_' + task,
+      );
+    await assert.rejects(create('LEFT', 'manual'), /automatic worktree/);
+    await assert.rejects(create('INTEGRATE', 'merge', deps), /Dependency/);
+    const left = await create('LEFT'),
+      right = await create('RIGHT');
+    assert.deepEqual(await create('LEFT'), left);
+    const cwd = (task: string) => JSON.parse(String(f.event(task)!.launch)).cwd as string;
+    assert.notEqual(cwd('LEFT'), cwd('RIGHT'));
+    assert.equal(readFileSync(join(cwd('LEFT'), 'sample.txt'), 'utf8'), 'base');
+    assert.equal(git('worktree', 'list', '--porcelain').match(/^worktree /gm)?.length, 3);
+    await f.restart();
+    await f.manage('resume');
+    await until(
+      () =>
+        ['LEFT', 'RIGHT'].every((t) => f.event(t)?.state === 'ended' && f.event(t, 1, 'report')),
+      'parallel workers',
+    );
+    assert.notEqual(f.rec(left.execution)?.sessionId, f.rec(right.execution)?.sessionId);
+    await f.call(f.A, ['accept', 'LEFT', '1']);
+    await assert.rejects(create('INTEGRATE', 'merge', deps), /Dependency RIGHT/);
+    await f.call(f.A, ['accept', 'RIGHT', '1']);
+    const integration = await create('INTEGRATE', 'merge', deps);
+    await until(
+      () => f.event('INTEGRATE', 1, 'report') && f.event('INTEGRATE')?.state === 'ended',
+      'conflict integration',
+    );
+    assert.ok(f.rec(integration.execution)?.turnStarted);
+    assert.match(
+      String(f.event('INTEGRATE', 1, 'report')?.payload),
+      /Resolved sample.txt conflict/,
+    );
+    assert.equal(readFileSync(join(cwd('INTEGRATE'), 'sample.txt'), 'utf8'), 'left + right');
+    assert.equal(readFileSync(join(repo, 'sample.txt'), 'utf8'), 'dirty lead');
+    assert.equal(git('rev-parse', 'HEAD'), autoBase);
+    await f.call(f.A, ['accept', 'INTEGRATE', '1']);
+    await f.manage('pause');
+    const target = f.rec(integration.execution)!.sessionId!;
+    await f.call(f.A, ['submit', target, 'FOLLOW', '1', 'routine', deps], 'FIXTURE_REPORT');
+    await f.call(f.A, ['submit', f.rec(left.execution)!.sessionId!, 'LEFT', '2'], 'FIXTURE_REPORT');
+    await f.manage('resume');
+    await until(
+      () => f.event('FOLLOW')?.state === 'needs-setup',
+      'superseded prerequisite withheld',
+    );
+    assert.equal(f.event('FOLLOW')?.execution, null);
+  } finally {
+    await f.close();
+  }
+});
+
+test('Dot cancellation targets a specific running worker and waits for operator Stop', async () => {
+  const f = await fixture(2, 2);
+  let browser: import('@playwright/test').Browser | undefined;
+  let panel: import('@playwright/test').Locator | undefined;
+  try {
+    const { grant, auth } = dotSetup(f);
+    const { project, group } = grant;
+    const key = 'stop-live';
+    const send = (op: string, extra: object = {}) =>
+      f.post('/api/coordination/dot', { project, key, op, ...extra }, auth);
+    const board = async () =>
+      (
+        await f.server.app.inject({ url: '/api/coordination?dot=' + group, headers: f.headers })
+      ).json().dot;
+    const { seq } = (await send('submit', { brief: 'Check a fixture.' })).json();
+    if (process.env.CODEX_STATUS_DOT_BROWSER === '1') {
+      const { chromium, expect } = await import('@playwright/test');
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+      await page.goto(f.port);
+      await page.getByLabel('Dashboard password').fill(f.config.viewerPassword);
+      await page.getByRole('button', { name: 'Open dashboard' }).click();
+      const overview = page.getByRole('region', { name: 'Dot · ' + project });
+      await overview.getByRole('button', { name: 'Review requests' }).click({ timeout: 10000 });
+      panel = page.getByRole('region', { name: 'Dot requests' });
+      // Playwright dismisses unexpected dialogs. A low-risk approval must work in one click.
+      await panel.getByRole('button', { name: 'Approve and queue' }).click();
+      await expect(panel).toContainText('Unfinished work');
+    } else {
+      assert.equal(
+        (await f.post('/api/coordination/dot-decision', { group, seq, action: 'approve' }))
+          .statusCode,
+        200,
+      );
+    }
+    await until(() => f.event(key, 1, 'dot')?.state === 'ended', 'first lead turn');
+    await f.call(f.A, ['submit', f.W.thread, 'HOLD', '1'], 'WAIT_FOR_STOP fixture');
+    await f.call(f.A, ['dot-result', key, 'delegated', 'HOLD', '1'], 'Checking.');
+    const id = await until(() => {
+      const id = String(f.event('HOLD')?.execution);
+      return f.rec(id)?.turnStarted && id;
+    }, 'running worker');
+    const requested = (await send('cancel')).json();
+    assert.equal(requested.stopRequest, 'awaiting-dashboard-stop');
+    assert.deepEqual((await send('cancel')).json(), requested);
+    assert.equal((await board()).stops[0].execution, id);
+    assert.equal(f.rec(id)?.status, 'running');
+    assert.ok(!f.rec(id)?.stopRequested);
+    assert.equal((await f.post('/api/executions/' + id + '/stop', {}, auth)).statusCode, 401);
+    await f.manage('pause');
+    if (panel) {
+      const { expect } = await import('@playwright/test');
+      await expect(panel).toContainText('HOLD r1', { timeout: 10000 });
+      await panel.getByRole('button', { name: 'Stop', exact: true }).click();
+      await f.ended(id);
+      await expect(panel.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0, {
+        timeout: 10000,
+      });
+    } else await f.stop(id);
+    assert.equal((await board()).stops.length, 0);
+    assert.equal((await send('request')).json().stopRequest, undefined);
+  } finally {
+    await browser?.close();
     await f.close();
   }
 });

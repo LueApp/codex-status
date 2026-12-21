@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   approvedProfiles,
+  isolatedCheckout,
   containsDirectory,
   physicalDirectory,
   writerRoot,
@@ -35,7 +36,11 @@ import {
   type PermissionDecision,
   type Profile,
 } from '../shared/coordination.js';
-import { reportDuration, type ReportTiming } from '../shared/time-remaining.js';
+import {
+  formatRemainingRange,
+  reportDuration,
+  type ReportTiming,
+} from '../shared/time-remaining.js';
 import type { Task } from '../shared/events.js';
 import { Executions, ExecutionCapacityError, ExecutionSessionConflictError } from './execution.js';
 import type { Store } from './store.js';
@@ -137,6 +142,10 @@ export class Coordination {
       CREATE INDEX IF NOT EXISTS coord_assignments ON coord_messages(gid,task,revision,kind);
       CREATE INDEX IF NOT EXISTS coord_dot_recent ON coord_messages(gid,seq) WHERE kind IN ('dot','dot-result');
       CREATE INDEX IF NOT EXISTS coord_dot_waiting ON coord_messages(gid,state) WHERE kind='dot' AND execution IS NULL;
+      CREATE TABLE IF NOT EXISTS coord_dependencies(assignment INTEGER PRIMARY KEY,requirements TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS coord_dot_stops(request INTEGER PRIMARY KEY, execution TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS coord_dot_notes(request INTEGER PRIMARY KEY, note TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS coord_dot_result_key ON coord_messages(gid,task,seq) WHERE kind='dot-result';
       CREATE TABLE IF NOT EXISTS coord_dot_permissions(
         seq INTEGER PRIMARY KEY, gid TEXT NOT NULL, grantId TEXT NOT NULL, thread TEXT NOT NULL, session TEXT NOT NULL,
         key TEXT, version INTEGER NOT NULL, permission TEXT NOT NULL, state TEXT NOT NULL,
@@ -1163,7 +1172,7 @@ export class Coordination {
       Message | undefined;
   }
   dotRequest(token: string, input: DotInput) {
-    if (input.op !== 'submit' && input.op !== 'permission') return this.dot.call(token, input);
+    if (input.op === 'check' || input.op === 'request') return this.dot.call(token, input);
     const result = this.transaction(() => this.dot.call(token, input));
     this.store.changed();
     return result;
@@ -1200,10 +1209,83 @@ export class Coordination {
   dotOverview() {
     return this.dot.overview();
   }
-  dotReview(group: string): DotReview {
+  private workerOverview(
+    g: Group,
+    permissions: NonNullable<NonNullable<GroupView['dot']>['permissions']>,
+  ) {
+    const group = g.id;
+    // Select the active revision ahead of any follow-ups queued on the same session.
+    const assignment = this.db.prepare(`SELECT task,revision,state,execution,accepted,
+       (SELECT json_extract(r.payload,'$.status') FROM coord_messages r WHERE r.gid=a.gid
+         AND r.kind='report' AND r.task=a.task AND r.revision=a.revision ORDER BY r.seq DESC LIMIT 1) report
+       FROM coord_messages a WHERE gid=? AND recipient=? AND kind='assignment'
+       ORDER BY CASE WHEN state IN ('running','starting') THEN 0 WHEN state='queued' THEN 1 ELSE 2 END,
+        CASE WHEN state='queued' THEN seq ELSE -seq END LIMIT 1`);
+    const queued = this.db.prepare(
+      "SELECT count(*) n FROM coord_messages WHERE gid=? AND recipient=? AND kind='assignment' AND state='queued' AND NOT EXISTS(SELECT 1 FROM executions e WHERE e.id=coord_messages.execution)",
+    );
+    return this.members(g)
+      .filter((m) => m.role !== 'coordinator' && permissions[m.thread])
+      .map((m) => {
+        const info = permissions[m.thread];
+        const a = assignment.get(group, m.thread);
+        const run = a?.execution ? this.execution(String(a.execution)) : null;
+        const t = run && run.taskId && this.store.task(run.taskId);
+        const actual =
+          run && (a?.state === 'queued' || inFlight(String(a?.state))) ? run.status : a?.state;
+        let state = String(a?.accepted ? 'accepted' : (a?.report ?? actual ?? 'idle'));
+        let eta: string | undefined;
+        if (
+          run &&
+          t &&
+          !a?.report &&
+          !a?.accepted &&
+          inFlight(state) &&
+          run.status === 'running' &&
+          run.turnStarted &&
+          run.sessionId === m.thread &&
+          t.threadId === m.thread &&
+          this.localTask(t) &&
+          !t.endedAt &&
+          t.runStartedAt &&
+          t.runStartedAt >= run.createdAt
+        ) {
+          if (
+            t.status === 'needs_input' ||
+            t.replyQuestion ||
+            this.runs.taskControls(t.id)?.questionControl?.blocking
+          )
+            state = 'awaiting input';
+          else if (
+            t.status === 'running' &&
+            t.timeRemainingAt &&
+            t.timeRemainingAt >= t.runStartedAt &&
+            t.timeRemaining
+          ) {
+            const d = reportDuration(t.timeRemaining);
+            const start = Date.parse(t.timeRemainingAt),
+              now = Date.now();
+            if (d && start + d.high > now)
+              eta = formatRemainingRange(start + d.low, start + d.high, now);
+          }
+        }
+        return {
+          role: m.role,
+          session: info.session,
+          permission: info.permission,
+          state,
+          eta,
+          task: a ? String(a.task) : undefined,
+          revision: a ? Number(a.revision) : undefined,
+          queued: Number(queued.get(group, m.thread)?.n),
+        };
+      });
+  }
+  dotReview(group: string, before?: number): DotReview {
     const g = this.group(group);
-    const dot = this.dot.view(group, true);
+    const dot = this.dot.view(group, true, before);
     if (!g || !dot) throw new CoordinationError('Dot project changed. Refresh Overview.');
+    if (dot.permissions) dot.workers = this.workerOverview(g, dot.permissions);
     const profile: Profile = JSON.parse(this.member(g, g.coordinator).profile);
     return {
       group,
@@ -1278,6 +1360,12 @@ export class Coordination {
     }
     if (cmd.op !== 'report' && actor.role !== 'coordinator')
       throw new CoordinationError('Coordinator access required.', 403);
+    if (cmd.op === 'dot-context') return this.dot.context(g.id, cmd.key, cmd.before);
+    if (cmd.op === 'dot-note') {
+      const saved = this.transaction(() => this.dot.checkpoint(g.id, cmd.key, cmd.text));
+      this.store.changed();
+      return saved;
+    }
     if (cmd.op === 'dot-result') {
       const result = this.transaction(() => this.dot.reply(g.id, cmd));
       this.store.changed();
@@ -1351,6 +1439,8 @@ export class Coordination {
         if (
           assignment.recipient !== target.thread ||
           assignment.payload !== cmd.text ||
+          JSON.stringify(this.dependencies(assignment.seq)) !==
+            JSON.stringify(cmd.requires ?? []) ||
           (assignment.reporting ?? 'substantial') !== (cmd.reporting ?? 'substantial')
         )
           throw new CoordinationError(
@@ -1362,19 +1452,23 @@ export class Coordination {
         throw new CoordinationError('Use the next consecutive revision for this logical task.');
       return this.transaction(() => {
         this.retireRoutine(g, cmd.task, cmd.revision - 1);
-        return receipt(
-          this.add(
-            g,
-            key,
-            'assignment',
-            cmd.task,
-            cmd.revision,
-            actor.thread,
-            target.thread,
-            cmd.text,
-            cmd.reporting,
-          ),
+        this.checkDependencies(g, cmd.task, cmd.requires);
+        const created = this.add(
+          g,
+          key,
+          'assignment',
+          cmd.task,
+          cmd.revision,
+          actor.thread,
+          target.thread,
+          cmd.text,
+          cmd.reporting,
         );
+        if (cmd.requires)
+          this.db
+            .prepare('INSERT INTO coord_dependencies VALUES(?,?)')
+            .run(created.seq, JSON.stringify(cmd.requires));
+        return receipt(created);
       });
     }
     if (!assignment) throw new CoordinationError('No such assignment revision.', 404);
@@ -1526,12 +1620,58 @@ export class Coordination {
       throw new CoordinationError('Repair requires a known thread held before the first turn.');
     return this.creationReceipt(this.creation(g, key)!);
   }
-  private creationSettings(g: Group, cmd: Extract<AgentCommand, { op: 'create' }>) {
+  private dependencies(seq: number): { task: string; revision: number }[] {
+    const row = this.db
+      .prepare('SELECT requirements FROM coord_dependencies WHERE assignment=?')
+      .get(seq);
+    return row ? JSON.parse(String(row.requirements)) : [];
+  }
+  private checkDependencies(
+    g: Group,
+    task: string,
+    required: { task: string; revision: number }[] = [],
+  ) {
+    for (const r of required) {
+      const latest = this.db
+        .prepare(
+          "SELECT revision,accepted,state FROM coord_messages WHERE gid=? AND task=? AND kind='assignment' ORDER BY revision DESC LIMIT 1",
+        )
+        .get(g.id, r.task);
+      if (
+        r.task === task ||
+        latest?.revision !== r.revision ||
+        !latest.accepted ||
+        latest.state !== 'ended'
+      )
+        throw new CoordinationError(
+          'Dependency ' + r.task + ' r' + r.revision + ' must be current, ended and accepted.',
+        );
+    }
+  }
+  private creationSettings(
+    g: Group,
+    cmd: Extract<AgentCommand, { op: 'create' }>,
+    prepare = false,
+  ) {
     const approved = approvedProfiles(this.config.spoolPath, g.id)[cmd.profile];
     if (!approved || approved.role !== cmd.role)
       throw new CoordinationError('No approved profile for this group and role.', 403);
-    const cwd = physicalDirectory(cmd.cwd);
     const root = physicalDirectory(approved.root);
+    if (
+      cmd.cwd === '@new' &&
+      (!approved.autoBase || approved.sandbox !== 'workspace-write' || root !== approved.root)
+    )
+      throw new CoordinationError('No approved automatic worktree for this profile.', 403);
+    const cwd =
+      cmd.cwd === '@new'
+        ? isolatedCheckout(
+            JSON.parse(this.member(g, g.coordinator).profile).cwd,
+            root,
+            approved.autoBase!,
+            hash(g.id + ':' + cmd.key).slice(0, 32),
+            prepare,
+          )
+        : physicalDirectory(cmd.cwd);
     if (root !== approved.root || !containsDirectory(root, cwd))
       throw new CoordinationError('Directory outside the approved physical root.', 403);
     const profile = profileSchema.parse({ ...approved, cwd });
@@ -1542,6 +1682,7 @@ export class Coordination {
   }
   private validateCreation(g: Group, c: Creation) {
     const cmd = JSON.parse(c.input);
+    this.checkDependencies(g, cmd.task, cmd.requires);
     const { profile, writer } = this.creationSettings(g, cmd);
     if (JSON.stringify(profile) !== c.profile || writer !== c.root)
       throw new CoordinationError(
@@ -1550,6 +1691,7 @@ export class Coordination {
     this.checkWriter(profile, c.seq, c.thread ?? '', true);
   }
   private assignmentPrompt(g: Group, m: Message) {
+    const requires = this.dependencies(m.seq);
     return (
       m.payload +
       '\n\nCoordination assignment ' +
@@ -1557,6 +1699,7 @@ export class Coordination {
         group: g.id,
         task: m.task,
         revision: m.revision,
+        ...(requires.length ? { requires } : {}),
         from: m.sender,
         returnTo: g.coordinator,
         ...(m.recipient ? { to: m.recipient } : {}),
@@ -1568,7 +1711,8 @@ export class Coordination {
     // Fixed property order from the parsed schema. Normalize the directory and default mode.
     const prior = this.creation(g, cmd.key);
     const stored = prior && JSON.parse(prior.input);
-    const cwd = stored?.cwd === cmd.cwd ? cmd.cwd : physicalDirectory(cmd.cwd);
+    const cwd =
+      cmd.cwd === '@new' || stored?.cwd === cmd.cwd ? cmd.cwd : physicalDirectory(cmd.cwd);
     const normalized = { ...cmd, cwd, reporting: cmd.reporting ?? 'substantial' };
     const input = JSON.stringify(normalized);
     if (prior) {
@@ -1577,7 +1721,17 @@ export class Coordination {
       return this.creationReceipt(prior);
     }
     if (!this.config.enabled) throw new CoordinationError('Execution disabled.');
-    const { profile, writer } = this.creationSettings(g, normalized);
+    this.checkDependencies(g, cmd.task, cmd.requires);
+    if (this.members(g).length + this.pendingCount(g.id) >= maxParticipants)
+      throw new CoordinationError('Group limit of 32 participants reached.');
+    const previous = this.db
+      .prepare(
+        "SELECT max(revision) r FROM coord_messages WHERE gid=? AND task=? AND kind='assignment'",
+      )
+      .get(g.id, cmd.task);
+    if (cmd.revision !== Number(previous?.r ?? 0) + 1)
+      throw new CoordinationError('Initial task revision already reserved or out of sequence.');
+    const { profile, writer } = this.creationSettings(g, normalized, true);
     this.transaction(() => {
       if (this.members(g).length + this.pendingCount(g.id) >= maxParticipants)
         throw new CoordinationError('Group limit of 32 participants reached.');
@@ -1601,6 +1755,10 @@ export class Coordination {
         cmd.text,
         normalized.reporting,
       );
+      if (cmd.requires)
+        this.db
+          .prepare('INSERT INTO coord_dependencies VALUES(?,?)')
+          .run(m.seq, JSON.stringify(cmd.requires));
       const launch = executionSchema.parse({
         ...profile,
         id: randomUUID(),
@@ -1667,7 +1825,7 @@ export class Coordination {
         },
         role: JSON.parse(c.input).role,
         workerReport:
-          JSON.parse(c.profile).reportTransport === 'stdio'
+          JSON.parse(c.profile).reportTransport === 'stdio' || this.dot.useTools(g.id)
             ? { task: m.task, revision: m.revision }
             : undefined,
         reporting: m.reporting ?? 'substantial',
@@ -1949,6 +2107,7 @@ export class Coordination {
   }
   private returnBatch(g: Group, rows: Message[]) {
     const batch: Message[] = [];
+    const mentioned = new Set<string>();
     let prompt =
       'Review these worker returns. Readiness is a claim. Acceptance belongs to the current revision.';
     for (const m of rows) {
@@ -1966,6 +2125,13 @@ export class Coordination {
         )
         .get(g.id, m.task);
       const links = this.dot.links(g.id, m.task, m.revision);
+      const fresh = links?.filter((k) => !mentioned.has(k));
+      const body = JSON.parse(m.payload);
+      if (m.kind === 'report') {
+        // Keep the original report in history. Drop only explicit placeholders on delivery.
+        for (const field of ['branch', 'commit', 'dependencies', 'blockers'])
+          if (body[field] === null || body[field] === 'none') delete body[field];
+      }
       const line = JSON.stringify({
         seq: m.seq,
         kind: m.kind,
@@ -1976,16 +2142,23 @@ export class Coordination {
         accepted: !!assignment?.accepted,
         from: m.sender,
         dotRequests: links,
-        ...(links
+        commitments: fresh?.length
+          ? fresh
+              .slice(0, 2)
+              .map((key) => this.dot.reminder(g.id, key))
+              .filter(Boolean)
+          : undefined,
+        ...(links && !mentioned.size
           ? {
               reply: this.dot.useTools(g.id)
-                ? 'Send a shareable dot_result for each current request. Use completed, blocked, question or failed with evidence. For further assignments link task and revision with delegated. Never send secrets, logs or private paths.'
+                ? 'Check dot_context if truncated. Send a shareable dot_result for each current request. Use completed, blocked, question or failed with evidence. For further assignments link task and revision with delegated. Never send secrets, logs or private paths.'
                 : 'For current requests, send a concise shareable note on stdin via dot-result KEY completed|blocked|question|failed. Link any new assignments with dot-result KEY delegated TASK REVISION.',
             }
           : {}),
-        body: JSON.parse(m.payload),
+        body,
       });
       if (Buffer.byteLength(prompt) + 1 + Buffer.byteLength(line) > returnBudget) break;
+      links?.forEach((k) => mentioned.add(k));
       batch.push(m);
       prompt += '\n' + line;
     }
@@ -2034,6 +2207,8 @@ export class Coordination {
         this.unknown(member.thread)
       )
         throw new Deferred();
+      if (head.kind === 'assignment')
+        this.checkDependencies(g, head.task, this.dependencies(head.seq));
       if (head.kind !== 'compaction') {
         const currentVersion = this.dot.settings(member)?.version ?? null;
         if (head.dotPermission !== currentVersion || (override?.version ?? null) !== currentVersion)

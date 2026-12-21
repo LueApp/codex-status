@@ -703,7 +703,7 @@ export async function runActive(options: {
     if (helper && reportingTool) {
       await reportingTool.bind(rpc, helper);
       userInput += reportingTool.lead
-        ? '\nUse only codex_status_lead tools for coordination, without shell commands or files. Use inspect for missing recipient IDs, submit to delegate, accept after verification and dot_result for each shareable note. Use enrolled workers only. If no suitable owner exists, report blocked.'
+        ? '\nUse only codex_status_lead tools for coordination, without shell commands or files. Use inspect for missing recipient IDs, submit to delegate, accept after verification and dot_result for each shareable note. Reuse an enrolled owner. Only if needed, use profiles and create with an approved automatic base. Otherwise report blocked. Use requires for dependent work.'
         : '\nYour scoped helper is the codex_status_worker report tool, already bound to this task and revision. Use it before ending. No shell or network setup.';
     } else if (helper) {
       const issue = await checkHelper(rpc, helper, cwd, thread);
