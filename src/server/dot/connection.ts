@@ -1,0 +1,180 @@
+import type { Post } from './webhook.js';
+import { randomBytes } from 'node:crypto';
+import { existsSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { z } from 'zod';
+import { activeGrant, digest, privatePath, type Grant, type DotInput } from './binding.js';
+import { Events, hash, RpcError, updates } from './events.js';
+import { adapter } from './server.js';
+import { StatusSource } from './status.js';
+
+export const files = z.strictObject({
+  dashboard: z.string().startsWith('/'),
+  spool: z.string().startsWith('/'),
+  port: z.int().min(1).max(65535),
+  client: z.string().startsWith('/'),
+});
+export type Paths = z.infer<typeof files>;
+
+export function localCall(port: number, key: string) {
+  return async (input: DotInput) => {
+    let response: Response;
+    try {
+      response = await fetch('http://127.0.0.1:' + port + '/api/coordination/dot', {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' },
+        body: JSON.stringify(input),
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch {
+      throw new RpcError(-32000, 'Service unreachable. Check the original key before retrying.');
+    }
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new RpcError(
+        -32000,
+        [400, 403, 404, 409].includes(response.status) && typeof body?.error === 'string'
+          ? body.error
+          : 'Local service unavailable. Check the original request key.',
+      );
+    }
+    return response.json();
+  };
+}
+
+export function clientConfig(url: string, keyFile: string) {
+  return JSON.stringify({
+    config_version: 1,
+    mcp: {
+      server_urls: [{ channel: 'main', url: url + '/mcp' }],
+      oauth_discovery: 'disabled',
+      extra_headers: { 'X-Internal-Auth': 'file:' + keyFile },
+      discovery_extra_headers: { 'X-Internal-Auth': 'file:' + keyFile },
+    },
+  });
+}
+
+export async function openBridge(paths: Paths, grant: Grant, serviceKey: string, send?: Post) {
+  const state = paths.spool + '.dot';
+  const valid = () => {
+    const live = activeGrant(paths.spool);
+    return (
+      !!live &&
+      live.id === grant.id &&
+      live.tokenHash === digest(serviceKey) &&
+      live.group === grant.group &&
+      live.project === grant.project
+    );
+  };
+  if (!valid()) throw Error('Dot grant unavailable.');
+  const call = localCall(paths.port, serviceKey);
+  await call({ op: 'check', project: grant.project });
+  const source = new StatusSource(paths.dashboard, grant.group, grant.project, grant);
+  if (!source.position()) throw Error('Coordinator unavailable.');
+  const owner = hash(grant.group, grant.project, grant.id, serviceKey);
+  const watch = (result: boolean) => {
+    const path = join(state, result ? 'results.sqlite' : 'attention.sqlite');
+    if (!existsSync(path)) writeFileSync(path, '', { mode: 0o600, flag: 'wx' });
+    privatePath(path);
+    return new Events(
+      source,
+      path,
+      owner,
+      send,
+      undefined,
+      undefined,
+      result ? updates : undefined,
+    );
+  };
+  const events = watch(false),
+    results = watch(true);
+  const auth = randomBytes(32).toString('base64url');
+  const app = adapter(source, auth, events, { call, valid, updates: results });
+  const work = mkdtempSync(join(state, 'runtime-' + process.pid + '-'));
+  const keyFile = join(work, 'header.key'),
+    config = join(work, 'client.yaml');
+  writeFileSync(keyFile, auth, { mode: 0o600, flag: 'wx' });
+  const address = await app.listen({ host: '127.0.0.1', port: 0 });
+  writeFileSync(config, clientConfig(address, keyFile), { mode: 0o600, flag: 'wx' });
+  let pending: Promise<void> | undefined;
+  const timer = setInterval(() => {
+    if (!pending && valid())
+      pending = Promise.allSettled([events.tick(), results.tick()])
+        .then((items) => {
+          if (items.some((r) => r.status === 'rejected'))
+            console.warn('Dot event source unavailable.');
+        })
+        .finally(() => {
+          pending = undefined;
+        });
+  }, 2000);
+  return {
+    address,
+    config,
+    work,
+    async close() {
+      clearInterval(timer);
+      await app.close();
+      await pending;
+      events.close();
+      results.close();
+      source.close();
+      rmSync(work, { recursive: true, force: true });
+    },
+  };
+}
+
+export async function runTunnel(
+  paths: Paths,
+  grant: Grant,
+  serviceKey: string,
+  tunnel: string,
+  secretPath: string,
+) {
+  const bridge = await openBridge(paths, grant, serviceKey);
+  // Delegate only the ephemeral MCP header. Never forward the environment of the dashboard.
+  const child = spawn(
+    paths.client,
+    [
+      'run',
+      '--config',
+      bridge.config,
+      '--control-plane.api-key',
+      'file:' + secretPath,
+      '--health.listen-addr',
+      '127.0.0.1:0',
+      '--health.url-file',
+      join(bridge.work, 'health'),
+    ],
+    {
+      env: {
+        PATH: '/usr/bin:/bin',
+        HOME: bridge.work,
+        CONTROL_PLANE_TUNNEL_ID: tunnel,
+        ...Object.fromEntries(
+          Object.entries(process.env).filter(([k]) => /^(https?_proxy|no_proxy)$/i.test(k)),
+        ),
+      },
+      stdio: 'ignore',
+    },
+  );
+  let stopping = false;
+  const stop = () => {
+    stopping = true;
+    child.kill('SIGTERM');
+  };
+  process.once('SIGTERM', stop);
+  process.once('SIGINT', stop);
+  try {
+    await once(child, 'exit');
+    if (!stopping)
+      throw Error(
+        'Tunnel client stopped. Verify the restricted key, network and tunnel association.',
+      );
+  } finally {
+    await bridge.close();
+  }
+}

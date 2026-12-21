@@ -1,0 +1,446 @@
+import { creationProfile } from '../../shared/coordination.js';
+import { approvedProfiles, physicalDirectory } from '../coordination-workspace.js';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+  accessSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+  readdirSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { join, dirname, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { parseArgs, parseEnv } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
+import { z } from 'zod';
+import { activeGrant, digest, grant, privatePath, resolveTarget, target } from './binding.js';
+import { files, localCall, runTunnel } from './connection.js';
+
+process.umask(0o077);
+const home = homedir();
+const root = join(home, '.config/codex-status'),
+  dir = join(root, 'dot');
+const configFile = join(dir, 'project.json'),
+  secretFile = join(dir, 'tunnel.key'),
+  tunnelFile = join(dir, 'tunnel.id'),
+  serviceFile = join(dir, 'service.key');
+const unit = 'codex-status-dot.service',
+  unitFile = join(home, '.config/systemd/user', unit);
+const marker = '# Managed by Codex Status Dot';
+const installed = join(home, '.local/lib/codex-status');
+const cli = join(installed, 'dist/server/dot/cli.js');
+const config = files.extend({ target });
+const help = `Codex Status Dot · one private project
+  prepare --project NAME --cwd ABSOLUTE_DIRECTORY [--client ABSOLUTE_TUNNEL_BINARY] [--replace-draft]
+  status
+  profiles [--effort LEVEL --tier fast|default]
+  connect [--trust-private-tunnel]
+  stop
+  start
+  disconnect
+Connect prompts on your terminal. Never paste credentials into chat. By default the dashboard operator approves each brief.
+The optional trust mode gives every caller of this private tunnel direct access to the saved coordinator's permissions.
+Stop suspends connectivity. Disconnect also withdraws the grant and deletes the local tunnel credentials.
+Neither action stops already running work. Use the dashboard to pause dispatch or stop a running task.`;
+const tunnelId = z
+  .string()
+  .trim()
+  .regex(/^tunnel_[A-Za-z0-9_-]{2,180}$/);
+function store(path: string, value: string) {
+  const tmp = path + '.' + randomUUID();
+  writeFileSync(tmp, value, { mode: 0o600, flag: 'wx' });
+  renameSync(tmp, path);
+}
+function read(path: string) {
+  privatePath(path);
+  return readFileSync(path, 'utf8').trim();
+}
+function ensure(path: string) {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  privatePath(path, true);
+}
+function onTarget(paths: z.infer<typeof files>, project: string, cwd: string) {
+  const db = new DatabaseSync(paths.dashboard, { readOnly: true, timeout: 2000 });
+  try {
+    return resolveTarget(db, project, cwd);
+  } finally {
+    db.close();
+  }
+}
+function control(...args: string[]) {
+  execFileSync('/usr/bin/systemctl', ['--user', ...args], { stdio: 'ignore' });
+}
+function active() {
+  return spawnSync('/usr/bin/systemctl', ['--user', 'is-active', '--quiet', unit]).status === 0;
+}
+function checkUnit() {
+  if (existsSync(unitFile) && !readFileSync(unitFile, 'utf8').startsWith(marker + '\n'))
+    throw Error('Another user service occupies the Dot unit name.');
+}
+function installUnit() {
+  checkUnit();
+  mkdirSync(dirname(unitFile), { recursive: true, mode: 0o700 });
+  const quote = (s: string) =>
+    '"' +
+    s.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('%', '%%').replaceAll('$', '$$') +
+    '"';
+  store(
+    unitFile,
+    [
+      marker,
+      '[Unit]',
+      'Description=Codex Status private Dot connection',
+      'Wants=codex-status.service',
+      'After=codex-status.service',
+      'PartOf=codex-status.service',
+      'StartLimitIntervalSec=300',
+      'StartLimitBurst=8',
+      '[Service]',
+      'Type=exec',
+      'UMask=0077',
+      'NoNewPrivileges=yes',
+      'EnvironmentFile=-%h/.config/codex-status/network.env',
+      'ExecStart=' + quote(process.execPath) + ' ' + quote(cli) + ' run',
+      'Restart=on-failure',
+      'RestartSec=15',
+      '[Install]',
+      'WantedBy=default.target',
+      '',
+    ].join('\n'),
+  );
+  control('daemon-reload');
+}
+function ask(label: string, secret = false) {
+  if (!process.stdin.isTTY || !process.stdout.isTTY)
+    throw Error('Use your local interactive terminal.');
+  process.stdout.write(label);
+  const v = execFileSync(
+    '/bin/bash',
+    [
+      '--noprofile',
+      '--norc',
+      '-c',
+      secret
+        ? 'IFS= read -rs value </dev/tty && printf %s "$value"'
+        : 'IFS= read -r value </dev/tty && printf %s "$value"',
+    ],
+    { encoding: 'utf8', stdio: ['inherit', 'pipe', 'ignore'], env: { PATH: '/usr/bin:/bin' } },
+  );
+  if (secret) console.log();
+  return v.trim();
+}
+async function checkHealth(state: string) {
+  if (!active()) return false;
+  const pid = execFileSync(
+    '/usr/bin/systemctl',
+    ['--user', 'show', '--property=MainPID', '--value', unit],
+    { encoding: 'utf8' },
+  ).trim();
+  const folders = readdirSync(state).filter((n) => n.startsWith('runtime-' + pid + '-'));
+  for (const folder of folders) {
+    try {
+      const url = new URL(read(join(state, folder, 'health')));
+      if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port) continue;
+      const r = await fetch(url.origin + '/health', {
+        redirect: 'error',
+        signal: AbortSignal.timeout(1000),
+      });
+      if (r.ok) return true;
+    } catch {
+      /* No health response yet. */
+    }
+  }
+  return false;
+}
+async function main() {
+  const {
+    values: v,
+    positionals: [cmd, extra],
+  } = parseArgs({
+    allowPositionals: true,
+    options: {
+      'replace-draft': { type: 'boolean' },
+      effort: { type: 'string' },
+      tier: { type: 'string' },
+      project: { type: 'string' },
+      cwd: { type: 'string' },
+      client: { type: 'string' },
+      'trust-private-tunnel': { type: 'boolean' },
+      help: { type: 'boolean' },
+    },
+  });
+  if (v.help || !cmd) {
+    console.log(help);
+    return;
+  }
+  if (
+    extra ||
+    (cmd !== 'profiles' && (v.effort || v.tier)) ||
+    (cmd !== 'connect' && v['trust-private-tunnel']) ||
+    (cmd !== 'prepare' && (v.project || v.cwd || v.client || v['replace-draft']))
+  )
+    throw Error(help);
+  if (cmd === 'prepare') {
+    const service = parseEnv(readFileSync(join(root, 'service.env'), 'utf8'));
+    if (
+      !service.DB_PATH ||
+      !service.SPOOL_PATH ||
+      service.EXECUTION_ENABLED !== '1' ||
+      (service.AUTH_MODE ?? 'local') !== 'local'
+    )
+      throw Error('Use the installed local execution service.');
+    const paths = files.parse({
+      dashboard: resolve(installed, service.DB_PATH),
+      spool: resolve(installed, service.SPOOL_PATH),
+      port: Number(service.PORT ?? 4310),
+      client: v.client ?? join(home, '.local/share/codex-status/dot-pilot/v0.0.23/tunnel-client'),
+    });
+    accessSync(paths.client, constants.X_OK);
+    const { binding, profile } = onTarget(paths, v.project ?? '', v.cwd ?? '');
+    ensure(dir);
+    const normalized = JSON.stringify({ ...paths, target: binding });
+    if (existsSync(configFile) && read(configFile) !== normalized) {
+      if (!v['replace-draft'])
+        throw Error(
+          'A different binding is already prepared. Review it before using --replace-draft.',
+        );
+      const old = config.parse(JSON.parse(read(configFile)));
+      checkUnit();
+      if (
+        active() ||
+        [
+          secretFile,
+          tunnelFile,
+          serviceFile,
+          ...[old.spool, paths.spool].map((p) => join(p + '.dot', 'grant.json')),
+        ].some(existsSync)
+      )
+        throw Error('Disconnect the current project before replacing its draft.');
+      const backup = join(dir, 'draft-' + randomUUID() + '.json');
+      writeFileSync(backup, readFileSync(configFile), { mode: 0o600, flag: 'wx' });
+      store(configFile, normalized);
+      console.log('Previous inactive draft backed up at', backup);
+    } else if (!existsSync(configFile)) store(configFile, normalized);
+    console.log(
+      'Prepared',
+      binding.project,
+      'in',
+      binding.cwd,
+      profile.bypass ? '(coordinator has full bypass)' : '(workspace write)',
+    );
+    console.log('No service, model, tunnel or subscription started.');
+    return;
+  }
+  privatePath(dir, true);
+  const paths = config.parse(JSON.parse(read(configFile))),
+    b = paths.target;
+  const state = paths.spool + '.dot',
+    grantFile = join(state, 'grant.json');
+  checkUnit();
+  if (cmd === 'stop' || cmd === 'disconnect') {
+    if (existsSync(unitFile)) control('disable', '--now', unit);
+    if (cmd === 'disconnect') {
+      if (existsSync(state)) {
+        privatePath(state, true);
+        for (const file of [
+          grantFile,
+          join(state, 'results.sqlite'),
+          join(state, 'attention.sqlite'),
+        ])
+          rmSync(file, { force: true });
+      }
+      for (const path of [secretFile, tunnelFile, serviceFile]) rmSync(path, { force: true });
+    }
+    console.log(
+      cmd === 'stop'
+        ? 'Tunnel stopped. Approved work can continue.'
+        : 'Grant withdrawn. Local tunnel credentials and subscriptions removed.',
+    );
+    return;
+  }
+  const current = activeGrant(paths.spool);
+  if (cmd === 'status') {
+    console.log('Project', b.project, '·', b.cwd);
+    const actual = onTarget(paths, b.project, b.cwd);
+    if (JSON.stringify(actual.binding) !== JSON.stringify(b))
+      throw Error('Coordinator or enrolled settings changed. Check the project before connecting.');
+    console.log(
+      'Grant',
+      current?.mode ?? 'not connected',
+      '· user service',
+      active() ? 'active' : 'inactive',
+    );
+    console.log(
+      'Creation profiles',
+      Object.keys(approvedProfiles(paths.spool, b.group)).join(', ') || 'none',
+    );
+    if (current) {
+      await localCall(paths.port, read(serviceFile))({ op: 'check', project: b.project });
+      console.log(
+        'Local access verified. Tunnel client health',
+        (await checkHealth(state)) ? 'OK' : 'unconfirmed',
+      );
+    }
+    return;
+  }
+  if (!['connect', 'start', 'run', 'profiles'].includes(cmd)) throw Error(help);
+  const { binding, profile } = onTarget(paths, b.project, b.cwd);
+  if (JSON.stringify(binding) !== JSON.stringify(b))
+    throw Error('Project profile or coordinator changed. Check enrollment before reconnecting.');
+  if (cmd === 'profiles') {
+    const file = paths.spool + '.creation-profiles.json';
+    if (existsSync(file)) {
+      console.log(
+        'Existing profiles preserved. Review this group in Manage enrollment.',
+        Object.keys(approvedProfiles(paths.spool, b.group)),
+      );
+      return;
+    }
+    const folder = join(b.cwd, 'worktrees');
+    if (physicalDirectory(folder) !== folder)
+      throw Error('Use a prepared physical worktrees directory under the project.');
+    const settings = {
+      root: folder,
+      model: profile.model,
+      reasoningEffort: v.effort ?? profile.reasoningEffort,
+      serviceTier: v.tier ?? profile.serviceTier,
+      sandbox: 'workspace-write',
+      bypass: false,
+      skipGitRepoCheck: false,
+      reportTransport: 'stdio',
+    };
+    const profiles = Object.fromEntries(
+      ['worker', 'integration'].map((role) => [
+        'project-' + role,
+        creationProfile.parse({ ...settings, role }),
+      ]),
+    );
+    console.log(
+      'Allow the enrolled coordinator to create worker and integration sessions in prepared Git worktrees under',
+      folder,
+    );
+    console.log(
+      'Model',
+      settings.model,
+      '· effort',
+      settings.reasoningEffort ?? 'model default',
+      '· tier',
+      settings.serviceTier ?? 'model default',
+      '· workspace write, no bypass, scoped report tool',
+    );
+    const confirm = 'APPROVE ' + b.project;
+    if (ask('Type ' + confirm + ' to write new profiles, or press enter to skip: ') !== confirm)
+      return;
+    writeFileSync(file, JSON.stringify({ [b.group]: profiles }, null, 2) + '\n', {
+      flag: 'wx',
+      mode: 0o600,
+    });
+    console.log('Approved project-worker and project-integration. No sessions started.');
+    return;
+  }
+  accessSync(paths.client, constants.X_OK);
+  if (cmd === 'run') {
+    if (
+      !current ||
+      current.group !== b.group ||
+      current.coordinator !== b.coordinator ||
+      current.project !== b.project ||
+      current.profileHash !== b.profileHash
+    )
+      throw Error('Dot access changed.');
+    await runTunnel(
+      paths,
+      current,
+      read(serviceFile),
+      tunnelId.parse(read(tunnelFile)),
+      secretFile,
+    );
+    return;
+  }
+  if (fileURLToPath(import.meta.url) !== cli)
+    throw Error('Run connect or start from the installed service.');
+  if (cmd === 'connect') {
+    if (current || [serviceFile, secretFile, tunnelFile, grantFile].some(existsSync))
+      throw Error(
+        'Credentials already configured. Use start, or disconnect before replacing them.',
+      );
+    const mode = v['trust-private-tunnel'] ? 'direct' : 'review';
+    console.log(
+      'Private project',
+      b.project,
+      '·',
+      b.cwd,
+      profile.bypass
+        ? '· FULL BYPASS, access outside the project is possible.'
+        : '· workspace write',
+    );
+    console.log(
+      'Every caller on this tunnel can read project task identifiers, statuses and shared answers.',
+    );
+    if (!profile.bypass)
+      console.log(
+        'Queued group tasks use scoped Codex tools for delegation and reports. Sandbox permissions stay unchanged.',
+      );
+    if (mode === 'direct')
+      console.log(
+        'All callers can immediately run arbitrary instructions with the coordinator permissions. Use only a dedicated private tunnel you alone control.',
+      );
+    else console.log('Review each new brief in Overview → Manage enrollment before it can run.');
+    const confirmation = mode === 'direct' ? 'TRUST ' + b.project : 'CONNECT ' + b.project;
+    if (ask('Type ' + confirmation + ' to continue: ') !== confirmation) return;
+    const tunnel = tunnelId.parse(ask('Tunnel ID (hidden): ', true));
+    const secret = z
+      .string()
+      .regex(/^[!-~]{16,512}$/)
+      .parse(ask('Restricted tunnel runtime key (hidden): ', true));
+    ensure(state);
+    const key = randomBytes(32).toString('base64url');
+    store(secretFile, secret);
+    store(tunnelFile, tunnel);
+    store(serviceFile, key);
+    store(
+      grantFile,
+      JSON.stringify(
+        grant.parse({
+          ...binding,
+          stdio: !profile.bypass,
+          mode,
+          id: randomUUID(),
+          tokenHash: digest(key),
+        }),
+      ),
+    );
+  }
+  if (!activeGrant(paths.spool)) throw Error('Run connect first.');
+  await localCall(paths.port, read(serviceFile))({ op: 'check', project: b.project });
+  installUnit();
+  control('enable', '--now', unit);
+  for (let i = 0; i < 30; i++) {
+    if (await checkHealth(state)) {
+      console.log(
+        'Local connection ready. Rescan the private plugin, check the project name and look up status in Dot.',
+      );
+      return;
+    }
+    await delay(1000);
+  }
+  throw Error(
+    'Tunnel health unconfirmed. Use status. Check the private tunnel and restricted key before retrying.',
+  );
+}
+main().catch((e) => {
+  // Never forward child error objects, input validation values or credentials.
+  console.error(
+    e instanceof Error && e.constructor === Error && !('code' in e) && !('status' in e)
+      ? e.message
+      : 'Dot setup failed. Check the installed version, local service, private files and arguments.',
+  );
+  process.exitCode = 1;
+});

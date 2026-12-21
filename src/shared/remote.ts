@@ -42,6 +42,7 @@ export function allowedRemoteRequest(method: string, path: string) {
         '/api/service-update',
         '/api/coordination/enroll',
         '/api/coordination/manage',
+        '/api/coordination/dot-decision',
         '/api/coordination/workspace',
         '/api/uploads',
         '/api/executions',

@@ -1,0 +1,450 @@
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { randomBytes, randomUUID, createHash, createHmac } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { createServer } from 'node:https';
+import { once } from 'node:events';
+import { Coordination } from '../src/server/coordination.js';
+import type { Store } from '../src/server/store.js';
+import type { Executions } from '../src/server/execution.js';
+import { agentCommand } from '../src/shared/coordination.js';
+import { adapter } from '../src/server/dot/server.js';
+import { Events } from '../src/server/dot/events.js';
+import { StatusSource } from '../src/server/dot/status.js';
+import { callback, isPublic, postPinned, type Post } from '../src/server/dot/webhook.js';
+
+const key = () => randomBytes(32).toString('base64url');
+const secret = () => 'whsec_' + randomBytes(32).toString('base64');
+const digest = (s: string) => createHash('sha256').update(s).digest('hex');
+const name = 'status.attention_required',
+  project = 'demo',
+  url = 'https://test.chatgpt.com/sub/fixture';
+const cancel = { name, arguments: { project }, delivery: { mode: 'webhook', url } };
+function start(sk = secret()) {
+  return { ...cancel, delivery: { ...cancel.delivery, secret: sk }, cursor: null };
+}
+
+async function fixture(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'status-adapter-')),
+    dbPath = join(dir, 'fixture.sqlite');
+  const db = new DatabaseSync(dbPath);
+  db.exec(
+    'PRAGMA journal_mode=WAL; CREATE TABLE executions(id TEXT PRIMARY KEY,digest TEXT,json TEXT)',
+  );
+  const config = { machine: 'fixture', collectorId: 'test', backendUrl: 'https://test.invalid' };
+  const svc = new Coordination({ db, changed() {} } as Store, { config } as Executions);
+  await svc.close(); // real schema and handlers, no scheduler
+  const group = randomUUID(),
+    a = randomUUID(),
+    w = randomUUID(),
+    ka = key(),
+    kw = key(),
+    canary = key();
+  db.prepare('INSERT INTO coord_groups VALUES(?,?,?,?,?,0,1)').run(
+    group,
+    a,
+    config.machine,
+    config.collectorId,
+    config.backendUrl,
+  );
+  const member = db.prepare("INSERT INTO coord_members VALUES(?,?,?,'{}',?)");
+  member.run(group, a, 'coordinator', digest(ka));
+  member.run(group, w, 'worker', digest(kw));
+  const command = (token: string, c: object) => svc.command(token, () => agentCommand.parse(c));
+  async function assign(task: string, revision = 1) {
+    await command(ka, { op: 'submit', to: w, task, revision, text: canary });
+    const id = randomUUID(),
+      launch = JSON.stringify({ id, sessionId: w, mode: 'resume', prompt: canary });
+    db.prepare('INSERT INTO executions VALUES(?,?,?)').run(
+      id,
+      digest(launch),
+      JSON.stringify({ id, status: 'ended', sessionId: w }),
+    );
+    db.prepare(
+      "UPDATE coord_messages SET execution=?,launch=?,state='ended' WHERE task=? AND revision=? AND kind='assignment'",
+    ).run(id, launch, task, revision);
+  }
+  function report(task: string, status: string, revision = 1) {
+    return command(kw, {
+      op: 'report',
+      task,
+      revision,
+      report: {
+        status,
+        commit: null,
+        behavior: canary,
+        branch: canary,
+        tests: canary,
+        worktree: canary,
+        evidence: canary,
+        dependencies: canary,
+        blockers: canary,
+      },
+    });
+  }
+  const accept = (task: string) => command(ka, { op: 'accept', task, revision: 1 });
+  const source = new StatusSource(dbPath, group, project);
+  const token = key();
+  let time = Date.now();
+  const logs: string[] = [];
+  const state = join(dir, 'watch.sqlite');
+  const open = (send: Post, owner = 'demo') =>
+    new Events(
+      source,
+      state,
+      owner,
+      send,
+      () => time,
+      (line) => logs.push(line),
+    );
+  const cleanup: (() => Promise<void> | void)[] = [];
+  t.after(async () => {
+    for (const close of cleanup.reverse()) await close();
+    source.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  async function listen(events?: Events) {
+    const app = adapter(source, token, events);
+    const address = (await app.listen({ host: '127.0.0.1', port: 0 })) + '/mcp';
+    cleanup.push(() => app.close());
+    let seq = 0;
+    const send = (payload: object, headers: Record<string, string> = {}) =>
+      fetch(address, {
+        method: 'POST',
+        headers: {
+          'x-internal-auth': token,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          ...headers,
+        },
+        body: JSON.stringify(payload),
+      });
+    const rpc = async (method: string, params: object = {}) => {
+      const r = await send({ jsonrpc: '2.0', method, id: ++seq, params });
+      assert.equal(r.status, 200);
+      const data = await r.json();
+      assert.equal(data.id, seq);
+      return data;
+    };
+    return { address, rpc, send };
+  }
+  return {
+    assign,
+    report,
+    accept,
+    db,
+    source,
+    open,
+    listen,
+    token,
+    dir,
+    logs,
+    cleanup,
+    advance: (ms: number) => {
+      time += ms;
+    },
+    privateValues: [canary, ka, kw, w, a, token, group],
+  };
+}
+
+test('HTTP MCP exposes one scoped read-only tool with a bounded page and separate states', async (t) => {
+  const f = await fixture(t);
+  await f.assign('TEST');
+  await f.report('TEST', 'ready');
+  await f.accept('TEST');
+  for (let i = 0; i < 10; i++) await f.assign('TASK-' + i);
+  f.db.exec(
+    "UPDATE coord_messages SET gid='other' WHERE task='TASK-1'; INSERT INTO coord_groups VALUES('other','a','m','c','s',0,1)",
+  );
+  await f.assign('NEW');
+  await f.report('NEW', 'question');
+  await f.assign('NEW', 2);
+  const { address, rpc, send } = await f.listen();
+  const input = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
+  assert.equal((await send(input, { 'x-internal-auth': 'wrong' })).status, 401);
+  assert.equal((await send(input, { origin: 'https://bad.invalid' })).status, 403);
+  assert.equal((await send(input, { 'mcp-protocol-version': 'future' })).status, 400);
+  assert.equal((await fetch(address, { headers: { 'x-internal-auth': f.token } })).status, 405);
+  assert.equal((await send({ jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202);
+  assert.deepEqual(
+    (await rpc('initialize', { protocolVersion: '2025-11-25' })).result.capabilities,
+    { tools: {} },
+  );
+  assert.deepEqual(
+    (await rpc('tools/list')).result.tools.map((x: { name: string }) => x.name),
+    ['get_project_status'],
+  );
+  for (const method of ['events/list', 'submit', 'accept', 'cancel', 'report', 'create'])
+    assert.equal((await rpc(method)).error.code, -32601);
+  const call = (args: object) =>
+    rpc('tools/call', { name: 'get_project_status', arguments: { project, ...args } });
+  assert.equal((await call({ project: 'another' })).error.code, -32602);
+  assert.equal((await call({ group: 'override' })).error.code, -32602);
+  const before = f.db.prepare('SELECT total_changes() AS n').get()!.n;
+  const first = (await call({})).result.content[0].text;
+  assert(first.length < 2000 && f.privateValues.every((x) => !first.includes(x)));
+  const page = JSON.parse(first);
+  assert.equal(page.nextOffset, 10);
+  assert.deepEqual(page.tasks[0], {
+    task: 'NEW',
+    revision: 2,
+    state: 'ended',
+    report: null,
+    accepted: false,
+  });
+  const last = JSON.parse((await call({ offset: 10 })).result.content[0].text);
+  assert.equal(last.nextOffset, null);
+  assert.deepEqual(last.tasks, [
+    { task: 'TEST', revision: 1, state: 'ended', report: 'ready', accepted: true },
+  ]);
+  assert.deepEqual(JSON.parse((await call({ task: 'TASK-1' })).result.content[0].text).tasks, []);
+  assert.equal(f.db.prepare('SELECT total_changes() AS n').get()!.n, before);
+  f.db.exec('UPDATE coord_groups SET active=0');
+  assert.equal((await call({})).error.code, -32000);
+});
+
+test('HTTP subscription → verified TLS webhook → persisted backoff and stable ID after restart', async (t) => {
+  const f = await fixture(t),
+    p = start(),
+    sk = p.delivery.secret;
+  const keyPath = join(f.dir, 'key.pem'),
+    certPath = join(f.dir, 'cert.pem');
+  execFileSync(
+    'openssl',
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-days',
+      '1',
+      '-subj',
+      '/CN=fixture.invalid',
+      '-addext',
+      'subjectAltName=DNS:fixture.invalid',
+      '-keyout',
+      keyPath,
+      '-out',
+      certPath,
+    ],
+    { stdio: 'ignore' },
+  );
+  const cert = readFileSync(certPath);
+  const packets: { body: string; signature: string; id: string; subscription: string }[] = [];
+  let mismatch = true,
+    verifications = 0;
+  const receiver = createServer({ cert, key: readFileSync(keyPath) }, async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const h = req.headers,
+      id = String(h['webhook-id']),
+      signature = String(h['webhook-signature']);
+    const check = createHmac('sha256', Buffer.from(sk.slice(6), 'base64'))
+      .update([id, h['webhook-timestamp'], body].join('.'))
+      .digest('base64');
+    if (signature !== 'v1,' + check || req.url !== '/sub/fixture') {
+      res.writeHead(401).end();
+      return;
+    }
+    const data = JSON.parse(body);
+    if (data.type === 'verification') {
+      verifications++;
+      res.end(JSON.stringify({ challenge: mismatch ? 'invalid' : data.challenge }));
+      return;
+    }
+    packets.push({ body, signature, id, subscription: String(h['x-mcp-subscription-id']) });
+    res.writeHead(packets.length === 1 ? 503 : 204).end();
+  });
+  receiver.listen(0, '127.0.0.1');
+  await once(receiver, 'listening');
+  const address = receiver.address();
+  assert(address && typeof address === 'object');
+  f.cleanup.push(() => new Promise<void>((resolve) => receiver.close(() => resolve())));
+  // Only the test transport dials loopback and trusts our one-day self-signed cert.
+  const local: Post = async (target, packet) => {
+    assert.equal(target.href, url);
+    const dest = new URL('https://fixture.invalid' + target.pathname);
+    return postPinned(dest, packet, '127.0.0.1', AbortSignal.timeout(3000), cert, address.port);
+  };
+  let events = f.open(local);
+  f.cleanup.push(() => events.close());
+  const { rpc } = await f.listen(events);
+  assert.deepEqual(
+    (await rpc('initialize', { protocolVersion: '2025-03-26' })).result.capabilities,
+    { tools: {}, events: {} },
+  );
+  assert.equal((await rpc('events/list')).result.events[0].name, name);
+  const subscribe = (params: object) => rpc('events/subscribe', params);
+  assert.equal((await subscribe({ ...p, arguments: { project: 'other' } })).error.code, -32602);
+  assert.equal(
+    (await subscribe({ ...p, delivery: { ...p.delivery, secret: 'bad' } })).error.code,
+    -32602,
+  );
+  assert.equal((await subscribe(p)).error.code, -32015);
+  assert.equal(verifications, 1);
+  await f.assign('PAST');
+  await f.report('PAST', 'blocked');
+  await events.tick();
+  mismatch = false;
+  const sub = (await subscribe(p)).result;
+  assert(sub.id && sub.cursor === null);
+  assert.equal((await subscribe(p)).result.id, sub.id);
+  assert.equal(verifications, 2);
+  await events.tick();
+  assert.equal(packets.length, 0);
+  await f.assign('EXHIBIT');
+  await f.assign('EXHIBIT', 2);
+  await f.report('EXHIBIT', 'blocked', 2);
+  await f.report('EXHIBIT', 'blocked', 2);
+  await Promise.all([events.tick(), events.tick()]);
+  assert.equal(packets.length, 1);
+  events.close();
+  events = f.open(local);
+  await events.tick();
+  assert.equal(packets.length, 1);
+  f.advance(2500);
+  await events.tick();
+  await events.tick();
+  assert.equal(packets.length, 2);
+  const [first, retry] = packets;
+  assert.deepEqual(first.body, retry.body);
+  assert.notEqual(first.signature, retry.signature);
+  assert.equal(first.id, retry.id);
+  assert.equal(first.subscription, sub.id);
+  const event = JSON.parse(first.body);
+  assert.equal(event.eventId, first.id);
+  assert.deepEqual(event.data, { project, task: 'EXHIBIT', revision: 2, status: 'blocked' });
+  assert(
+    [...f.privateValues, sk, url].every((x) => !(first.body + JSON.stringify(f.logs)).includes(x)),
+  );
+  t.diagnostic(
+    'Signed alert ' + Buffer.byteLength(first.body) + ' bytes. Two attempts, one event ID.',
+  );
+  const fresh = await f.listen(events);
+  for (let i = 0; i < 2; i++)
+    assert.deepEqual((await fresh.rpc('events/unsubscribe', cancel)).result, {});
+  await f.assign('AFTER');
+  await f.report('AFTER', 'question');
+  await events.tick();
+  assert.equal(packets.length, 2);
+});
+
+test('skip history, paused, stale, resolved and accepted work, expire and revoke subscriptions', async (t) => {
+  const f = await fixture(t),
+    p = start();
+  const seen: string[] = [],
+    signatures: string[] = [];
+  const watch = f.open(async (_, packet) => {
+    const m = JSON.parse(packet.body);
+    if (m.type === 'verification')
+      return { status: 200, body: JSON.stringify({ challenge: m.challenge }) };
+    seen.push(m.data.task);
+    signatures.push(packet.headers['webhook-signature']);
+    return { status: 204, body: '' };
+  });
+  f.cleanup.push(() => watch.close());
+  const issue = async (task: string, status = 'blocked') => {
+    await f.assign(task);
+    await f.report(task, status);
+  };
+  await issue('BEFORE');
+  const { id } = await watch.subscribe(p);
+  await issue('PAUSED');
+  f.db.exec('UPDATE coord_groups SET paused=1');
+  await watch.tick();
+  assert.equal(f.source.status()!.paused, true);
+  f.db.exec('UPDATE coord_groups SET paused=0');
+  await issue('READY', 'ready');
+  await issue('ROUTINE', 'result');
+  await issue('RESOLVED');
+  await f.report('RESOLVED', 'ready');
+  await issue('ACCEPTED');
+  await f.accept('ACCEPTED');
+  await issue('STALE');
+  await f.assign('STALE', 2);
+  await issue('ASK', 'question');
+  const renew = start();
+  assert.equal((await watch.subscribe(renew)).id, id);
+  await watch.tick();
+  assert.deepEqual(seen, ['ASK']);
+  assert.equal(signatures[0].split(' ').length, 2);
+  f.advance(61000);
+  await issue('NEW');
+  await watch.tick();
+  assert.deepEqual(seen, ['ASK', 'NEW']);
+  assert.equal(signatures[1].split(' ').length, 1);
+  await watch.subscribe({ ...renew, ttlMs: 1000 });
+  f.advance(1100);
+  await issue('EXPIRED');
+  await watch.tick();
+  await watch.subscribe(p);
+  await issue('REVOKED');
+  f.db.exec('UPDATE coord_groups SET active=0');
+  await watch.tick();
+  f.db.exec('UPDATE coord_groups SET active=1');
+  await watch.tick();
+  assert.deepEqual(seen, ['ASK', 'NEW']);
+});
+
+test('capped attempts, permanent HTTP failures and disconnect do not loop', async (t) => {
+  const f = await fixture(t);
+  const counts: Record<string, number> = {};
+  const watch = f.open(async (_, packet) => {
+    const m = JSON.parse(packet.body);
+    if (m.type === 'verification')
+      return { status: 200, body: JSON.stringify({ challenge: m.challenge }) };
+    const task = m.data.task;
+    counts[task] = (counts[task] ?? 0) + 1;
+    return { status: Number(task), body: '' };
+  });
+  f.cleanup.push(() => watch.close());
+  await watch.subscribe(start());
+  for (const task of ['503', '413', '302', '410', '204']) {
+    await f.assign(task);
+    await f.report(task, 'blocked');
+    for (let i = 0; i < 5; i++) {
+      await watch.tick();
+      f.advance(10000);
+    }
+  }
+  assert.deepEqual(counts, { '503': 4, '413': 1, '302': 1, '410': 1 });
+});
+
+test('callback policy rejects plain HTTP, unrelated hosts and non-public addresses', () => {
+  for (const bad of [
+    'http://chatgpt.com/test',
+    'https://chatgpt.com.bad.invalid/',
+    'https://127.0.0.1/',
+    'https://otherchatgpt.com/',
+    'https://user:password@chatgpt.com/',
+    'https://chatgpt.com:444/',
+    'https://chatgpt.com/#fragment',
+  ])
+    assert.throws(() => callback(bad));
+  assert.equal(callback(url).href, url);
+  for (const ip of [
+    '127.0.0.1',
+    '192.168.1.1',
+    '10.0.0.1',
+    '169.254.169.254',
+    '100.64.0.1',
+    '192.0.2.1',
+    '240.0.0.3',
+    '0.0.0.0',
+    '::1',
+    '::ffff:127.0.0.1',
+    '2001:db8::1',
+    'fc00::1',
+    'fe80::2',
+    '2002:7f00:1::',
+  ])
+    assert.equal(isPublic(ip), false, ip);
+  assert(isPublic('8.8.8.8'));
+  assert(isPublic('2606:4700:4700::1111'));
+});

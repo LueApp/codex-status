@@ -1,3 +1,4 @@
+import { dotInput } from './dot/binding.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { agentCommand, enrollmentSchema } from '../shared/coordination.js';
@@ -32,6 +33,22 @@ export function coordinationRoutes(
   const check = async (req: FastifyRequest) => {
     if (!(await operator(req))) throw new CoordinationError('Operator access required.', 403);
   };
+  app.post('/api/coordination/dot', { bodyLimit: 20000 }, async (req) => {
+    if (req.headers.origin || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.ip))
+      throw new CoordinationError('Dot requires a local connection.', 403);
+    const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? '');
+    return service.dotRequest(token?.[1] ?? '', dotInput.parse(req.body));
+  });
+  app.post('/api/coordination/dot-decision', { preHandler: check }, async (req) => {
+    const { group, seq, action } = z
+      .strictObject({
+        group: z.uuid(),
+        seq: z.int().positive(),
+        action: z.enum(['approve', 'reject']),
+      })
+      .parse(req.body);
+    return service.dotDecision(group, seq, action);
+  });
   app.get('/api/coordination', { preHandler: check }, async (req) => {
     if (z.object({ workspaces: z.literal('1').optional() }).parse(req.query).workspaces)
       return { workspaces: service.workspaceChoices() };

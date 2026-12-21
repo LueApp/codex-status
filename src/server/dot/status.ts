@@ -1,0 +1,130 @@
+import { matchesTarget, type Grant } from './binding.js';
+import { DatabaseSync } from 'node:sqlite';
+import { z } from 'zod';
+
+export const referencePattern = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/;
+export const reference = z.string().regex(referencePattern);
+const current = `
+  FROM coord_groups g JOIN coord_messages a ON a.gid=g.id AND a.kind='assignment'
+  LEFT JOIN coord_messages r ON r.seq=(
+    SELECT max(m.seq) FROM coord_messages m
+    WHERE m.gid=a.gid AND m.task=a.task AND m.revision=a.revision AND m.kind='report'
+      AND m.sender=a.recipient AND m.recipient=g.coordinator)
+  WHERE g.id=? AND g.active=1 AND a.sender=g.coordinator
+    AND NOT EXISTS (SELECT 1 FROM coord_messages n WHERE n.gid=a.gid AND n.task=a.task
+      AND n.kind='assignment' AND n.revision>a.revision)`;
+const fields = `a.task,a.revision,a.state,a.accepted,
+  CASE WHEN json_valid(r.payload) THEN json_extract(r.payload,'$.status') END AS report`;
+const rowSchema = z.object({
+  task: reference,
+  revision: z.int().positive(),
+  state: z.string().regex(/^[a-z-]{1,32}$/),
+  accepted: z.union([z.literal(0), z.literal(1)]).transform(Boolean),
+  report: z.enum(['blocked', 'question', 'ready', 'result']).nullable(),
+});
+const pageSize = 10;
+
+// Never construct Store or Coordination on the dashboard file. Both have startup writes.
+export class StatusSource {
+  private readonly db: DatabaseSync;
+  constructor(
+    path: string,
+    private readonly group: string,
+    readonly project: string,
+    private readonly binding?: Grant,
+  ) {
+    reference.parse(project);
+    this.db = new DatabaseSync(path, { readOnly: true, timeout: 1500 });
+    this.db.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF');
+  }
+  close() {
+    this.db.close();
+  }
+
+  position() {
+    if (
+      this.binding &&
+      (this.binding.group !== this.group ||
+        this.binding.project !== this.project ||
+        !matchesTarget(this.db, this.binding))
+    )
+      return;
+    const group = this.db
+      .prepare(
+        `SELECT paused,
+      coalesce((SELECT max(seq) FROM coord_messages WHERE gid=g.id),0) AS last
+      FROM coord_groups g WHERE id=? AND active=1`,
+      )
+      .get(this.group);
+    return group && { paused: !!group.paused, last: Number(group.last) };
+  }
+
+  status(task?: string, offset = 0) {
+    this.db.exec('BEGIN');
+    try {
+      const group = this.position();
+      if (!group) return;
+      const rows = this.db
+        .prepare(
+          `SELECT ${fields} ${current}
+        AND (? IS NULL OR a.task=?) ORDER BY a.seq DESC LIMIT ? OFFSET ?`,
+        )
+        .all(this.group, task ?? null, task ?? null, pageSize + 1, offset);
+      return {
+        project: this.project,
+        ...(this.binding && !task && !offset
+          ? {
+              requests: this.db
+                .prepare(
+                  "SELECT task AS key,state FROM coord_messages WHERE gid=? AND kind='dot' AND json_extract(payload,'$.project')=? ORDER BY seq DESC LIMIT 5",
+                )
+                .all(this.group, this.project),
+            }
+          : {}),
+        paused: group.paused,
+        tasks: rows.slice(0, pageSize).map((row) => rowSchema.parse(row)),
+        nextOffset: rows.length > pageSize ? offset + pageSize : null,
+      };
+    } finally {
+      this.db.exec('ROLLBACK');
+    }
+  }
+
+  nextResult(after: number, through: number) {
+    const row = this.db
+      .prepare(
+        `SELECT r.seq,r.task,r.enqueued,r.payload FROM coord_messages r
+      JOIN coord_messages d ON d.gid=r.gid AND d.kind='dot' AND d.task=r.task
+      WHERE r.gid=? AND r.kind='dot-result' AND json_extract(d.payload,'$.project')=? AND r.seq>? AND r.seq<=?
+      ORDER BY r.seq LIMIT 1`,
+      )
+      .get(this.group, this.project, after, through);
+    if (!row) return;
+    const note = z
+      .object({ status: z.string().regex(/^[a-z-]{1,32}$/), text: z.string().max(1000) })
+      .parse(JSON.parse(String(row.payload)));
+    return {
+      seq: Number(row.seq),
+      timestamp: new Date(Number(row.enqueued)).toISOString(),
+      data: { project: this.project, key: reference.parse(row.task), ...note },
+    };
+  }
+  // Seek by report sequence. A more recent report on the same revision replaces the old status.
+  next(after: number, through: number) {
+    const row = this.db
+      .prepare(
+        `SELECT ${fields}, r.seq,r.enqueued ${current}
+      AND g.paused=0 AND a.accepted=0 AND a.state!='cancelled' AND r.seq>? AND r.seq<=?
+      AND json_extract(r.payload,'$.status') IN ('blocked','question')
+      ORDER BY r.seq LIMIT 1`,
+      )
+      .get(this.group, after, through);
+    if (!row) return;
+    const { task, revision, report } = rowSchema.parse(row);
+    return {
+      seq: Number(row.seq),
+      timestamp: new Date(Number(row.enqueued)).toISOString(),
+      data: { project: this.project, task, revision, status: report },
+    };
+  }
+}

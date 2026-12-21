@@ -16,6 +16,22 @@ if (args[0] === 'app-server') {
   let resumed = false;
   let activeTurn = null;
   let coordinationHelper;
+  const spec = args.find((a) => /^mcp_servers\.codex_status_(worker|lead)=/.test(a));
+  const reportTool = spec && JSON.parse(/args=(\[.*\]),required=true/.exec(spec)[1]);
+  const useTool = (name, input = {}) => {
+    const result = require('node:child_process').spawnSync(process.execPath, reportTool, {
+      input:
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name, arguments: input },
+        }) + '\n',
+      encoding: 'utf8',
+      timeout: 6500,
+    });
+    return JSON.parse(result.stdout).result;
+  };
   let activePrompt = '';
   let finishTimer;
   let keepAlive;
@@ -185,6 +201,18 @@ if (args[0] === 'app-server') {
           params: { thread: { id: threadId, cwd, name: 'Fixture task' } },
         });
         break;
+      case 'mcpServer/tool/call': {
+        if (
+          !reportTool ||
+          !spec.startsWith('mcp_servers.' + params.server + '=') ||
+          params.threadId !== threadId ||
+          params.tool !== 'probe' ||
+          fs.existsSync(join(process.env.CODEX_STATUS_FIXTURE_COORD_ROOT, 'deny-probe'))
+        )
+          respond(request, { isError: true });
+        else respond(request, useTool('probe'));
+        break;
+      }
       case 'command/exec': {
         const [helper, op] = params.command;
         const root = process.env.CODEX_STATUS_FIXTURE_COORD_ROOT;
@@ -326,6 +354,68 @@ if (args[0] === 'app-server') {
               },
             });
         }
+        if ((coordinationHelper || reportTool) && process.env.CODEX_STATUS_FIXTURE_COORD_ROOT) {
+          const helper = (args, input) => {
+            if (reportTool) {
+              if (!prompt.includes('codex_status_lead tools'))
+                throw Error('Missing lead tool guidance');
+              const [op, first, second, third, fourth] = args;
+              const response =
+                op === 'submit'
+                  ? useTool('submit', {
+                      to: first,
+                      task: second,
+                      revision: Number(third),
+                      text: input,
+                    })
+                  : op === 'accept'
+                    ? useTool('accept', { task: first, revision: Number(second) })
+                    : useTool('dot_result', {
+                        key: first,
+                        status: second,
+                        text: input,
+                        ...(third ? { task: third, revision: Number(fourth) } : {}),
+                      });
+              if (response.isError) throw Error('Lead tool failed');
+              return;
+            }
+            const result = require('node:child_process').spawnSync(coordinationHelper, args, {
+              cwd,
+              input,
+              encoding: 'utf8',
+            });
+            if (result.status !== 0) throw Error('Dot fixture helper failed: ' + result.stderr);
+          };
+          if (prompt.startsWith('Dot project request ')) {
+            const cmd = JSON.parse(prompt.split('\n')[0].slice('Dot project request '.length));
+            if (cmd.brief.startsWith('DOT_FIXTURE_EDIT ')) {
+              const recipient = cmd.brief.split(' ')[1];
+              helper(['submit', recipient, 'DOT-EDIT', '1'], 'FIXTURE_REPORT_DOT_EDIT');
+              helper(['dot-result', cmd.key, 'delegated', 'DOT-EDIT', '1'], 'Edit delegated.');
+            }
+          }
+          if (prompt.startsWith('FIXTURE_REPORT_DOT_EDIT')) {
+            if (
+              sandbox !== 'workspace-write' ||
+              !cwd.startsWith(process.env.CODEX_STATUS_FIXTURE_COORD_ROOT + '/')
+            )
+              throw Error('Wrong fixture workspace');
+            fs.writeFileSync(join(cwd, 'dot-fixture.txt'), 'fixture change', { flag: 'wx' });
+          }
+          if (
+            prompt.startsWith('Review these worker returns.') &&
+            prompt.includes('"dotRequests"')
+          ) {
+            const message = JSON.parse(prompt.split('\n')[1]);
+            if (message.task === 'DOT-EDIT') {
+              helper(['accept', message.task, '1'], '');
+              helper(
+                ['dot-result', message.dotRequests[0], 'completed'],
+                'Fixture edit checked. No hardware tests.',
+              );
+            }
+          }
+        }
         if (coordinationHelper && prompt.startsWith('FIXTURE_DISPATCH ')) {
           const recipient = prompt.split(/\s+/)[1];
           const receipt = require('node:child_process').spawnSync(
@@ -335,7 +425,7 @@ if (args[0] === 'app-server') {
           );
           if (receipt.status !== 0) throw Error('Fixture failed to submit');
         }
-        if (coordinationHelper && prompt.startsWith('FIXTURE_REPORT')) {
+        if ((coordinationHelper || reportTool) && prompt.startsWith('FIXTURE_REPORT')) {
           const assignment = JSON.parse(/^Coordination assignment (.+)$/m.exec(prompt)[1]);
           const report = {
             status: 'ready',
@@ -348,11 +438,15 @@ if (args[0] === 'app-server') {
             dependencies: 'none',
             blockers: 'none',
           };
-          const receipt = require('node:child_process').spawnSync(
-            coordinationHelper,
-            ['report', assignment.task, String(assignment.revision)],
-            { cwd, input: JSON.stringify(report), encoding: 'utf8' },
-          );
+          if (reportTool && !prompt.includes('codex_status_worker report tool'))
+            throw Error('Missing tool guidance');
+          const receipt = reportTool
+            ? { status: useTool('report', report).isError ? 1 : 0 }
+            : require('node:child_process').spawnSync(
+                coordinationHelper,
+                ['report', assignment.task, String(assignment.revision)],
+                { cwd, input: JSON.stringify(report), encoding: 'utf8' },
+              );
           if (receipt.status !== 0) throw Error('Fixture failed to report');
           if (prompt.startsWith('FIXTURE_REPORT_FAIL')) {
             send({

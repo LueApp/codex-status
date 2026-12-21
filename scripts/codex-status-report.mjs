@@ -1,0 +1,158 @@
+// Per-run stdio tools for network-isolated participants. Only the runner picks
+// the role, helper configuration, and worker assignment. The service checks
+// the enrolled capability on each call, including calls after revocation.
+import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createInterface } from 'node:readline';
+import { z } from 'zod';
+const [binding, role] = process.argv.slice(2);
+const cli = fileURLToPath(new URL('./codex-status-coordinate.mjs', import.meta.url));
+const lead = role === 'coordinator';
+const serverName = lead ? 'codex_status_lead' : 'codex_status_worker';
+const field = z.string().trim().min(1).max(800);
+const ref = {
+  task: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/),
+  revision: z.int().positive().max(1000000),
+};
+const definitions = new Map();
+function tool(name, description, fields, readOnlyHint, encode) {
+  const schema = z.strictObject(fields);
+  const inputSchema = z.toJSONSchema(schema, { target: 'draft-7' });
+  delete inputSchema.$schema;
+  definitions.set(name, {
+    meta: {
+      name,
+      description,
+      inputSchema,
+      annotations: { readOnlyHint, destructiveHint: false, openWorldHint: false },
+    },
+    schema,
+    encode,
+  });
+}
+tool('probe', 'Verify the scoped connection.', {}, true, () => [['probe']]);
+if (lead) {
+  tool(
+    'inspect',
+    'Read compact enrolled recipients and holds. Use nextOffset for more.',
+    { offset: z.int().nonnegative().optional() },
+    true,
+    (a) => [['inspect', String(a.offset ?? 0)]],
+  );
+  tool(
+    'submit',
+    'Delegate to one enrolled worker. Reuse identical input for retries. Then link the task with dot_result.',
+    {
+      to: z.uuid(),
+      ...ref,
+      text: z.string().trim().min(1).max(12000),
+      reporting: z.enum(['routine', 'substantial']).optional(),
+    },
+    false,
+    (a) => [['submit', a.to, a.task, String(a.revision), a.reporting ?? 'substantial'], a.text],
+  );
+  tool('accept', 'Accept a checked current revision with evidence.', ref, false, (a) => [
+    ['accept', a.task, String(a.revision)],
+  ]);
+  tool(
+    'dot_result',
+    'Share a short note for a Dot request. Include task and revision only when delegated. Never include credentials or private paths.',
+    {
+      key: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/),
+      status: z.enum(['delegated', 'completed', 'blocked', 'question', 'failed']),
+      text: field,
+      task: ref.task.optional(),
+      revision: ref.revision.optional(),
+    },
+    false,
+    (a) => {
+      const link = a.status === 'delegated';
+      if (link !== !!a.task || link !== !!a.revision) throw Error();
+      return [
+        ['dot-result', a.key, a.status, ...(link ? [a.task, String(a.revision)] : [])],
+        a.text,
+      ];
+    },
+  );
+} else {
+  tool(
+    'report',
+    'Report the assigned revision to the project lead. Use none where appropriate.',
+    {
+      status: z.enum(['ready', 'result', 'question', 'blocked']),
+      commit: z
+        .string()
+        .regex(/^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/)
+        .nullable(),
+      behavior: field,
+      branch: field,
+      worktree: field,
+      tests: field,
+      evidence: field,
+      dependencies: field,
+      blockers: field,
+    },
+    false,
+    (a, b) => [['report', b.task, String(b.revision)], JSON.stringify(a)],
+  );
+}
+function call(params) {
+  try {
+    const def = definitions.get(params?.name);
+    if (!def) throw Error();
+    const target = JSON.parse(readFileSync(binding, 'utf8'));
+    if (lead !== (target.role === 'coordinator')) throw Error();
+    const [args, input = ''] = def.encode(def.schema.parse(params.arguments ?? {}), target);
+    const text = execFileSync(process.execPath, [cli, ...args], {
+      env: { CODEX_STATUS_COORD_CONFIG: target.config },
+      input,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      encoding: 'utf8',
+      timeout: 20000,
+      maxBuffer: 65536,
+    }).trim();
+    return { content: [{ type: 'text', text }] };
+  } catch {
+    return {
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: 'Coordination call failed. Check fields, original receipt and enrollment before retrying.',
+        },
+      ],
+    };
+  }
+}
+for await (const line of createInterface({ input: process.stdin })) {
+  let msg;
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    continue;
+  }
+  if (msg?.id == null) continue;
+  const { id, method, params } = msg;
+  const result =
+    method === 'initialize'
+      ? {
+          protocolVersion: params?.protocolVersion,
+          capabilities: { tools: {} },
+          serverInfo: { name: serverName, version: '1.0.0' },
+        }
+      : method === 'ping'
+        ? {}
+        : method === 'tools/list'
+          ? { tools: [...definitions.values()].map((d) => d.meta) }
+          : method === 'tools/call'
+            ? call(params)
+            : undefined;
+  console.log(
+    JSON.stringify({
+      jsonrpc: '2.0',
+      id,
+      ...(result ? { result } : { error: { code: -32601, message: 'Unknown method' } }),
+    }),
+  );
+}

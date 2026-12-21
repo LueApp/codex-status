@@ -1,0 +1,1 @@
+../../../docs/dot-mcp.md

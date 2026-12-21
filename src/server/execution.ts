@@ -51,6 +51,7 @@ type CoordinatedLaunch = {
   guard: () => void;
   role?: string;
   reporting?: string;
+  workerReport?: { task: string; revision: number } | { role: 'coordinator' };
   sequences?: number[];
   authorizeMaintenance?: () => void;
   creation?: {
@@ -469,6 +470,9 @@ export class Executions {
       ...process.env,
       CODEX_STATUS_CREATION: coordination?.creation ? '1' : '',
       CODEX_STATUS_REPORTING: coordination?.reporting ?? '',
+      CODEX_STATUS_REPORT_TARGET: coordination?.workerReport
+        ? JSON.stringify(coordination.workerReport)
+        : '',
       CODEX_STATUS_ASSIGNED_GROUP: coordination?.group ?? '',
       COLLECTOR_ID: this.config.collectorId,
       COLLECTOR_TOKEN: this.config.collectorToken,

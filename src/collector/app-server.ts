@@ -11,7 +11,7 @@ export function codexEnvironment(env: NodeJS.ProcessEnv = process.env) {
   const result = { ...env };
   for (const key of Object.keys(result))
     if (
-      /^(COLLECTOR_|CF_|DASHBOARD_|VIEWER_|REMOTE_|RELAY_|SESSION_SECRET|SPOOL_PATH|REDACTION_FILE|CODEX_STATUS_(?:CREATION|REPORTING|ASSIGNED_GROUP)$)/.test(
+      /^(COLLECTOR_|CF_|DASHBOARD_|VIEWER_|REMOTE_|RELAY_|SESSION_SECRET|SPOOL_PATH|REDACTION_FILE|CODEX_STATUS_(?:CREATION|REPORTING|ASSIGNED_GROUP|REPORT_TARGET)$)/.test(
         key,
       )
     )
@@ -39,11 +39,15 @@ export class ActiveSessionRpc {
   onQuestion?: (id: RpcId, params: unknown) => boolean;
   onDisconnect?: (message: string) => void;
 
-  async connect() {
+  async connect(reportConfig?: string, workspace?: string) {
     if (this.process) return;
     const args = ['app-server', '--listen', 'stdio://'];
+    if (reportConfig) args.push('-c', reportConfig);
     if (this.onQuestion) args.push('-c', 'features.default_mode_request_user_input=true');
     const child = spawn('codex', args, {
+      // In workspace-write mode native commands resolve the default writable
+      // root from the server process directory, even if a command supplies cwd.
+      cwd: workspace,
       env: codexEnvironment(),
       stdio: 'pipe',
     });

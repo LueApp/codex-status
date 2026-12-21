@@ -1,3 +1,5 @@
+import { DotInbox } from './dot/inbox.js';
+import type { DotInput } from './dot/binding.js';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
@@ -103,6 +105,7 @@ const returnBudget = 40 * 1024;
 const routineReport = "kind='report' AND json_extract(payload,'$.status') IN ('ready','result')";
 export class Coordination {
   private db: DatabaseSync;
+  private readonly dot: DotInbox;
   private readonly timer: ReturnType<typeof setInterval>;
   private ticking?: Promise<void>;
   private closing = false;
@@ -112,6 +115,10 @@ export class Coordination {
     private runs: Executions,
   ) {
     this.db = store.db;
+    this.dot = new DotInbox(store.db, runs.config.spoolPath, (gid) => {
+      const group = this.group(gid);
+      return !!group && this.owned(group);
+    });
     this.db.exec(`
       BEGIN IMMEDIATE;
       CREATE INDEX IF NOT EXISTS executions_session ON executions(json_extract(json,'$.sessionId'));
@@ -1037,6 +1044,7 @@ export class Coordination {
       : [];
     return {
       supportsMemberAddition: true,
+      dot: g && !actor ? this.dot.view(g.id) : undefined,
       workspaceGuest: g && !actor ? this.workspaceGuest(g.id) : undefined,
       coordinatorWorkspace:
         g && !actor ? (this.coordinatorOwner(g.coordinator)?.cwd ?? null) : undefined,
@@ -1126,6 +1134,17 @@ export class Coordination {
     return this.db.prepare('SELECT * FROM coord_messages WHERE gid=? AND key=?').get(g.id, key) as
       Message | undefined;
   }
+  dotRequest(token: string, input: DotInput) {
+    if (input.op !== 'submit') return this.dot.call(token, input);
+    const result = this.transaction(() => this.dot.call(token, input));
+    this.store.changed();
+    return result;
+  }
+  dotDecision(group: string, seq: number, action: 'approve' | 'reject') {
+    this.transaction(() => this.dot.decide(group, seq, action));
+    this.store.changed();
+    return this.view({ group });
+  }
   async command(token: string, parse: () => AgentCommand) {
     const actor =
       token &&
@@ -1184,6 +1203,11 @@ export class Coordination {
     }
     if (cmd.op !== 'report' && actor.role !== 'coordinator')
       throw new CoordinationError('Coordinator access required.', 403);
+    if (cmd.op === 'dot-result') {
+      const result = this.transaction(() => this.dot.reply(g.id, cmd));
+      this.store.changed();
+      return result;
+    }
     if (cmd.op === 'compact') {
       this.member(g, cmd.to);
       const key = 'compact:' + cmd.key;
@@ -1567,6 +1591,10 @@ export class Coordination {
               .run(c.thread ? 'recovering' : 'queued', c.seq);
         },
         role: JSON.parse(c.input).role,
+        workerReport:
+          JSON.parse(c.profile).reportTransport === 'stdio'
+            ? { task: m.task, revision: m.revision }
+            : undefined,
         reporting: m.reporting ?? 'substantial',
         sequences: [m.seq],
         creation: {
@@ -1755,6 +1783,7 @@ export class Coordination {
         .prepare('UPDATE coord_messages SET state=?,detail=? WHERE seq=?')
         .run(state, detail, m.seq);
       this.store.changed();
+      if (m.kind === 'dot') this.dot.finish(m, state);
       if (m.kind !== 'assignment') return;
       const reported = this.db
         .prepare(
@@ -1855,6 +1884,7 @@ export class Coordination {
           "SELECT max(revision) r FROM coord_messages WHERE gid=? AND task=? AND kind='assignment'",
         )
         .get(g.id, m.task);
+      const links = this.dot.links(g.id, m.task, m.revision);
       const line = JSON.stringify({
         seq: m.seq,
         kind: m.kind,
@@ -1864,6 +1894,14 @@ export class Coordination {
         superseded: latest?.r !== m.revision,
         accepted: !!assignment?.accepted,
         from: m.sender,
+        dotRequests: links,
+        ...(links
+          ? {
+              reply: this.dot.useTools(g.id)
+                ? 'Send a shareable dot_result for each current request. Use completed, blocked, question or failed with evidence. For further assignments link task and revision with delegated. Never send secrets, logs or private paths.'
+                : 'For current requests, send a concise shareable note on stdin via dot-result KEY completed|blocked|question|failed. Link any new assignments with dot-result KEY delegated TASK REVISION.',
+            }
+          : {}),
         body: JSON.parse(m.payload),
       });
       if (Buffer.byteLength(prompt) + 1 + Buffer.byteLength(line) > returnBudget) break;
@@ -1912,6 +1950,8 @@ export class Coordination {
         this.unknown(member.thread)
       )
         throw new Deferred();
+      if (head.kind === 'dot' && !this.dot.allowed(head))
+        throw new CoordinationError('Dot binding changed. Inspect and resubmit only if intended.');
       const claim = this.localRun(member.thread);
       if (!claim) throw needs(member.thread, 'Local collector ownership is unavailable.');
       if (claim.busy) throw new Deferred();
@@ -1937,7 +1977,11 @@ export class Coordination {
           if (!urgent && Date.now() < head.enqueued + collectionMs) return;
           ({ batch, prompt } = this.returnBatch(g, rows));
         } else
-          prompt = compact ? 'Requested native context compaction' : this.assignmentPrompt(g, head);
+          prompt = compact
+            ? 'Requested native context compaction'
+            : head.kind === 'dot'
+              ? this.dot.prompt(head)
+              : this.assignmentPrompt(g, head);
         input = executionSchema.parse({
           ...JSON.parse(member.profile),
           mode: 'resume',
@@ -1950,6 +1994,14 @@ export class Coordination {
         group: g.id,
         role: member.role,
         reporting: mode,
+        workerReport:
+          member.role === 'coordinator' && !compact && this.dot.useTools(g.id)
+            ? { role: 'coordinator' }
+            : head.kind === 'assignment' &&
+                member.role !== 'coordinator' &&
+                (JSON.parse(member.profile).reportTransport === 'stdio' || this.dot.useTools(g.id))
+              ? { task: head.task, revision: head.revision }
+              : undefined,
         sequences: batch.map((m) => m.seq),
         authorizeMaintenance: compact
           ? () => {

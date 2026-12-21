@@ -350,6 +350,24 @@ export function CoordinationPanel({
       setBusy(false);
     }
   }
+  async function decide(seq: number, action: 'approve' | 'reject') {
+    if (!view?.group) return;
+    setError('');
+    setBusy(true);
+    try {
+      updated(
+        await api<GroupView>('/api/coordination/dot-decision', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ group: view.group, seq, action }),
+        }),
+      );
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   const member = session && view?.participants.find((p) => p.thread === session.thread);
   const coordinator = view?.participants.find((p) => p.role === 'coordinator');
   const writable = (p: MemberInfo) => p.profile.bypass || p.profile.sandbox !== 'read-only';
@@ -454,6 +472,51 @@ export function CoordinationPanel({
             Group <code>{view.group}</code> · {view.machine} · Dispatch{' '}
             {view.issue ? 'held' : view.paused ? 'paused' : 'enabled'}
           </p>
+          {view.dot && (
+            <section aria-label="Dot requests">
+              <h3>Dot · {view.dot.project ?? 'Disconnected'}</h3>
+              <p>
+                {view.dot.mode === 'direct'
+                  ? 'Direct dispatch enabled'
+                  : view.dot.mode === 'review'
+                    ? 'Review requests before dispatch'
+                    : 'Reconnect before approving work'}
+              </p>
+              {view.dot.requests.length > 0 && (
+                <p>
+                  Coordinator folder <code>{coordinator?.profile.cwd}</code> ·{' '}
+                  {coordinator?.profile.bypass
+                    ? 'Full bypass. The coordinator can access files outside this project.'
+                    : 'Project write access'}
+                </p>
+              )}
+              {view.dot.requests.map((r) => (
+                <div key={r.seq}>
+                  <strong>{r.key}</strong> ·{' '}
+                  {r.state === 'approval' ? 'Awaiting approval' : 'Queued'}
+                  <pre dir="auto">{r.brief}</pre>
+                  {r.state === 'approval' && (
+                    <button
+                      disabled={busy || !view.dot?.mode}
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            'Send this exact brief to the enrolled coordinator using its saved permissions?',
+                          )
+                        )
+                          void decide(r.seq, 'approve');
+                      }}
+                    >
+                      Approve and queue
+                    </button>
+                  )}{' '}
+                  <button disabled={busy} onClick={() => void decide(r.seq, 'reject')}>
+                    Decline request
+                  </button>
+                </div>
+              ))}
+            </section>
+          )}
           {member && (
             <p>
               This session is enrolled as <strong>{member.role}</strong>.
@@ -674,19 +737,25 @@ export function CoordinationPanel({
                   {m.task} · r{m.revision}
                 </strong>{' '}
                 ·{' '}
-                {m.kind === 'compaction'
-                  ? 'Native compaction'
-                  : m.kind === 'report'
-                    ? 'Report received'
-                    : m.kind === 'outcome'
-                      ? 'Execution notice'
-                      : 'Assignment'}{' '}
+                {m.kind === 'dot'
+                  ? 'Dot request'
+                  : m.kind === 'dot-result'
+                    ? 'Coordinator result'
+                    : m.kind === 'compaction'
+                      ? 'Native compaction'
+                      : m.kind === 'report'
+                        ? 'Report received'
+                        : m.kind === 'outcome'
+                          ? 'Execution notice'
+                          : 'Assignment'}{' '}
                 ·{' '}
-                {m.kind === 'compaction'
-                  ? 'Session maintenance'
-                  : m.kind === 'assignment'
-                    ? 'Worker execution'
-                    : 'Delivery to coordinator'}{' '}
+                {m.kind === 'dot-result'
+                  ? 'Update for Dot'
+                  : m.kind === 'compaction'
+                    ? 'Session maintenance'
+                    : m.kind === 'assignment'
+                      ? 'Worker execution'
+                      : 'Delivery to coordinator'}{' '}
                 {m.state}
                 {m.kind === 'report' && ' · ' + JSON.parse(m.payload).status}
                 {m.accepted === 1 && ' · Accepted by coordinator'}

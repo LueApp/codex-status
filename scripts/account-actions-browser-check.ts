@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import packageJson from '../package.json' with { type: 'json' };
 import type { GroupView } from '../src/shared/coordination.js';
 import type { ServiceUpdateReceipt } from '../src/shared/service-version.js';
@@ -932,6 +933,18 @@ try {
   expect(enrollments[0].group).toBeUndefined();
   expect(enrollments[1].group).toBeTruthy();
   expect(enrollments[2].group).toBe(enrollments[1].group);
+  // The long enrollment sequence and update/reconnect scenarios share one
+  // fixture account. Leave room for the latter within the 120/minute limit.
+  // Never reset counters, relax the relay limit, or retry mutating requests.
+  const nextMinute = (Math.floor(Date.now() / 60000) + 1) * 60000;
+  const used = await relay.db
+    .prepare('SELECT max(count) AS used FROM rate_limits WHERE expires_at=?')
+    .bind(nextMinute)
+    .first<number>('used');
+  if (Number(used) >= 75 && Date.now() < nextMinute) {
+    console.log('Waiting for the fixture relay request window before update checks.');
+    await delay(nextMinute - Date.now() + 100);
+  }
   await page.goto(relay.origin + '/#dashboard');
   await expect(page.getByRole('button', { name: 'Manage enrollment', exact: true })).toBeVisible();
   await expect(page.locator('.remote-task:visible')).toHaveCount(0);

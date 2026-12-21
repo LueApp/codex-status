@@ -215,6 +215,14 @@ try {
   assert.ok(
     (await (await fetch(base + '/coordination.md')).text()).includes('Worker onboarding text'),
   );
+  assert.ok((await (await fetch(base + '/dot-mcp.md')).text()).includes('submit_project_task'));
+  const dot = spawnSync(process.execPath, [join(dir, 'app/dist/server/dot/cli.js'), '--help'], {
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  assert.equal(dot.status, 0, dot.stderr);
+  assert.match(dot.stdout, /prepare --project/);
+  assert.ok(existsSync(join(dir, 'app/scripts/codex-status-report.mjs')));
   // Exercise the same target-bound update command offered on All PCs.
   const device = 'a'.repeat(32);
   const db = new DatabaseSync(config.DB_PATH);

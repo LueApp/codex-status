@@ -17,6 +17,7 @@ export const enrollmentSchema = z
       new Set(p.map((x) => x.thread)).size === p.length,
   );
 export const profileSchema = runSettingsSchema.extend({
+  reportTransport: z.literal('stdio').optional(),
   cwd: z.string().min(1).max(4000),
   model: modelIdSchema,
   reasoningEffort: effortSchema.optional(),
@@ -55,6 +56,16 @@ export const creationProfile = profileSchema
   .strict();
 export const agentCommand = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('probe') }),
+  z
+    .strictObject({
+      op: z.literal('dot-result'),
+      key: profileRef,
+      status: z.enum(['delegated', 'blocked', 'question', 'completed', 'failed']),
+      text: field,
+      task: ref.task.optional(),
+      revision: ref.revision.optional(),
+    })
+    .refine((v) => (v.status === 'delegated' ? !!v.task && !!v.revision : !v.task && !v.revision)),
   z.strictObject({ op: z.literal('inspect'), offset: cursor }),
   z.strictObject({ op: z.literal('reports'), before: cursor, after: cursor }),
   z.strictObject({ op: z.literal('history'), before: cursor }),
@@ -106,7 +117,7 @@ export interface MemberInfo extends Participant {
 }
 export interface MessageInfo {
   seq: number;
-  kind: 'assignment' | 'report' | 'outcome' | 'compaction';
+  kind: 'assignment' | 'report' | 'outcome' | 'compaction' | 'dot' | 'dot-result';
   task: string;
   revision: number;
   sender: string;
@@ -119,6 +130,11 @@ export interface MessageInfo {
   accepted: number;
 }
 export interface GroupView {
+  dot?: {
+    project?: string;
+    mode?: 'review' | 'direct';
+    requests: { seq: number; key: string; state: string; brief: string }[];
+  };
   groups?: { id: string; coordinator: string; title: string }[];
   profiles?: {
     ref: string;
@@ -188,6 +204,13 @@ export function coordinatorSetup(view: GroupView) {
       ? [
           'Create-and-assign uses prepared absolute directories under approved profile roots. One managed writer per Git worktree. Use a stable creation key and "creation KEY" for status.',
           'Approved profiles: ' + JSON.stringify(view.profiles ?? []),
+          ...(view.dot?.project
+            ? [
+                'Dot project ' +
+                  view.dot.project +
+                  '. Use dot-result KEY delegated TASK REVISION or dot-result KEY completed|blocked|question|failed with a concise shareable note on stdin.',
+              ]
+            : []),
           'Contract v2: report TASK REVISION reads JSON on stdin: status (ready/result/question/blocked), behavior, branch, worktree, commit (full SHA or null), tests, evidence, dependencies, blockers. Keep values short. A records acceptance.',
           'Use help on first use, a contract change or an error. Use compact THREAD KEY only at a task boundary; Codex manages automatic compaction.',
         ]

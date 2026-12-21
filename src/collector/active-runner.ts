@@ -1,4 +1,4 @@
-import { checkHelper, enrolledHelper } from './coordination-helper.js';
+import { checkHelper, enrolledHelper, reportTool } from './coordination-helper.js';
 import { shellWord } from '../shared/coordination.js';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -551,8 +551,11 @@ export async function runActive(options: {
   };
   process.on('message', control);
   process.send?.({ type: 'stoppable' }, () => {});
+  let reportingTool: ReturnType<typeof reportTool> | undefined;
   try {
-    await rpc.connect();
+    if (process.env.CODEX_STATUS_REPORT_TARGET && process.env.CODEX_STATUS_ASSIGNED_GROUP)
+      reportingTool = reportTool(spool.path, process.env.CODEX_STATUS_REPORT_TARGET);
+    await rpc.connect(reportingTool?.config, reportingTool ? cwd : undefined);
     if (!sessionId) await gate('allocate');
     const tier = modelSettings.requestedServiceTier;
     const setupOverrides =
@@ -681,7 +684,12 @@ export async function runActive(options: {
     const assigned = process.env.CODEX_STATUS_ASSIGNED_GROUP;
     if (assigned && (!helper || basename(dirname(helper)) !== assigned))
       throw new Error('Coordination needs setup. Participant enrollment changed before dispatch.');
-    if (helper) {
+    if (helper && reportingTool) {
+      await reportingTool.bind(rpc, helper);
+      userInput += reportingTool.lead
+        ? '\nUse only codex_status_lead tools for coordination, without shell commands or files. Use inspect for missing recipient IDs, submit to delegate, accept after verification and dot_result for each shareable note. Use enrolled workers only. If no suitable owner exists, report blocked.'
+        : '\nYour scoped helper is the codex_status_worker report tool, already bound to this task and revision. Use it before ending. No shell or network setup.';
+    } else if (helper) {
       const issue = await checkHelper(rpc, helper, cwd, thread);
       if (issue && assigned) throw new Error(issue);
       if (issue) emit({ kind: 'notice', attention: true, text: issue });
@@ -794,6 +802,7 @@ export async function runActive(options: {
     process.off('message', control);
     process.off('disconnect', parentDisconnected);
     rpc.close();
+    reportingTool?.close();
   }
   console.log(`App Server run ended for ${basename(cwd)}.`);
 }

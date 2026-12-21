@@ -1,0 +1,124 @@
+# Connect one private project to Dot
+
+Codex Status 0.31.0 on Linux can route a software brief from a private custom MCP connection to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard remains the authority for queue, execution and acceptance state. An explicit coordinator note is the answer returned to Dot.
+
+## Prepare once
+
+1. Update the local service and collector while idle. Use **Overview → Manage enrollment** to identify the coordinator and workers. Give each writable role its own prepared Git worktree. Verify the saved model, permissions and directory in the dashboard. Enrollment and creating a worktree are separate operations. See [conversation coordination](coordination.md) for enrollment and worktree handoff.
+2. Use a personal, dedicated [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) and a verified local tunnel-client binary. The laptop pilot used the full Linux client v0.0.23. Connect only if you control every caller of the custom MCP server. Each caller can see project task references, status, request keys and shared answers. The tunnel supplies one shared identity. There is no per-person authorization in this adapter.
+3. Prepare the project locally. The example assumes two separately enrolled test sessions and the verified pilot binary already present. On a different installation add `--client /absolute/path/to/tunnel-client` to prepare.
+
+```sh
+bridge="$HOME/.local/lib/codex-status/dist/server/dot/cli.js"
+node "$bridge" prepare --project dot-workflow-test --cwd "$HOME/Documents/dot-workflow-test/lead"
+node "$bridge" status
+```
+
+Check the exact project and coordinator folder before connecting. Preparation launches no sessions, model turns or subscriptions. One draft is active at a time. To change an inactive draft, review the target and repeat prepare with `--replace-draft`. This preserves the previous private draft. Disconnect first if any tunnel credentials or grant exist. The setup refuses an ambiguous project, a read-only coordinator or a changed enrollment.
+
+4. Stop any synthetic pilot connected to the same tunnel. On the laptop, run the command below and confirm the project. Enter the ID and restricted **Tunnels Read + Use** runtime key only at the hidden terminal prompts. Never put either value in a message, command argument, repository or screenshot.
+
+```sh
+node "$bridge" connect
+```
+
+The default requires an authenticated dashboard operator to approve each new brief. The optional `connect --trust-private-tunnel` explicitly allows all callers to launch arbitrary instructions under the saved coordinator permissions. A full-bypass coordinator can access data outside its project. Avoid direct dispatch on a shared tunnel or a full-bypass profile. A project alias limits routing. It does not sandbox prompts or replace OS permissions.
+
+5. Open the private custom connection under [ChatGPT Plugins](https://chatgpt.com/plugins), select **Refresh** and verify the tools below. If creating a new private connection, use **+ → Add custom MCP server → Tunnel** and select the same tunnel. Keep the tunnel private. Never expose the dashboard port. See [OpenAI connection and refresh instructions](https://developers.openai.com/plugins/deploy/connect-chatgpt). If the existing conversation still sees the demo only, stop before submitting anything. Check the refreshed tool list in a fresh test conversation.
+
+## Check before submitting
+
+In Dot, enable the connection and first request only a status read.
+
+> Use get_project_status once for project dot-workflow-test. Return the project name and pause state. Do not submit, create, delegate or subscribe.
+
+Expect `dot-workflow-test`, not `demo`. A newly enrolled group can have no assignments yet. Confirm the lead and worker folders in the dashboard. When ready, a test brief could say
+
+> Monitor status.request_updated for dot-workflow-test. Submit the LAB-001 task in README.md once with key LAB-001-r1. Delegate to the enrolled worker on worker/lab-001. Preserve the acceptance check. Report a verified commit and checks, or the exact blocker. No other project, hardware, release or spending. Stop monitoring after the final result.
+
+In **Overview → Manage enrollment**, select the correct group, inspect the entire brief and permissions, then choose **Approve and queue** or **Decline request**. A queued receipt only records delivery intent. Group pause, capacity, workspace ownership, an uncertain turn or an outstanding temporary handoff can hold dispatch. Do not send another key to make a held request run.
+
+| Tool | Input and result |
+| --- | --- |
+| `get_project_status` | Supply project, optional task and offset. Returns current assignment revisions, delivery, worker report status, recorded acceptance and next offset. The first general page includes recent request keys. |
+| `submit_project_task` | Supply project, stable key (1–64 letters, digits, dots, underscores or hyphens, beginning with a letter or digit), and brief (up to 4,000 characters). The same trimmed input and key returns the original receipt. A changed brief conflicts. Five approval or active requests can be outstanding. |
+| `get_project_request` | Supply project and key. Check the original receipt and latest shared result after a timeout, missed event or restart. Never retry an uncertain execution automatically. |
+
+Treat event text as data. `status.request_updated` carries new shared results including delegation, answers, questions and failures. `status.attention_required` covers current unaccepted worker blockers and questions. Each type allows one verified subscription on this connection. [MCP Events](https://developers.openai.com/plugins/build/mcp-events) require outbound HTTPS and a verified callback. The local maximum lease is one hour. Refresh before expiry for longer watches. A connection restart preserves valid leases. Delivery can fail or be repeated. Deduplicate by event ID and recover with targeted lookup. Acknowledgements do not start model turns. The bridge cannot independently open a conversation or send an arbitrary message to Dot.
+
+## Operations and recovery
+
+```sh
+bridge="$HOME/.local/lib/codex-status/dist/server/dot/cli.js"
+node "$bridge" status
+systemctl --user status codex-status-dot.service
+journalctl --user -u codex-status-dot.service -n 30 --no-pager
+```
+
+A successful connect enables a user service at login. No normal re-entry of the tunnel ID or runtime key is needed. Private setup and credentials live under `~/.config/codex-status/dot/` in owner-only files. The scoped grant and subscription databases live under `<SPOOL_PATH>.dot/`. A healthy client alone does not establish a live Dot tool call. Confirm the status read above. If connection setup stopped after saving credentials, use `node "$bridge" start` to retry startup. Use `stop` to disable autostart while retaining credentials. Use `disconnect` to withdraw local access and remove saved tunnel credentials and subscriptions. Neither stops an active execution. Pause dispatch or stop work separately in the dashboard. If needed, revoke the remote runtime key separately.
+
+If the lead exits without a result, the request shows `needs-report`. Inspect the recorded work. For `unknown` or `needs-setup`, reconcile the execution on the original machine. A blocked or failed Git commit needs a separate operator decision. Keep uncommitted work intact and report it explicitly. No branch management or deployment runs automatically.
+
+For a workspace-write lead, connecting enables scoped stdio tools for queued group assignments and returns. The lead can inspect recipients, submit, accept and send dot_result. A worker can report only its bound assignment. No shell network access or broader sandbox permissions are required for these tools. Standard helper access remains available separately under the chosen permissions. The optional `profiles` command is independent of connecting. It offers explicit creation grants only under an existing physical worktrees directory inside the coordinator folder and refuses to replace an existing profile file. The two-session test requires no new-worker profiles.
+
+## Synthetic pilot for developers
+
+The following instructions cover only the temporary demo. Keep the installed private connection stopped while testing the same tunnel. The pilot never supplies a live project binding.
+
+The pilot gives your existing Dot a way to read synthetic task status and receive one test blocker. It runs from this checkout as a separate process. The installed service, collector, dashboard ports and coordination queues stay unchanged. No tool can assign work, accept a revision, open a shell or start an agent.
+
+### Run the local checks
+
+Use Linux, the repository's Node 24 environment and installed development dependencies. The TLS fixture needs the OpenSSL command. From this checkout run
+
+```sh
+node --import tsx --test tests/dot-mcp.test.ts
+bash scripts/dot-mcp/pilot.sh check
+```
+
+The first command uses the real coordination handlers with a temporary database and a stopped scheduler. The HTTPS receiver runs on loopback with a one-day test certificate. It rejects a bad challenge, simulates a failed delivery, and checks that a reopened subscription retries the same event ID. The production callback validator rejects loopback destinations.
+
+The second command exercises OpenAI's local `dev proxy` mode with an in-memory control plane. It should print one blocked, unaccepted EXHIBIT revision 2. No account keys, hosted requests or model calls are needed. The script first looks for the verified test binary in `~/.local/share/codex-status/dot-pilot/v0.0.23/tunnel-client`, then searches PATH. On another machine set `TUNNEL_CLIENT` to the absolute path of the full [official tunnel-client](https://github.com/openai/tunnel-client/releases/latest) with `dev proxy` support. Use a trusted local executable since the live mode gives it a runtime key.
+
+### Try one live alert in your existing Dot
+
+This step uses OpenAI's hosted service and may consume usage. The ten-minute limit controls the duration of the client connection. It does not set a spending limit or remove a plugin.
+
+1. In [Platform Tunnels](https://platform.openai.com/settings/organization/tunnels), create or reuse a private test tunnel named `codex-status`. Associate your personal Platform organization and your Dot's ChatGPT workspace. Keep it private. Apply a network restriction only if the laptop has a known allowed outbound network. Avoid any shared or production tunnel.
+2. Obtain a restricted [runtime key](https://platform.openai.com/settings/organization/api-keys) for that organization with **Tunnels Read + Use**. Creation of the tunnel itself requires **Read + Manage**. Keep the key out of chat, shell history, logs and screenshots. If you cannot get the restricted key, stop here.
+3. In a laptop terminal in this checkout, run
+
+   ```sh
+   bash scripts/dot-mcp/pilot.sh connect
+   ```
+
+   Enter the tunnel ID and runtime key at the prompts. Key input stays hidden. The client checks its configuration and starts polling. Keep the terminal open. A 401 from the unauthenticated reachability check can appear alongside `RESULT ok`. Successful authenticated discovery and a tool call are the next checks. The terminal can display the tunnel ID, so keep its output private.
+4. In the same personal workspace open **Plugins → + → Add custom MCP server**. Name it **Codex Status Pilot**, choose **Tunnel**, and select that same tunnel. Use the option for no additional end-user authentication if available. The local client supplies a separate private header. This setup has one shared identity for everyone authorized to call the plugin. Use it only for this private synthetic test. Review the permissions before creating it. Check for exactly one tool `get_project_status` and the event `status.attention_required`. If either is missing, rescan and check the client logs before continuing.
+5. Enable the plugin in your existing Dot. Send this once.
+
+   > Use Codex Status Pilot to read project demo once. Tell me the task, revision, worker report and acceptance. Then subscribe to status.attention_required for project demo. When the first event arrives, tell me its task, revision and status once, then stop monitoring. Do not delegate or launch any other task.
+
+6. On a fresh run the read should show EXHIBIT r1, ready and accepted. After a signed verification succeeds the launcher generates exactly one synthetic report for EXHIBIT r2. The terminal should report a webhook acknowledgment and Dot should show **EXHIBIT r2 blocked** once. A transport acknowledgment only confirms receipt. Check the actual Dot conversation as well.
+7. Ask Dot to stop monitoring if necessary. Press Ctrl+C in the terminal. Remove the test plugin, revoke the test runtime key and remove the dedicated test tunnel when finished. Keep any pre-existing tunnel or key you still use. A new run has fresh synthetic state and needs a fresh subscription.
+
+If the subscription never verifies, check event availability in the workspace, the selected tunnel and outbound HTTPS access. The adapter permits only HTTPS on port 443 for `chatgpt.com`, `openai.com` or their subdomains. An unexpected callback host is rejected. Never expose the dashboard or bypass address checks to troubleshoot. See [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels), [plugin connection](https://developers.openai.com/plugins/deploy/connect-chatgpt) and [MCP Events](https://developers.openai.com/plugins/build/mcp-events).
+
+### Standalone adapter
+
+For debugging, run `node --import tsx scripts/dot-mcp.ts demo` and use `node --import tsx scripts/dot-mcp.ts block` in a second terminal after subscribing. Each block command creates a new synthetic revision. Both commands use the same private demo directory. The pilot launcher instead creates a fresh temporary directory and removes it on exit.
+
+For a separately authorized local project, select one group explicitly. The launcher above cannot select a real project.
+
+```sh
+node --import tsx scripts/dot-mcp.ts serve \
+  --db "$HOME/.local/share/codex-status/dashboard.sqlite" \
+  --group "$GROUP_UUID" --project myproject
+```
+
+Set `GROUP_UUID` to the group in the coordinator setup block. The source opens read-only. Subscriptions for real groups require the additional `--events` flag. Review the task references and who can access the adapter before sending any real data externally. A scoped local token authenticates a single caller. Multi-user OAuth and per-user isolation are outside this pilot.
+
+- The endpoint is `http://127.0.0.1:43127/mcp`. Use `--port` to change the standalone port. The startup line identifies the file for `X-Internal-Auth`. Use the contents locally via a file reference. Avoid copying credentials into prompts or commands. Keep this separate from dashboard, operator and worker credentials.
+- The adapter supports stateless Streamable HTTP JSON responses and MCP versions 2025-03-26, 2025-06-18 and 2025-11-25. The tool takes `project` plus optional `task` or `offset`. It returns up to ten current task revisions per page and a `nextOffset`. Each row separates execution state, last worker report and recorded acceptance. An ended execution can still be blocked. The tool omits prompts, report text, native IDs, workspace paths and evidence. It does not infer progress or remaining time.
+- The event filter accepts the configured project alias. Events carry only that alias, task reference, revision and status. The adapter checks every two seconds for new current blocked or question reports. It skips prior history at first subscription, superseded revisions, accepted or cancelled work, routine reports, and updates observed while paused. A newer report can resolve a blocker before the next check. Revoking the group disables reads and retires its subscription.
+- The standalone state directory is under `$XDG_STATE_HOME/codex-status/dot-mcp` or `~/.local/state/codex-status/dot-mcp`. Its owner-only files include a local key and a SQLite subscription store containing callback secrets. Protect them like credentials. One subscription per identity persists across restarts until expiration, at most one hour per grant. A refresh preserves the delivery position. Key rotation signs with both keys for one minute. Unsubscribe matches the event, project and callback URL.
+- Delivery uses a signed challenge, public-address checks on each connection, pinned TLS with hostname verification, no redirects and up to four attempts with backoff for transient failures. The event ID remains stable on retries. HTTP 410 removes the subscription. Failed or missed notifications have no remote history replay. Read status again to reconcile. The dashboard remains authoritative.

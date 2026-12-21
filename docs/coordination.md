@@ -58,6 +58,17 @@ journalctl --user -u codex-status.service -u codex-status-collector.service --si
 
 The private service setting `DB_PATH` points to the dashboard’s recorded events. The collector’s `SPOOL_PATH` points to its local delivery queue. A project’s own build and validation logs stay at the evidence paths supplied by its worker.
 
+## Connect one Dot project
+
+On 0.31.0 or later, follow the [private Dot connection guide](dot-mcp.md). The default route sends each brief to **Overview → Manage enrollment** for review before queuing. An enrolled lead can publish an explicit shareable note. Only the note and compact task metadata are intended for the private connection. Keep logs, credentials and local paths out of notes.
+
+```sh
+"$coord" dot-result REQUEST_KEY delegated TASK 1 < note.txt
+"$coord" dot-result REQUEST_KEY completed < result.txt
+```
+
+Use a short note up to 800 characters. Other result states are `blocked`, `question` and `failed`. Each delegation links an assignment to the request key. Later return batches carry the linked keys. On a network-isolated lead, use the equivalent `dot_result` tool when advertised. Worker creation profiles may explicitly select `"reportTransport": "stdio"` to provide a task-bound reporting tool on this App Server. A failed probe withholds the turn.
+
 ## Local helper
 
 The executable named `coordinate` lives under `<absolute collector spool path>.coordination/<native thread ID>/<group UUID>/`. Use the quoted absolute path supplied by the dashboard or the current resume, from any working directory. Each executable sets `CODEX_STATUS_COORD_CONFIG` internally and invokes the installed Node helper with a sibling mode-0600 runtime file. The service authenticates the sender against a hash. Prompts, setup blocks and command arguments contain no bearer token.

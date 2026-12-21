@@ -36,6 +36,7 @@ try {
     'install-machine.sh',
     'update-machine.mjs',
     'codex-status-coordinate.mjs',
+    'codex-status-report.mjs',
   ])
     cpSync(join('scripts', name), join(stage, 'scripts', name));
   const archivePath = join(out, 'downloads', 'runtime.tar.gz');

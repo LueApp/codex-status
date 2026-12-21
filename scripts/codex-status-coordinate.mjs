@@ -16,6 +16,9 @@ Use the absolute participant helper shown by the dashboard, from any directory.
   coordinate submit THREAD TASK REVISION [routine|substantial] < instruction.txt
   coordinate steer THREAD EXECUTION TURN REQUEST_UUID < correction.txt
   coordinate report TASK REVISION < report.json
+  coordinate dot-result KEY delegated TASK REVISION < note.txt
+  coordinate dot-result KEY completed|blocked|question|failed < note.txt
+Only the coordinator can send a Dot result. Send a shareable note of at most 800 characters. No credentials or logs.
   coordinate cancel TASK REVISION
   coordinate accept TASK REVISION
 Create requires a group-approved worker or integration profile and a prepared absolute directory.
@@ -49,6 +52,7 @@ async function run() {
     submit: [3, 4],
     steer: [4],
     report: [2],
+    'dot-result': [2, 4],
     cancel: [2],
     accept: [2],
   };
@@ -89,7 +93,14 @@ async function run() {
     Object.assign(body, { to: args[0], execution: args[1], turn: args[2], key: args[3] });
   if (['report', 'cancel', 'accept'].includes(op))
     Object.assign(body, { task: args[0], revision: Number(args[1]) });
-  if (['submit', 'steer', 'report', 'create'].includes(op)) {
+  if (op === 'dot-result')
+    Object.assign(body, {
+      key: args[0],
+      status: args[1],
+      task: args[2],
+      revision: args[3] === undefined ? undefined : Number(args[3]),
+    });
+  if (['submit', 'steer', 'report', 'create', 'dot-result'].includes(op)) {
     const chunks = [];
     let size = 0;
     for await (const chunk of process.stdin) {

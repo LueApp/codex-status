@@ -1,3 +1,4 @@
+import { DotError } from './dot/inbox.js';
 import { RunSummaries, type SummaryConfig } from './run-summary.js';
 import { isCoordinationWait } from '../shared/events.js';
 import { usageRoutes, type UsageConfig } from './usage-routes.js';
@@ -211,7 +212,11 @@ export async function buildApp(config: AppConfig) {
       (req as typeof req & { collectorId: string }).collectorId = id;
       return;
     }
-    if (path === '/api/coordination/agent' && req.method === 'POST') return; // Capability authenticated in its sole handler.
+    if (
+      (path === '/api/coordination/agent' || path === '/api/coordination/dot') &&
+      req.method === 'POST'
+    )
+      return; // Capability authenticated in its sole handler.
     if (path === '/api/login' || path === '/api/pair') return;
     if (path.startsWith('/api/') && path !== '/api/logout') {
       const renewed = await auth.renew(req);
@@ -234,7 +239,7 @@ export async function buildApp(config: AppConfig) {
   app.setErrorHandler((error, _req, reply) => {
     reply
       .code(
-        error instanceof CoordinationError
+        error instanceof CoordinationError || error instanceof DotError
           ? error.status
           : error instanceof z.ZodError ||
               error instanceof UploadError ||
@@ -246,6 +251,7 @@ export async function buildApp(config: AppConfig) {
       .send({
         error:
           error instanceof CoordinationError ||
+          error instanceof DotError ||
           error instanceof UploadError ||
           error instanceof DirectoryError ||
           error instanceof RemoteError
@@ -708,12 +714,10 @@ export async function buildApp(config: AppConfig) {
       return result;
     } catch (error) {
       if (error instanceof ExchangeConflict) return reply.code(409).send({ error: error.message });
-      return reply
-        .code(502)
-        .send({
-          error:
-            'Could not verify Codex history. Refresh the conversation and check this machine’s Codex CLI before trying again.',
-        });
+      return reply.code(502).send({
+        error:
+          'Could not verify Codex history. Refresh the conversation and check this machine’s Codex CLI before trying again.',
+      });
     }
   });
   app.post('/api/sessions/rename', async (req, reply) => {

@@ -1,6 +1,9 @@
+import { resolveTarget, digest, type Grant } from '../src/server/dot/binding.js';
+import { openBridge } from '../src/server/dot/connection.js';
+import { allowedRemoteRequest } from '../src/shared/remote.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, randomBytes } from 'node:crypto';
 import {
   copyFileSync,
   chmodSync,
@@ -69,7 +72,8 @@ async function fixture(capacity: number, count: number) {
   const config = {
     mode: 'local' as const,
     dbPath: join(dir, 'service.sqlite'),
-    ...(process.env.CODEX_STATUS_HANDOFF_BROWSER === '1'
+    ...(process.env.CODEX_STATUS_HANDOFF_BROWSER === '1' ||
+    process.env.CODEX_STATUS_DOT_BROWSER === '1'
       ? { webRoot: join(process.cwd(), 'web-dist') }
       : {}),
     viewerPassword: password,
@@ -1081,7 +1085,7 @@ test('economy sample for a six-report burst', async () => {
   }
 });
 
-function approve(f: Awaited<ReturnType<typeof fixture>>, sandbox = 'read-only') {
+function approve(f: Awaited<ReturnType<typeof fixture>>, sandbox = 'read-only', stdio = false) {
   writeFileSync(
     f.config.execution.spoolPath + '.creation-profiles.json',
     JSON.stringify({
@@ -1095,6 +1099,7 @@ function approve(f: Awaited<ReturnType<typeof fixture>>, sandbox = 'read-only') 
           sandbox,
           bypass: false,
           skipGitRepoCheck: sandbox === 'read-only',
+          ...(stdio ? { reportTransport: 'stdio' } : {}),
         },
       },
     }),
@@ -1900,3 +1905,305 @@ if (process.env.CODEX_STATUS_HANDOFF_BROWSER === '1')
       await f.close();
     }
   });
+
+function dotSetup(f: Awaited<ReturnType<typeof fixture>>, mode: Grant['mode'] = 'review') {
+  const { db } = f.server.store;
+  for (const member of [f.A, f.W])
+    db.prepare('UPDATE coord_members SET profile=? WHERE thread=?').run(
+      JSON.stringify({
+        ...member.profile,
+        sandbox: 'workspace-write',
+        bypass: mode === 'direct' && member === f.A,
+      }),
+      member.thread,
+    );
+  const { binding } = resolveTarget(db, 'dot-workflow-test', f.A.profile.cwd);
+  const key = randomBytes(32).toString('base64url');
+  const grant: Grant = {
+    ...binding,
+    stdio: mode === 'review',
+    id: randomUUID(),
+    mode,
+    tokenHash: digest(key),
+  };
+  const paths = {
+    spool: f.config.execution.spoolPath,
+    port: Number(new URL(f.port).port),
+    dashboard: f.config.dbPath,
+    client: '/unused',
+  };
+  const state = paths.spool + '.dot';
+  mkdirSync(state, { mode: 0o700 });
+  writeFileSync(join(state, 'grant.json'), JSON.stringify(grant), { mode: 0o600 });
+  const auth = { authorization: 'Bearer ' + key };
+  return { state, grant, key, paths, auth };
+}
+
+test('Dot submits one private brief through MCP, reviewed by A with one slot, a writable worker, one result and no echo', async () => {
+  const f = await fixture(1, 2);
+  const { paths, grant, key, auth } = dotSetup(f);
+  const deliveries: any[] = [];
+  let bridge: Awaited<ReturnType<typeof openBridge>> | undefined;
+  let proxy: ReturnType<typeof spawn> | undefined;
+  let browser: import('@playwright/test').Browser | undefined;
+  try {
+    await f.manage('pause');
+    bridge = await openBridge(paths, grant, key, async (_, packet) => {
+      const data = JSON.parse(packet.body);
+      if (data.type === 'verification')
+        return { status: 200, body: JSON.stringify({ challenge: data.challenge }) };
+      deliveries.push(data);
+      return { status: 202, body: '' };
+    });
+    let url = bridge.address + '/mcp';
+    const headers: Record<string, string> = {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+    };
+    if (process.env.CODEX_STATUS_DOT_CLIENT) {
+      const hint = join(f.dir, 'proxy.json');
+      proxy = spawn(
+        process.env.CODEX_STATUS_DOT_CLIENT,
+        [
+          'dev',
+          'proxy',
+          '--profile-file',
+          bridge.config,
+          '--duration',
+          '90s',
+          '--url-file',
+          hint,
+          '--health-url-file',
+          join(bridge.work, 'health'),
+        ],
+        { env: { PATH: '/usr/bin:/bin', HOME: f.dir }, stdio: 'ignore' },
+      );
+      url = await until(() => {
+        try {
+          return JSON.parse(readFileSync(hint, 'utf8')).mcp_url as string;
+        } catch {
+          return null;
+        }
+      }, 'local test proxy');
+      assert.equal(new URL(url).hostname, '127.0.0.1');
+      const health = join(bridge.work, 'health');
+      assert.equal(statSync(health).mode & 0o077, 0);
+      assert.equal((await fetch(new URL('/health', readFileSync(health, 'utf8').trim()))).ok, true);
+    } else headers['x-internal-auth'] = readFileSync(join(bridge.work, 'header.key'), 'utf8');
+    const rpc = async (method: string, params: object = {}) => {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ id: randomUUID(), jsonrpc: '2.0', method, params }),
+        signal: AbortSignal.timeout(7500),
+      });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const project = grant.project;
+    const request = { project, key: 'LAB-001-r1', brief: 'DOT_FIXTURE_EDIT ' + f.W.thread };
+    const call = async (name: string, args: object) => {
+      const res = await rpc('tools/call', { name, arguments: args });
+      return res.error ? res : JSON.parse(res.result.content[0].text);
+    };
+    const submit = (extras: object = {}) => call('submit_project_task', { ...request, ...extras });
+    assert.ok(
+      (
+        await rpc('initialize', {
+          protocolVersion: '2025-11-25',
+          capabilities: {},
+          clientInfo: { name: 'pilot', version: '1' },
+        })
+      ).result,
+    );
+    const tools = (await rpc('tools/list')).result.tools;
+    assert.deepEqual(
+      tools.map((t: any) => t.name),
+      ['get_project_status', 'get_project_request', 'submit_project_task'],
+    );
+    assert.equal(tools[2].annotations.readOnlyHint, false);
+    assert.deepEqual(
+      (await rpc('events/list')).result.events.map((e: any) => e.name),
+      ['status.attention_required', 'status.request_updated'],
+    );
+    const sub = await rpc('events/subscribe', {
+      name: 'status.request_updated',
+      arguments: { project },
+      delivery: {
+        mode: 'webhook',
+        url: 'https://test.chatgpt.com/fixture',
+        secret: 'whsec_' + randomBytes(32).toString('base64'),
+      },
+    });
+    assert.ok(sub.result.id);
+    for (const extra of [
+      { project: 'elsewhere' },
+      { group: grant.group },
+      { cwd: f.dir },
+      { bypass: true },
+      { op: 'check' },
+      { sessionId: f.A.thread },
+      { brief: 'api_key=sk-redactedcanary1234' },
+    ])
+      assert.ok((await submit(extra)).error);
+    const [one, duplicate] = await Promise.all([submit(), submit()]);
+    assert.deepEqual(duplicate, one);
+    assert.equal(one.state, 'approval');
+    assert.equal(one.execution, null);
+    assert.ok(!JSON.stringify(one).includes(request.brief));
+    assert.ok((await submit({ brief: 'changed' })).error);
+    const decision = { group: f.view.group, seq: one.seq, action: 'approve' };
+    const endpoint = '/api/coordination/dot-decision';
+    assert.ok((await f.post(endpoint, decision, auth)).statusCode >= 400);
+    assert.equal(allowedRemoteRequest('POST', '/api/coordination/dot'), false);
+    assert.equal(allowedRemoteRequest('POST', endpoint), true);
+    await assert.rejects(
+      f.call(f.W, ['dot-result', request.key, 'completed'], 'wrong owner'),
+      /Coordinator access/,
+    );
+    await assert.rejects(
+      f.call(f.A, ['dot-result', request.key, 'completed'], 'premature'),
+      /no started/,
+    );
+    await f.restart();
+    if (process.env.CODEX_STATUS_DOT_BROWSER === '1') {
+      const { chromium, expect } = await import('@playwright/test');
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage();
+      await page.goto(f.port);
+      await page.getByLabel('Dashboard password').fill(f.config.viewerPassword);
+      await page.getByRole('button', { name: 'Open dashboard' }).click();
+      await page.getByRole('button', { name: 'Manage enrollment', exact: true }).click();
+      const panel = page.getByRole('region', { name: 'Dot requests' });
+      await expect(panel).toContainText(request.brief);
+      await expect(panel).toContainText('Project write access');
+      page.once('dialog', (d) => d.accept());
+      await panel.getByRole('button', { name: 'Approve and queue' }).click();
+      await expect(panel).toContainText('Queued');
+      await browser.close();
+      browser = undefined;
+    } else assert.equal((await f.post(endpoint, decision)).statusCode, 200);
+    assert.equal((await f.post(endpoint, decision)).statusCode, 409);
+    assert.equal((await submit()).state, 'queued');
+    await delay(1000);
+    assert.equal(f.events().length, 1);
+    assert.equal(f.events()[0].execution, null);
+    await f.manage('resume');
+    await until(
+      () => deliveries.find((d) => d.data.status === 'completed'),
+      'verified result callback',
+    );
+    const status = await call('get_project_request', { project, key: request.key });
+    assert.equal(status.result.status, 'completed');
+    assert.equal(status.state, 'ended');
+    assert.equal(status.result.text, 'Fixture edit checked. No hardware tests.');
+    assert.equal(f.rec(status.execution)?.sessionId, f.A.thread);
+    assert.equal(f.rec(status.execution)?.runSettings?.bypass, false);
+    assert.equal(f.rec(status.execution)?.cwd, f.A.profile.cwd);
+    assert.equal(readFileSync(join(f.W.profile.cwd, 'dot-fixture.txt'), 'utf8'), 'fixture change');
+    assert.deepEqual(
+      deliveries.map((item) => item.data.status),
+      ['delegated', 'completed'],
+    );
+    assert.equal(f.event('DOT-EDIT')?.accepted, 1);
+    assert.equal((await call('get_project_status', { project })).tasks[0].accepted, true);
+    assert.deepEqual(await submit(), status);
+    await until(() => f.event('DOT-EDIT', 1, 'report')?.state === 'ended', 'review ended');
+    assert.equal(f.events().filter((m) => m.execution).length, 3);
+    assert.equal(f.events().filter((m) => m.kind === 'dot-result').length, 2);
+    await assert.rejects(
+      f.call(f.A, ['dot-result', request.key, 'failed'], 'stale'),
+      /final result/,
+    );
+    for (const privateValue of [key, f.dir, f.A.thread, f.W.thread, request.brief])
+      assert.ok(!JSON.stringify(deliveries).includes(privateValue));
+  } finally {
+    proxy?.kill();
+    await browser?.close();
+    await bridge?.close();
+    await f.close();
+  }
+});
+
+test('Dot direct requests respect pause, fail closed on grant withdrawal and do not infer success', async () => {
+  const f = await fixture(1, 2);
+  try {
+    await f.manage('pause');
+    const { auth, state, grant } = dotSetup(f, 'direct');
+    const post = (key: string, headers = auth) =>
+      f.post(
+        '/api/coordination/dot',
+        { op: 'submit', project: grant.project, key, brief: 'Check fixture only' },
+        headers,
+      );
+    assert.equal((await post('brief', { authorization: 'Bearer invalid' })).statusCode, 403);
+    const first = (await post('brief')).json();
+    assert.equal(first.state, 'queued');
+    assert.equal(first.execution, null);
+    await f.manage('resume');
+    await until(() => f.event('brief', 1, 'dot')?.state === 'ended', 'coordinator finish');
+    const done = (await post('brief')).json();
+    assert.equal(done.result.status, 'needs-report');
+    await f.manage('pause');
+    for (let i = 0; i < 5; i++) assert.equal((await post('next' + i)).json().state, 'queued');
+    assert.equal((await post('too-many')).statusCode, 409);
+    const r = f.event('next0', 1, 'dot')!;
+    assert.equal(
+      (
+        await f.post('/api/coordination/dot-decision', {
+          group: f.view.group,
+          seq: r.seq,
+          action: 'reject',
+        })
+      ).statusCode,
+      200,
+    );
+    assert.equal((await post('next0')).json().result.status, 'rejected');
+    rmSync(join(state, 'grant.json'));
+    assert.equal((await post('next1')).statusCode, 403);
+    await f.manage('resume');
+    await until(() => f.event('next4', 1, 'dot')?.state === 'needs-setup', 'withdrawn grant');
+    assert.equal(f.events().filter((m) => m.execution).length, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+test('scoped stdio reporting gates a new writable worker and binds each subsequent revision', async () => {
+  const f = await fixture(1, 1);
+  try {
+    const { execFileSync } = await import('node:child_process');
+    const folder = join(f.dir, 'prepared');
+    execFileSync('git', ['init', '-q', folder]);
+    approve(f, 'workspace-write', true);
+    writeFileSync(join(f.dir, 'deny-probe'), '');
+    const first = await f.call(
+      f.A,
+      ['create', 'isolated', 'worker', 'Isolated', folder, 'selected', 'TASK', '1'],
+      'FIXTURE_REPORT',
+    );
+    await until(() => f.event('TASK')?.state === 'needs-setup', 'tool unavailable');
+    const original = await f.call(f.A, ['creation', 'isolated']);
+    assert.ok(original.thread);
+    assert.equal(f.rec(first.execution)?.turnStarted, false);
+    rmSync(join(f.dir, 'deny-probe'));
+    await f.call(f.A, ['repair', 'isolated']);
+    await until(() => f.event('TASK', 1, 'report')?.state === 'ended', 'report through tool');
+    await f.call(f.A, ['submit', original.thread, 'TASK', '2'], 'FIXTURE_REPORT');
+    await until(() => f.event('TASK', 2, 'report')?.state === 'ended', 'second tool report');
+    assert.equal(f.event('TASK', 2, 'report')?.sender, original.thread);
+    assert.equal(f.rec(first.execution)?.runSettings?.bypass, false);
+    const calls = readFileSync(join(f.dir, 'calls'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+    assert.equal(calls.filter((c) => c.method === 'thread/start').length, 1);
+    assert.equal(
+      calls.filter((c) => c.method === 'turn/start' && c.params.threadId === original.thread)
+        .length,
+      2,
+    );
+  } finally {
+    await f.close();
+  }
+});
