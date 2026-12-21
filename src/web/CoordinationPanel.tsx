@@ -1,3 +1,5 @@
+import { DotRequests, permissionLabels } from './DotRequests.js';
+import { useCoordinationRead } from './useCoordinationRead.js';
 import { NativeWorkers } from './NativeWorkers.js';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -97,44 +99,6 @@ export function EnrollmentButton({
         )}
     </>
   );
-}
-
-// A slow poll must not overwrite a newer enrollment or group-management receipt.
-function useCoordinationRead<T>(path: string) {
-  const { api } = useApiClient();
-  const [result, setResult] = useState<{ path: string; data: T }>();
-  const [error, setError] = useState('');
-  const generation = useRef(0);
-  useEffect(() => {
-    const abort = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    async function load() {
-      const before = generation.current;
-      try {
-        const next = await api<T>(path, { signal: abort.signal });
-        if (!abort.signal.aborted && before === generation.current) {
-          setResult({ path, data: next });
-          setError('');
-        }
-      } catch (cause) {
-        if (!abort.signal.aborted && before === generation.current)
-          setError((cause as Error).message);
-      } finally {
-        if (!abort.signal.aborted) timer = setTimeout(load, 4500);
-      }
-    }
-    void load();
-    return () => {
-      abort.abort();
-      clearTimeout(timer);
-    };
-  }, [api, path]);
-  function replace(next: T) {
-    generation.current++;
-    setResult({ path, data: next });
-    setError('');
-  }
-  return { data: result?.path === path ? result.data : undefined, error, replace };
 }
 
 function EnrollmentForm({
@@ -299,12 +263,6 @@ function EnrollmentForm({
     </div>
   );
 }
-
-const permissionLabels: Record<SessionPermission, string> = {
-  'read-only': 'Read only',
-  'workspace-write': 'Project write access',
-  'full-access': 'Full access (no sandbox)',
-};
 
 function SessionPermissions({
   member,
@@ -606,15 +564,21 @@ export function CoordinationPanel({
             {view.issue ? 'held' : view.paused ? 'paused' : 'enabled'}
           </p>
           {view.dot && (
-            <section aria-label="Dot requests">
-              <h3>Dot · {view.dot.project ?? 'Disconnected'}</h3>
-              <p>
-                {view.dot.mode === 'direct'
-                  ? 'Direct dispatch enabled'
-                  : view.dot.mode === 'review'
-                    ? 'Review requests before dispatch'
-                    : 'Reconnect before approving work'}
-              </p>
+            <>
+              <DotRequests
+                view={{
+                  group: view.group,
+                  paused: view.paused,
+                  dot: view.dot,
+                  coordinatorFolder: coordinator?.profile.cwd,
+                  coordinatorAccess:
+                    coordinator &&
+                    (view.dot.permissions?.[coordinator.thread]?.permission ??
+                      (coordinator.profile.bypass ? 'full-access' : coordinator.profile.sandbox)),
+                }}
+                busy={busy || !!readError}
+                decide={decide}
+              />
               {view.dot.permissions && (
                 <small>
                   Change access under Enrolled participants. Each approved choice applies to future
@@ -622,49 +586,7 @@ export function CoordinationPanel({
                   creation profiles keep their own settings.
                 </small>
               )}
-              {view.dot.permissions &&
-                Object.values(view.dot.permissions).some((i) => i.permission === 'full-access') && (
-                  <p className="warning">
-                    This group includes sessions with full access. They can read or change files
-                    outside this project.
-                  </p>
-                )}
-              {view.dot.requests.length > 0 && (
-                <p>
-                  Coordinator folder <code>{coordinator?.profile.cwd}</code> ·{' '}
-                  {coordinator && view.dot.permissions?.[coordinator.thread]
-                    ? permissionLabels[view.dot.permissions[coordinator.thread].permission]
-                    : coordinator?.profile.bypass
-                      ? 'Full bypass. The coordinator can access files outside this project.'
-                      : 'Project write access'}
-                </p>
-              )}
-              {view.dot.requests.map((r) => (
-                <div key={r.seq}>
-                  <strong>{r.key}</strong> ·{' '}
-                  {r.state === 'approval' ? 'Awaiting approval' : 'Queued'}
-                  <pre dir="auto">{r.brief}</pre>
-                  {r.state === 'approval' && (
-                    <button
-                      disabled={busy || !view.dot?.mode}
-                      onClick={() => {
-                        if (
-                          window.confirm(
-                            'Send this exact brief to the enrolled coordinator using its saved permissions?',
-                          )
-                        )
-                          void decide(r.seq, 'approve');
-                      }}
-                    >
-                      Approve and queue
-                    </button>
-                  )}{' '}
-                  <button disabled={busy} onClick={() => void decide(r.seq, 'reject')}>
-                    Decline request
-                  </button>
-                </div>
-              ))}
-            </section>
+            </>
           )}
           {member && (
             <p>

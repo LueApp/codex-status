@@ -11,6 +11,7 @@ import {
 import { pollAccount } from './account-polling.js';
 import { ApiProvider } from './ApiContext.js';
 import { EnrollmentButton } from './CoordinationPanel.js';
+import { DotOverviewCard } from './DotRequests.js';
 import { remoteApiClient, localMachineClient, type ApiClient } from './api-client.js';
 import { directClient } from './transport.js';
 import { localMachineAddresses } from './local-machines.js';
@@ -557,6 +558,28 @@ export function RemoteOverview({
         </div>
       )}
       <Activity mode={section === 'tasks' ? 'visible' : 'hidden'}>
+        {coordinatable.map((machine) => {
+          const dot = machine.snapshot?.dot;
+          if (
+            !dot ||
+            (machineFilter === 'all' && filters.machine !== 'all' && filters.machine !== machine.id)
+          )
+            return null;
+          const client = clientFor(machine);
+          return (
+            <ApiProvider
+              key={overview!.user.id + client.connectionScope() + dot.group + dot.project}
+              value={client}
+            >
+              <DotOverviewCard
+                summary={dot}
+                machine={machine.name}
+                stale={!!error || !!machine.error || !machine.online}
+                onDecision={() => refreshAfterAction(machine.id)}
+              />
+            </ApiProvider>
+          );
+        })}
         <DashboardTasks
           entries={allEntries}
           workspace={machineFilter}

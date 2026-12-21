@@ -2,6 +2,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { configuredRedactor } from '../../collector/redact.js';
 import type {
   AgentCommand,
+  DotOverview,
+  GroupView,
   MessageInfo,
   PermissionDecision,
   Profile,
@@ -176,18 +178,57 @@ export class DotInbox {
           ' delegated TASK REVISION < note.txt and end the turn. Never send secrets, logs or private paths. Delivery alone is not completion.',
     ].join('\n');
   }
-  view(gid: string) {
+  overview(): DotOverview | undefined {
     const b = this.binding();
+    if (!b) return;
+    const approvals = this.db
+      .prepare(
+        "SELECT count(*) n FROM coord_messages WHERE gid=? AND kind='dot' AND state='approval' AND execution IS NULL AND json_extract(payload,'$.grant')=?",
+      )
+      .get(b.group, b.id);
+    // An ended lead run can still be waiting for a delegated worker.
+    const latest = this.db
+      .prepare(
+        `SELECT m.task AS key, CASE WHEN m.kind='dot-result' THEN json_extract(m.payload,'$.status')
+        ELSE m.state END AS status
+       FROM coord_messages m JOIN coord_messages d ON d.gid=m.gid AND d.key='dot:'||m.task
+       WHERE m.gid=? AND m.kind IN ('dot','dot-result') AND json_extract(d.payload,'$.grant')=?
+       ORDER BY m.seq DESC LIMIT 1`,
+      )
+      .get(b.group, b.id) as DotOverview['latest'];
+    return { group: b.group, project: b.project, approvals: Number(approvals?.n), latest };
+  }
+  view(gid: string, currentOnly = false): GroupView['dot'] {
+    const b = this.binding();
+    if (currentOnly && b?.group !== gid) return;
     const requests = this.db
       .prepare(
         `SELECT seq,task AS key,state,json_extract(payload,'$.brief') AS brief FROM coord_messages
-      WHERE gid=? AND kind='dot' AND state IN ('approval','queued') AND execution IS NULL ORDER BY seq LIMIT 10`,
+      WHERE gid=? AND kind='dot' AND state IN ('approval','queued') AND execution IS NULL
+      AND (? IS NULL OR json_extract(payload,'$.grant')=?) ORDER BY seq LIMIT 10`,
       )
-      .all(gid) as { seq: number; key: string; state: string; brief: string }[];
+      .all(gid, currentOnly ? b!.id : null, currentOnly ? b!.id : null) as {
+      seq: number;
+      key: string;
+      state: string;
+      brief: string;
+    }[];
     if (b?.group !== gid && !requests.length) return;
     return {
       project: b?.group === gid ? b.project : undefined,
       mode: b?.group === gid ? b.mode : undefined,
+      results:
+        b?.group === gid
+          ? (this.db
+              .prepare(
+                `SELECT r.seq,r.task AS key,r.enqueued AS at,json_extract(r.payload,'$.status') AS status,
+          json_extract(r.payload,'$.text') AS text
+        FROM coord_messages r JOIN coord_messages d ON d.gid=r.gid AND d.key='dot:'||r.task
+        WHERE r.gid=? AND r.kind='dot-result' AND json_extract(d.payload,'$.grant')=?
+        ORDER BY r.seq DESC LIMIT 5`,
+              )
+              .all(gid, b.id) as NonNullable<GroupView['dot']>['results'])
+          : undefined,
       permissions:
         b?.group === gid && b.mode === 'review'
           ? Object.fromEntries(

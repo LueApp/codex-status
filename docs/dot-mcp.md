@@ -1,6 +1,15 @@
 # Connect one private project to Dot
 
-Codex Status 0.32.0 on Linux can route a software brief from a private custom MCP connection to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard remains the authority for queue, execution and acceptance state. An explicit coordinator note is the answer returned to Dot.
+Codex Status 0.33.0 on Linux can route a software brief from a private custom MCP connection to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard remains the authority for queue, execution and acceptance state. An explicit coordinator note is the answer returned to Dot.
+
+## Use a connected project
+
+1. Start in your existing Dot conversation. Ask it to submit one task with a stable request key. For a notification, ask Dot to monitor `status.request_updated` before submitting. Keep the laptop awake and online.
+2. On the laptop or the paired website, open **Overview**. Check the PC and project in the **Dot** card above the tasks. Select **Review requests**. The dashboard loads the full brief when opened. Verify the working folder, access and complete instructions before choosing **Approve and queue** or **Decline request**. A paused group holds approved work.
+3. Check worker progress on the existing task cards. Choose **View requests** on the Dot card and expand an entry under **Recent coordinator updates**. The five newest notes show the request key, time and outcome. Delegation means the lead handed work to a worker. Check its completed result and evidence before treating the work as finished. The operator can also read these updates without a Dot subscription.
+4. Continue chatting in Dot. If the notification is missing, ask Dot to call `get_project_request` with the original project and key. Avoid resubmitting under another key.
+
+The card requires operator access, a matching project grant and an updated dashboard and service. If a PC is unavailable, reconnect before reviewing. For 0.32.0 or to inspect earlier activity, open **Overview → Manage enrollment**, select the group and inspect **Recent assignments and returns**. Permission changes still require the local dashboard.
 
 ## Prepare once
 
@@ -36,7 +45,7 @@ Expect `dot-workflow-test`, not `demo`. A newly enrolled group can have no assig
 
 > Monitor status.request_updated for dot-workflow-test. Submit the LAB-001 task in README.md once with key LAB-001-r1. Delegate to the enrolled worker on worker/lab-001. Preserve the acceptance check. Report a verified commit and checks, or the exact blocker. No other project, hardware, release or spending. Stop monitoring after the final result.
 
-In **Overview → Manage enrollment**, select the correct group, inspect the entire brief and permissions, then choose **Approve and queue** or **Decline request**. A queued receipt only records delivery intent. Group pause, capacity, workspace ownership, an uncertain turn or an outstanding temporary handoff can hold dispatch. Do not send another key to make a held request run.
+In **Overview → Review requests**, check the project, inspect the entire brief and permissions, then choose **Approve and queue** or **Decline request**. A queued receipt only records delivery intent. Group pause, capacity, workspace ownership, an uncertain turn or an outstanding temporary handoff can hold dispatch. Do not send another key to make a held request run.
 
 | Tool | Input and result |
 | --- | --- |

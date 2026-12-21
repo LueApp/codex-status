@@ -105,7 +105,7 @@ export async function buildApp(config: AppConfig) {
   const coordination = executions?.config.enabled ? new Coordination(store, executions) : null;
   if (coordination) coordinationRoutes(app, coordination, auth.operator);
   const timeout = config.heartbeatTimeoutMs ?? 35000;
-  const clients = new Map<ServerResponse, () => void>();
+  const clients = new Map<ServerResponse, { dispose: () => void; operator: boolean }>();
   let closing = false;
   let notifyTimer: ReturnType<typeof setTimeout> | undefined;
   const taskControls = (task: Parameters<typeof sessions.displayTask>[0]) => {
@@ -151,10 +151,14 @@ export async function buildApp(config: AppConfig) {
     notifyTimer = setTimeout(() => {
       notifyTimer = undefined;
       const s = snapshot();
-      const message = `id: ${s.revision}\nevent: snapshot\ndata: ${JSON.stringify(s)}\n\n`;
-      for (const client of clients.keys()) {
+      const format = (value: typeof s) =>
+        `id: ${s.revision}\nevent: snapshot\ndata: ${JSON.stringify(value)}\n\n`;
+      const dot = coordination?.dotOverview();
+      let message: string | undefined, operatorMessage: string | undefined;
+      for (const [client, { operator }] of clients) {
         if (client.writableLength > 2 * 1024 * 1024) client.destroy();
-        else client.write(message);
+        else if (operator && dot) client.write((operatorMessage ??= format({ ...s, dot })));
+        else client.write((message ??= format(s)));
       }
     }, 100);
   }
@@ -531,6 +535,7 @@ export async function buildApp(config: AppConfig) {
       }
     | undefined;
   app.get<{ Querystring: { tasksSince?: string } }>('/api/snapshot', async (req) => {
+    const dot = coordination && (await auth.operator(req)) ? coordination.dotOverview() : undefined;
     const revision = store.taskRevision();
     if (!cachedTasks || cachedTasks.revision !== revision) {
       const value = snapshot();
@@ -544,6 +549,7 @@ export async function buildApp(config: AppConfig) {
     const { token, tasks, truncated } = cachedTasks;
     return {
       ...store.snapshotStatus(timeout),
+      dot,
       taskToken: token,
       tasksTruncated: truncated,
       ...(req.query.tasksSince === token ? {} : { tasks }),
@@ -855,6 +861,7 @@ export async function buildApp(config: AppConfig) {
     return { ok: true };
   });
   app.get('/api/events', async (req, reply) => {
+    const operator = !!coordination && (await auth.operator(req));
     if (closing) return reply.code(503).send({ error: 'Service is closing' });
     if (clients.size >= 50) return reply.code(503).send({ error: 'Too many live viewers' });
     reply.hijack();
@@ -866,7 +873,7 @@ export async function buildApp(config: AppConfig) {
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
     });
-    const s = snapshot();
+    const s = { ...snapshot(), dot: operator ? coordination?.dotOverview() : undefined };
     // A fresh persisted snapshot on every connection reconciles any Last-Event-ID gap.
     raw.write(`retry: 2000\nid: ${s.revision}\nevent: snapshot\ndata: ${JSON.stringify(s)}\n\n`);
     function dispose() {
@@ -888,7 +895,7 @@ export async function buildApp(config: AppConfig) {
       dispose();
       raw.end();
     }, 5 * 60000).unref();
-    clients.set(raw, dispose);
+    clients.set(raw, { dispose, operator });
     raw.once('finish', dispose);
     raw.once('close', dispose);
     if (raw.destroyed || raw.writableEnded) dispose();
@@ -900,7 +907,7 @@ export async function buildApp(config: AppConfig) {
     closing = true;
     previews.closeAll();
     remote.stop();
-    for (const [client, dispose] of clients) {
+    for (const [client, { dispose }] of clients) {
       dispose();
       client.end();
     }

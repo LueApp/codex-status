@@ -1,4 +1,5 @@
 import { CoordinationPanel, EnrollmentButton } from './CoordinationPanel.js';
+import { DotOverviewCard } from './DotRequests.js';
 import React, { Activity, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { attention, connection, type Snapshot, type Task } from '../shared/events.js';
@@ -628,6 +629,13 @@ function App() {
               </div>
             )}
             <Activity mode={section === 'tasks' ? 'visible' : 'hidden'}>
+              {auth.canCoordinate && snapshot?.dot && (
+                <DotOverviewCard
+                  key={displayClient.connectionScope() + snapshot.dot.group + snapshot.dot.project}
+                  summary={snapshot.dot}
+                  stale={stale}
+                />
+              )}
               <DashboardTasks
                 entries={tasks.map((task) => {
                   const collector = collectorFor(task);

@@ -27,6 +27,7 @@ import {
   profileSchema,
   shellWord,
   type AgentCommand,
+  type DotReview,
   type GroupView,
   type MemberInfo,
   type MessageInfo,
@@ -134,6 +135,8 @@ export class Coordination {
       CREATE INDEX IF NOT EXISTS coord_unfinished ON coord_messages(gid,recipient,seq) WHERE state IN ('queued','starting','running');
       CREATE INDEX IF NOT EXISTS coord_execution ON coord_messages(gid,execution);
       CREATE INDEX IF NOT EXISTS coord_assignments ON coord_messages(gid,task,revision,kind);
+      CREATE INDEX IF NOT EXISTS coord_dot_recent ON coord_messages(gid,seq) WHERE kind IN ('dot','dot-result');
+      CREATE INDEX IF NOT EXISTS coord_dot_waiting ON coord_messages(gid,state) WHERE kind='dot' AND execution IS NULL;
       CREATE TABLE IF NOT EXISTS coord_dot_permissions(
         seq INTEGER PRIMARY KEY, gid TEXT NOT NULL, grantId TEXT NOT NULL, thread TEXT NOT NULL, session TEXT NOT NULL,
         key TEXT, version INTEGER NOT NULL, permission TEXT NOT NULL, state TEXT NOT NULL,
@@ -1194,10 +1197,28 @@ export class Coordination {
     this.store.changed();
     return this.view({ group: input.group });
   }
-  dotDecision(group: string, seq: number, action: 'approve' | 'reject') {
+  dotOverview() {
+    return this.dot.overview();
+  }
+  dotReview(group: string): DotReview {
+    const g = this.group(group);
+    const dot = this.dot.view(group, true);
+    if (!g || !dot) throw new CoordinationError('Dot project changed. Refresh Overview.');
+    const profile: Profile = JSON.parse(this.member(g, g.coordinator).profile);
+    return {
+      group,
+      dot,
+      paused: !!g.paused,
+      coordinatorFolder: profile.cwd,
+      coordinatorAccess:
+        dot.permissions?.[g.coordinator]?.permission ??
+        (profile.bypass ? 'full-access' : profile.sandbox),
+    };
+  }
+  dotDecision(group: string, seq: number, action: 'approve' | 'reject', compact = false) {
     this.transaction(() => this.dot.decide(group, seq, action));
     this.store.changed();
-    return this.view({ group });
+    return compact ? this.dotReview(group) : this.view({ group });
   }
   async command(token: string, parse: () => AgentCommand) {
     const actor =

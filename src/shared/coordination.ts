@@ -151,12 +151,20 @@ export interface MessageInfo {
   detail: string | null;
   accepted: number;
 }
+// Only this short operator summary travels with dashboard snapshots. Fetch briefs on demand.
+export interface DotOverview {
+  group: string;
+  project: string;
+  approvals: number;
+  latest?: { key: string; status: string };
+}
 export interface GroupView {
   dot?: {
     project?: string;
     mode?: 'review' | 'direct';
     permissions?: Record<string, PermissionInfo>;
     requests: { seq: number; key: string; state: string; brief: string }[];
+    results?: { seq: number; key: string; status: string; text: string; at: number }[];
   };
   groups?: { id: string; coordinator: string; title: string }[];
   profiles?: {
@@ -197,6 +205,10 @@ export interface GroupView {
   participants: MemberInfo[];
   messages: MessageInfo[];
 }
+export type DotReview = Pick<GroupView, 'group' | 'paused' | 'dot'> & {
+  coordinatorFolder?: string;
+  coordinatorAccess?: SessionPermission;
+};
 export function shellWord(value: string) {
   return "'" + value.replaceAll("'", "'\\''") + "'";
 }

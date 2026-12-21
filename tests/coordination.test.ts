@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { buildApp } from '../src/server/app.js';
+import { createAuth } from '../src/server/auth.js';
 import type { GroupView, MemberInfo, Participant } from '../src/shared/coordination.js';
 import type { ExecutionRecord } from '../src/shared/execution.js';
 import type { Snapshot, Task } from '../src/shared/events.js';
@@ -2152,6 +2153,28 @@ test('Dot submits one private brief through MCP, reviewed by A with one slot, a 
     assert.equal(one.state, 'approval');
     assert.equal(one.execution, null);
     assert.ok(!JSON.stringify(one).includes(request.brief));
+    const get = async (url: string, headers = f.headers) => f.server.app.inject({ url, headers });
+    const snapshot = (await get('/api/snapshot')).json<Snapshot>();
+    const shortPath = '/api/snapshot?tasksSince=' + snapshot.taskToken;
+    const reviewPath = '/api/coordination?dot=' + grant.group;
+    const viewer = {
+      authorization: 'Bearer ' + (await createAuth(f.config).issue(undefined, 'viewer')),
+    };
+    assert.equal((await get(shortPath, viewer)).json().dot, undefined);
+    assert.equal((await get(reviewPath, viewer)).statusCode, 403);
+    assert.equal((await get('/api/coordination?dot=' + randomUUID())).statusCode, 409);
+    assert.equal((await get(shortPath)).json().tasks, undefined);
+    assert.equal((await get(shortPath)).json().dot.approvals, 1);
+    assert.equal(snapshot.dot?.project, project);
+    assert.equal(snapshot.dot?.latest?.status, 'approval');
+    assert.ok(JSON.stringify(snapshot.dot).length < 512);
+    for (const sensitive of [request.brief, grant.id, key, f.A.thread, f.dir])
+      assert.ok(!JSON.stringify(snapshot.dot).includes(sensitive));
+    const details = (await get(reviewPath)).json();
+    assert.equal(details.dot.requests[0].brief, request.brief);
+    assert.equal(details.messages, undefined);
+    assert.equal(details.participants, undefined);
+    assert.equal(details.paused, true);
     assert.ok((await submit({ brief: 'changed' })).error);
     const decision = { group: f.view.group, seq: one.seq, action: 'approve' };
     const endpoint = '/api/coordination/dot-decision';
@@ -2170,19 +2193,35 @@ test('Dot submits one private brief through MCP, reviewed by A with one slot, a 
     if (process.env.CODEX_STATUS_DOT_BROWSER === '1') {
       const { chromium, expect } = await import('@playwright/test');
       browser = await chromium.launch({ headless: true });
-      const page = await browser.newPage();
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
       await page.goto(f.port);
       await page.getByLabel('Dashboard password').fill(f.config.viewerPassword);
       await page.getByRole('button', { name: 'Open dashboard' }).click();
-      await page.getByRole('button', { name: 'Manage enrollment', exact: true }).click();
+      const overview = page.getByRole('region', { name: 'Dot · ' + project });
+      await expect(overview).toContainText('1 awaiting approval');
+      await expect(overview).not.toContainText(request.brief);
+      await overview.getByRole('button', { name: 'Review requests' }).click();
       const panel = page.getByRole('region', { name: 'Dot requests' });
       await expect(panel).toContainText(request.brief);
       await expect(panel).toContainText('Project write access');
+      await expect(overview).toContainText('Dispatch paused');
+      for (const width of [390, 1280]) {
+        await page.setViewportSize({ width, height: 860 });
+        assert.ok(
+          await overview.evaluate(
+            (el) =>
+              el.scrollWidth <= el.clientWidth + 1 &&
+              el.getBoundingClientRect().right <= innerWidth + 1,
+          ),
+        );
+      }
+      page.once('dialog', (d) => d.dismiss());
+      await panel.getByRole('button', { name: 'Approve and queue' }).click();
+      assert.equal((await submit()).state, 'approval');
       page.once('dialog', (d) => d.accept());
       await panel.getByRole('button', { name: 'Approve and queue' }).click();
       await expect(panel).toContainText('Queued');
-      await browser.close();
-      browser = undefined;
+      await expect(overview.locator('.dot-status')).toContainText('Queued');
     } else assert.equal((await f.post(endpoint, decision)).statusCode, 200);
     assert.equal((await f.post(endpoint, decision)).statusCode, 409);
     assert.equal((await submit()).state, 'queued');
@@ -2198,6 +2237,24 @@ test('Dot submits one private brief through MCP, reviewed by A with one slot, a 
     assert.equal(status.result.status, 'completed');
     assert.equal(status.state, 'ended');
     assert.equal(status.result.text, 'Fixture edit checked. No hardware tests.');
+    const finalSummary = (await get(shortPath)).json().dot;
+    assert.equal(finalSummary.approvals, 0);
+    assert.equal(finalSummary.latest.status, 'completed');
+    assert.ok(!JSON.stringify(finalSummary).includes(status.result.text));
+    const log = (await get(reviewPath)).json().dot.results;
+    assert.deepEqual(
+      log.map((n: { status: string }) => n.status),
+      ['completed', 'delegated'],
+    );
+    if (browser) {
+      const { expect } = await import('@playwright/test');
+      const page = browser.contexts()[0].pages()[0];
+      const overview = page.getByRole('region', { name: 'Dot · ' + project });
+      await expect(overview.locator('.dot-status')).toContainText('Completed');
+      await overview.locator('summary').filter({ hasText: 'Completed' }).click({ timeout: 10000 });
+      await expect(overview).toContainText(status.result.text);
+      await expect(overview.getByRole('button', { name: 'Approve and queue' })).toHaveCount(0);
+    }
     assert.equal(f.rec(status.execution)?.sessionId, f.A.thread);
     assert.equal(f.rec(status.execution)?.runSettings?.bypass, false);
     assert.equal(f.rec(status.execution)?.cwd, f.A.profile.cwd);
@@ -2218,6 +2275,61 @@ test('Dot submits one private brief through MCP, reviewed by A with one slot, a 
     );
     for (const privateValue of [key, f.dir, f.A.thread, f.W.thread, request.brief])
       assert.ok(!JSON.stringify(deliveries).includes(privateValue));
+    if (browser && process.env.CODEX_STATUS_DOT_RELAY === '1') {
+      await f.manage('pause');
+      const next = await submit({
+        key: 'LAB-002-r1',
+        brief: 'Check the next fixture task on the worker branch. Preserve existing files.',
+      });
+      assert.equal(next.state, 'approval');
+      const { expect } = await import('@playwright/test');
+      const { githubFixture, localRelay, login, post } = await import('./remote-harness.js');
+      const github = githubFixture();
+      const relay = await localRelay(join(f.dir, 'relay'), github, 0, true);
+      try {
+        const cookie = await login(relay.origin, github, { id: 104, login: 'dot-lab' });
+        const remote = f.server.remote;
+        const pair = (await remote.startPair(relay.origin)).pairing!;
+        assert.equal(
+          (await post(relay.origin, '/remote/enrollment/claim', { code: pair.code }, cookie))
+            .status,
+          200,
+        );
+        await remote.confirm(pair.id, 'github:104');
+        await until(() => remote.status().state === 'connected', 'remote Dot review');
+        const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+        await context.addCookies([
+          {
+            name: 'dev_codex_account',
+            value: cookie.split('=')[1],
+            url: relay.origin,
+            httpOnly: true,
+            sameSite: 'Strict',
+          },
+        ]);
+        const phone = await context.newPage();
+        await phone.goto(relay.origin + '/#all-pcs');
+        const card = phone.getByRole('region', { name: 'Dot · ' + project + ' on fixture' });
+        await card.getByRole('button', { name: 'Review requests' }).click({ timeout: 10000 });
+        await expect(card).toContainText('LAB-002-r1');
+        await card.locator('summary').filter({ hasText: 'Completed' }).click();
+        await expect(card).toContainText(status.result.text);
+        await expect(card.getByRole('button', { name: 'Approve permission' })).toHaveCount(0);
+        assert.ok(await card.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+        if (process.env.CODEX_STATUS_DOT_SCREENSHOT)
+          await card.screenshot({ path: process.env.CODEX_STATUS_DOT_SCREENSHOT });
+        phone.once('dialog', (d) => d.accept());
+        await card.getByRole('button', { name: 'Approve and queue' }).click();
+        await expect(card).toContainText('Queued');
+        await card.getByRole('button', { name: 'Decline request' }).click();
+        await expect(card).toContainText('Declined');
+        assert.equal(f.events().filter((m) => m.execution).length, 3);
+        await context.close();
+        await remote.disable();
+      } finally {
+        await relay.mf.dispose();
+      }
+    }
   } finally {
     proxy?.kill();
     await browser?.close();

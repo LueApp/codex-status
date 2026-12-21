@@ -1,4 +1,4 @@
-import type { Participant } from './coordination.js';
+import type { DotOverview, Participant } from './coordination.js';
 import type { ReportTiming } from './time-remaining.js';
 import { messageQuestionSchema, type MessageQuestion, type QuestionControl } from './questions.js';
 import { z } from 'zod';
@@ -159,6 +159,7 @@ export interface Collector {
   dropped: number;
 }
 export interface Snapshot {
+  dot?: DotOverview;
   taskToken?: string;
   tasks: Task[];
   collectors: Collector[];

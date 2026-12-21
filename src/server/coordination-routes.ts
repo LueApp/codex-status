@@ -46,16 +46,20 @@ export function coordinationRoutes(
     return service.dotPermission(permissionDecision.parse(req.body));
   });
   app.post('/api/coordination/dot-decision', { preHandler: check }, async (req) => {
-    const { group, seq, action } = z
+    const { group, seq, action, compact } = z
       .strictObject({
         group: z.uuid(),
         seq: z.int().positive(),
         action: z.enum(['approve', 'reject']),
+        compact: z.boolean().optional(),
       })
       .parse(req.body);
-    return service.dotDecision(group, seq, action);
+    return service.dotDecision(group, seq, action, compact);
   });
   app.get('/api/coordination', { preHandler: check }, async (req) => {
+    if (Object.hasOwn(req.query as object, 'dot')) {
+      return service.dotReview(z.strictObject({ dot: z.uuid() }).parse(req.query).dot);
+    }
     if (z.object({ workspaces: z.literal('1').optional() }).parse(req.query).workspaces)
       return { workspaces: service.workspaceChoices() };
     return service.view(

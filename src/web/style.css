@@ -3431,3 +3431,73 @@ pre.command {
   color: #9f2f1e;
   border-color: #e5c2b9;
 }
+
+/* Operator review, scoped to one PC and its active Dot project. */
+.dot-overview {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin-bottom: 16px;
+  padding: 14px 18px;
+  overflow-wrap: anywhere;
+}
+.dot-strip, .dot-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.dot-strip > div {
+  flex: 1 1 152px;
+  min-width: 0;
+}
+.dot-strip strong { color: #23584b; font-weight: 650; }
+.dot-strip span, .dot-status { color: #57696b; font-size: 13px; }
+.dot-status { margin-top: 4px; }
+.dot-pending { border-color: #8bbcaf; background: #f3fbf8; }
+.dot-pending .dot-status { color: #1a6956; font-weight: 600; }
+.dot-strip button, .dot-actions button {
+  width: auto;
+  padding: 10px 14px;
+  min-height: 42px;
+  font-size: 13px;
+  font-weight: 600;
+  border-radius: 8px;
+}
+.dot-strip .browse-button, .dot-actions .browse-button {
+  border: 1px solid #c7d6d1;
+  color: #305d54;
+  background: #fff;
+}
+.dot-strip button:hover:not(:disabled), .dot-actions button:hover:not(:disabled) { filter: brightness(.95); }
+.dot-requests {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid #dce7e2;
+  color: #364948;
+  font-size: 13px;
+}
+.dot-requests h3, .dot-requests h4, .dot-requests p { margin: 0 0 10px; }
+.dot-overview .dot-requests h3 { display: none; }
+.dot-brief + .dot-brief, .dot-results { margin-top: 18px; }
+.dot-requests .dot-brief pre {
+  background: #f6f8f9;
+  color: #243135;
+  border: 1px solid #e2e9e8;
+  border-radius: 8px;
+  padding: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: none;
+}
+.dot-results details { border-top: 1px solid #dce7e2; }
+.dot-results summary { cursor: pointer; padding: 12px 0; font-weight: 600; }
+.dot-results time { font-weight: 400; font-size: 12px; color: #556868; }
+.dot-results p { white-space: pre-wrap; }
+@media (max-width: 540px) {
+  .dot-overview { padding: 12px; }
+  .dot-actions button { flex: 1 1 auto; min-height: 44px; }
+  .dot-strip button { flex-grow: 1; min-height: 44px; }
+  .dot-results time { display: block; margin-top: 5px; }
+}
