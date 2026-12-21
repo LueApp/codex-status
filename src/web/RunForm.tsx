@@ -135,6 +135,23 @@ export function RunForm({
     return () => abort.abort();
   }, [rememberSettings, target.sessionId, settingsRetry]);
   const cwd = cwdOverride ?? (target.retry ? target.cwd : undefined) ?? savedCwd;
+  type Workspace = { group: string; cwd: string; occupied: number };
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [handoff, setHandoff] = useState('');
+  useEffect(() => {
+    if (target.sessionId || !available) return;
+    const abort = new AbortController();
+    api<{ workspaces?: Workspace[] }>('/api/coordination?workspaces=1', { signal: abort.signal })
+      .then((result) => {
+        if (!abort.signal.aborted) setWorkspaces(result.workspaces ?? []);
+      })
+      .catch(() => {}); // Older services still enforce ownership at launch.
+    return () => abort.abort();
+  }, [available, target.sessionId]);
+  const workspace =
+    !target.sessionId && (bypass || sandbox === 'workspace-write')
+      ? workspaces.find((w) => w.cwd === cwd.replace(/\/+$/, ''))
+      : undefined;
   useEffect(() => {
     const element = dialog.current;
     element?.showModal();
@@ -255,6 +272,7 @@ export function RunForm({
       value={cwd}
       onChange={(path) => {
         setCwdOverride(path);
+        setHandoff('');
         requestId.current = crypto.randomUUID();
       }}
       onSaved={setSavedCwd}
@@ -299,6 +317,7 @@ export function RunForm({
           checked={bypass}
           onChange={(e) => {
             setBypass(e.target.checked);
+            setHandoff('');
             requestId.current = crypto.randomUUID();
           }}
         />
@@ -334,6 +353,7 @@ export function RunForm({
             value={sandbox}
             onChange={(e) => {
               setSandbox(e.target.value);
+              setHandoff('');
               requestId.current = crypto.randomUUID();
             }}
           >
@@ -468,6 +488,9 @@ export function RunForm({
                     id: requestId.current,
                     mode: target.sessionId ? 'resume' : 'new',
                     sessionId: target.sessionId,
+                    ...(workspace && !workspace.occupied && workspace.group === handoff
+                      ? { workspaceHandoff: handoff }
+                      : {}),
                     prompt,
                     ...(attachments.length ? { attachments } : {}),
                     ...(uploads.length ? { uploadIds: uploads.map((upload) => upload.id) } : {}),
@@ -551,6 +574,33 @@ export function RunForm({
               <>
                 <small>Codex is asked to maintain a plan and report progress by default.</small>
                 {settingsFields}
+                {workspace &&
+                  (workspace.occupied ? (
+                    <p className="warning">
+                      A temporary session owns this folder. Resume that session or return the
+                      workspace in Manage enrollment.
+                    </p>
+                  ) : (
+                    <>
+                      <label className="bypass-choice">
+                        <input
+                          type="checkbox"
+                          checked={handoff === workspace.group}
+                          disabled={!available || busy || !!record}
+                          onChange={(e) => {
+                            setHandoff(e.target.checked ? workspace.group : '');
+                            requestId.current = crypto.randomUUID();
+                          }}
+                        />
+                        Temporarily hand this workspace to the new session
+                      </label>
+                      <small>
+                        Close independent writers first. Starting this task holds the coordinator
+                        and other enrolled writers here until you return the workspace in Manage
+                        enrollment. This session uses the settings above.
+                      </small>
+                    </>
+                  ))}
               </>
             )}
             {error && (

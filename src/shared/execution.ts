@@ -14,6 +14,7 @@ export const executionSchema = z
   .object({
     id: z.string().uuid(),
     mode: z.enum(['new', 'resume']),
+    workspaceHandoff: z.uuid().optional(),
     sessionId: z.string().uuid().optional(),
     prompt: z
       .string()
@@ -36,6 +37,13 @@ export const executionSchema = z
     skipGitRepoCheck: z.boolean().optional(),
     sandbox: z.enum(['read-only', 'workspace-write']).default('workspace-write'),
   })
+  .refine(
+    (v) =>
+      !v.workspaceHandoff || (v.mode === 'new' && (v.bypass || v.sandbox === 'workspace-write')),
+    {
+      message: 'Only a new writable session can take a workspace handoff.',
+    },
+  )
   .refine((v) => (v.mode === 'new' ? !!v.cwd && !v.sessionId : !!v.sessionId), {
     message: 'New tasks require a directory. Only a resume accepts a native session ID.',
   });

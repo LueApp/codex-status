@@ -32,16 +32,18 @@ export function coordinationRoutes(
   const check = async (req: FastifyRequest) => {
     if (!(await operator(req))) throw new CoordinationError('Operator access required.', 403);
   };
-  app.get('/api/coordination', { preHandler: check }, async (req) =>
-    service.view(
+  app.get('/api/coordination', { preHandler: check }, async (req) => {
+    if (z.object({ workspaces: z.literal('1').optional() }).parse(req.query).workspaces)
+      return { workspaces: service.workspaceChoices() };
+    return service.view(
       z
         .object({
           group: z.union([z.uuid(), z.literal('new')]).optional(),
           thread: z.uuid().optional(),
         })
         .parse(req.query),
-    ),
-  );
+    );
+  });
   app.get('/api/coordination/candidates', { preHandler: check }, async (req) => {
     const { search, thread, available } = z
       .object({
@@ -61,14 +63,16 @@ export function coordinationRoutes(
         group: z.uuid(),
         coordinator: z.uuid(),
         cwd: z.string().min(1).max(4000),
-        action: z.enum(['claim', 'release']),
+        action: z.enum(['claim', 'release', 'return']),
+        execution: z.uuid().optional(),
       })
       .parse(req.body);
     return service.coordinatorWorkspace(
       body.group,
       body.coordinator,
       body.cwd,
-      body.action === 'release',
+      body.action,
+      body.execution,
     );
   });
   app.post('/api/coordination/manage', { preHandler: check }, async (req) => {

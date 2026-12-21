@@ -25,6 +25,17 @@ Manual replies to A and automatic coordinator returns can then use A’s enrolle
 
 The operator endpoint is `POST /api/coordination/workspace` with `{ "action": "claim", "group": "<group UUID>", "coordinator": "<native A thread UUID>", "cwd": "<physical enrolled directory>" }`. Use `"action": "release"` with the same identifiers to undo it. The group view exposes `coordinatorWorkspace`, and the authenticated reply-settings lookup for A exposes `replyWorkspace` and `replySettings`.
 
+#### Let one independent session use the coordinator's exact folder
+
+With service 0.30.0 or later, first finish or inspect outstanding work and close independent writers. Leave the coordinator handoff in place. In **+ New task**, enter the coordinator's exact physical directory. Select **Sandbox → Allow changes inside the project**. Check **Allow this run outside a Git repository** only for a trusted non-Git folder. Select **Temporarily hand this workspace to the new session** and submit the real task when ready. Opening the form or checking the box starts nothing. The new session uses the choices in its own form and receives no group credentials.
+
+The service records the temporary owner in the first execution's reservation transaction. A competing writer is refused. Resume the same native conversation for further edits. Enrolled writable turns in this workspace wait across restarts. Other workspaces and ordinary read-only access remain available. The service cannot control independent terminals or keep an agent with unrestricted access inside the selected directory.
+
+When finished, use **Overview → Manage enrollment → Return workspace to coordinator** on the original machine. This restores the prior owner and allows queued work to continue, subject to existing pause and execution limits. A failed startup can also be returned here. For an unknown result, check the original machine and saved session, then **Release after inspection** only after verifying the old process is gone. The outcome remains unknown. Return the workspace before downgrading to a service without this feature.
+
+The authenticated operator can list handoffs with `GET /api/coordination?workspaces=1`. A writable `POST /api/executions` with `mode: "new"` may include `workspaceHandoff` equal to the selected group UUID. Reuse the identical execution request on a transport retry. The operator group view's `workspaceGuest` gives the first execution, native thread when available and any inspection hold. To hand back, use `POST /api/coordination/workspace` with `action: "return"`, the same group, coordinator and cwd, and `execution` equal to the original guest execution UUID. A stale return cannot release a later owner.
+
+
 ## Find and use a native subagent
 
 In **Overview**, the coordinator card lists its **Native workers**. **Manage enrollment** shows the same workers above **Enrolled participants**. Select a name to read its saved history. The list shows the last saved update and marks archived sessions. It refreshes from the machine’s catalog every minute. Native workers receive follow-ups through their parent. Enrollment controls and automatic assignment delivery apply to the enrolled roster.

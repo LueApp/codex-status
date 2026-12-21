@@ -147,6 +147,7 @@ export interface GroupView {
   }[];
   supportsMemberAddition?: boolean;
   coordinatorWorkspace?: string | null;
+  workspaceGuest?: { execution: string; thread?: string; hold?: string } | null;
   group: string | null;
   coordinator: string | null;
   machine: string;

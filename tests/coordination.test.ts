@@ -69,6 +69,9 @@ async function fixture(capacity: number, count: number) {
   const config = {
     mode: 'local' as const,
     dbPath: join(dir, 'service.sqlite'),
+    ...(process.env.CODEX_STATUS_HANDOFF_BROWSER === '1'
+      ? { webRoot: join(process.cwd(), 'web-dist') }
+      : {}),
     viewerPassword: password,
     sessionSecret: randomUUID(),
     collectors: { local: token },
@@ -1683,3 +1686,217 @@ test('an operator can hand an idle legacy workspace to A for manual replies and 
     await f.close();
   }
 });
+
+test('an explicit New task handoff binds only one native writer and returns the unchanged legacy roster', async () => {
+  const f = await fixture(3, 6);
+  try {
+    const [a, worker] = f.ids;
+    const { cwd } = f.A.profile;
+    const group = f.view.group!;
+    const profile = { ...f.A.profile, cwd, bypass: true, sandbox: 'workspace-write' };
+    f.server.store.db.prepare('UPDATE coord_members SET profile=?').run(JSON.stringify(profile));
+    const manage = (action: string, execution?: string) =>
+      f.post('/api/coordination/workspace', { action, group, coordinator: a, cwd, execution });
+    const view = async () =>
+      (
+        await f.server.app.inject({ url: '/api/coordination', headers: f.headers })
+      ).json<GroupView>();
+    const choices = async () =>
+      (
+        await f.server.app.inject({ url: '/api/coordination?workspaces=1', headers: f.headers })
+      ).json().workspaces;
+    const manual = (sessionId: string, folder = cwd) =>
+      f.post('/api/executions', {
+        ...profile,
+        cwd: folder,
+        id: randomUUID(),
+        mode: 'resume',
+        sessionId,
+        prompt: 'Manual fixture reply',
+      });
+    const submit = (overrides: object = {}) =>
+      f.post('/api/executions', {
+        ...profile,
+        id: randomUUID(),
+        mode: 'new',
+        prompt: 'WAIT_FOR_STOP',
+        bypass: false,
+        workspaceHandoff: group,
+        ...overrides,
+      });
+    assert.equal((await submit()).statusCode, 409);
+    assert.equal((await manage('claim')).statusCode, 200);
+    assert.deepEqual(await choices(), [{ group, cwd, occupied: 0 }]);
+    assert.equal((await submit({ workspaceHandoff: undefined })).statusCode, 409);
+    assert.equal((await submit({ workspaceHandoff: randomUUID() })).statusCode, 409);
+    assert.equal((await submit({ cwd: f.dir })).statusCode, 409);
+    assert.equal((await submit({ sandbox: 'read-only' })).statusCode, 400);
+    assert.equal((await submit({ mode: 'resume', sessionId: a })).statusCode, 400);
+    const active = await f.launch(a, 'WAIT_FOR_STOP');
+    await f.control(active);
+    assert.equal((await submit()).statusCode, 409);
+    await f.stop(active);
+    assert.equal((await view()).workspaceGuest, null);
+    const attempts = await Promise.all([submit(), submit()]);
+    assert.deepEqual(
+      attempts.map((r) => r.statusCode).sort(),
+      [200, 409],
+      attempts.map((r) => r.body).join(' '),
+    );
+    const id = attempts.find((r) => r.statusCode === 200)!.json().id;
+    const run = await f.control(id);
+    assert.equal(run.runSettings?.bypass, false);
+    assert.equal(run.cwd, cwd);
+    assert.ok(run.sessionId && !f.ids.some((id) => id === run.sessionId));
+    const thread = run.sessionId;
+    assert.equal((await submit({ id })).json().id, id);
+    assert.equal((await submit({ id, prompt: 'Changed input' })).statusCode, 409);
+    assert.deepEqual(await choices(), [{ group, cwd, occupied: 1 }]);
+    assert.equal((await manage('return', id)).statusCode, 409);
+    assert.equal((await manage('release')).statusCode, 409);
+    assert.equal((await manage('claim')).statusCode, 409);
+    assert.equal((await manual(a)).statusCode, 409);
+    assert.equal((await manual(worker)).statusCode, 409);
+    assert.equal((await f.ended(await f.launch(worker, 'Read only'))).status, 'ended');
+    await f.stop(id);
+    await f.restart();
+    assert.deepEqual((await view()).workspaceGuest, { execution: id, thread });
+    assert.equal((await submit()).statusCode, 409);
+    assert.equal((await manual(thread, f.dir)).statusCode, 409);
+    const reply = await manual(thread);
+    assert.equal(reply.statusCode, 200, reply.body);
+    assert.equal((await f.ended(reply.json().id)).sessionId, thread);
+    await f.call(f.A, ['submit', worker, 'HELD', '1'], 'Wait for the original workspace');
+    await f.call(f.A, ['compact', a, 'after-handoff']);
+    await delay(1100);
+    assert.equal(f.events().find((m) => m.kind === 'compaction')?.execution, null);
+    await f.manage('pause');
+    const db = f.server.store.db;
+    db.prepare("UPDATE executions SET json=json_set(json,'$.status','unknown') WHERE id=?").run(
+      reply.json().id,
+    );
+    assert.equal((await view()).workspaceGuest?.hold, reply.json().id);
+    assert.equal((await manual(thread)).statusCode, 409);
+    assert.equal((await manage('return', id)).statusCode, 409);
+    await f.manage('release', reply.json().id);
+    assert.equal((await manage('return', randomUUID())).statusCode, 409);
+    assert.equal((await manage('return', id)).statusCode, 200);
+    const restored = await view();
+    assert.equal(restored.workspaceGuest, null);
+    assert.equal(restored.coordinatorWorkspace, cwd);
+    assert.equal(restored.participants.length, 6);
+    assert.ok(restored.participants.every((m) => m.profile.bypass));
+    assert.equal((await manual(thread)).statusCode, 409);
+    assert.equal((await manual(worker)).statusCode, 409);
+    assert.equal((await f.ended((await manual(a)).json().id)).status, 'ended');
+    assert.equal(f.event('HELD')?.state, 'queued');
+    assert.equal(f.event('HELD')?.execution, null);
+    // Simulate a service crash after reserving the workspace but before native identity.
+    const interrupted = randomUUID(),
+      taskId = randomUUID();
+    db.prepare('INSERT INTO executions VALUES(?,?,?)').run(
+      interrupted,
+      'fixture',
+      JSON.stringify({
+        id: interrupted,
+        mode: 'new',
+        status: 'starting',
+        cwd,
+        taskId,
+        runSettings: run.runSettings,
+      }),
+    );
+    db.prepare('INSERT INTO coord_workspace_guests VALUES(?,?)').run(group, interrupted);
+    const spool = new Spool(f.config.execution.spoolPath);
+    try {
+      spool.db.prepare('INSERT INTO runs VALUES(?,0,?,1)').run(taskId, Date.now());
+      await f.restart();
+      assert.deepEqual((await view()).workspaceGuest, {
+        execution: interrupted,
+        hold: interrupted,
+      });
+      assert.equal((await submit()).statusCode, 409);
+      assert.equal((await manage('return', interrupted)).statusCode, 409);
+      assert.equal(
+        (await f.post('/api/coordination/manage', { group, op: 'release', execution: interrupted }))
+          .statusCode,
+        409,
+      );
+      spool.finish(taskId);
+      await f.manage('release', interrupted);
+      assert.equal((await manage('return', interrupted)).statusCode, 200);
+      assert.equal(f.rec(interrupted)?.status, 'unknown');
+      assert.equal((await view()).paused, true);
+    } finally {
+      spool.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+if (process.env.CODEX_STATUS_HANDOFF_BROWSER === '1')
+  test('dashboard workspace handoff from New task to Manage enrollment', async () => {
+    const { chromium, expect } = await import('@playwright/test');
+    const f = await fixture(2, 2);
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const cwd = f.A.profile.cwd;
+      const db = f.server.store.db;
+      db.prepare('UPDATE coord_members SET profile=?').run(
+        JSON.stringify({ ...f.A.profile, cwd, bypass: true }),
+      );
+      const page = await browser.newPage();
+      page.setDefaultTimeout(9000);
+      await page.goto(f.port);
+      await page.getByLabel('Dashboard password').fill(f.config.viewerPassword);
+      await page.getByRole('button', { name: 'Open dashboard' }).click();
+      const button = (name: string) => page.getByRole('button', { name, exact: true });
+      await button('Manage enrollment').click();
+      page.once('dialog', (dialog) => dialog.accept());
+      await button('Hand shared workspace to coordinator').click();
+      await expect(button('Release workspace handoff')).toBeVisible();
+      await button('Close enrollment').click();
+      await button('+ New task').click();
+      const folder = page.getByLabel('Working directory', { exact: true });
+      await folder.fill(cwd);
+      const box = page.getByRole('checkbox', {
+        name: 'Temporarily hand this workspace to the new session',
+      });
+      await expect(box).not.toBeChecked();
+      await box.check();
+      await folder.fill(f.dir);
+      await expect(box).toHaveCount(0);
+      await folder.fill(cwd);
+      await expect(box).not.toBeChecked();
+      await box.check();
+      await page.getByLabel('Your prompt', { exact: true }).fill('Browser fixture');
+      await page.getByRole('checkbox', { name: 'Allow this run outside a Git repository' }).check();
+      await expect(
+        page.getByRole('checkbox', { name: 'Bypass approvals and sandbox' }),
+      ).not.toBeChecked();
+      await expect(page.getByLabel('Sandbox', { exact: true })).toHaveValue('workspace-write');
+      expect(db.prepare('SELECT count(*) n FROM coord_workspace_guests').get()!.n).toBe(0);
+      const response = page.waitForResponse(
+        (r) => r.url().endsWith('/api/executions') && r.request().method() === 'POST',
+      );
+      await button('Run task').click();
+      const res = await response;
+      expect(res.status()).toBe(200);
+      const rec = await f.ended((await res.json()).id);
+      expect(rec.status).toBe('ended');
+      expect(rec.cwd).toBe(cwd);
+      expect(rec.runSettings?.bypass).toBe(false);
+      expect(rec.runSettings?.skipGitRepoCheck).toBe(true);
+      await page.reload();
+      await button('Manage enrollment').click();
+      await expect(page.locator('.coordination-panel')).toContainText(rec.sessionId!);
+      page.once('dialog', (dialog) => dialog.accept());
+      await button('Return workspace to coordinator').click();
+      await expect(button('Release workspace handoff')).toBeVisible();
+      expect(db.prepare('SELECT count(*) n FROM executions').get()!.n).toBe(3);
+    } finally {
+      await browser.close();
+      await f.close();
+    }
+  });

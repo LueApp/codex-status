@@ -357,11 +357,18 @@ export function CoordinationPanel({
     coordinator &&
     writable(coordinator) &&
     view?.participants.some((p) => p.thread !== coordinator.thread && writable(p));
-  async function workspace(release: boolean) {
+  async function workspace(action: 'claim' | 'release' | 'return') {
     if (!view || !coordinator) return;
     const cwd = view.coordinatorWorkspace ?? coordinator.profile.cwd;
     if (
-      !release &&
+      action === 'return' &&
+      !window.confirm(
+        'Return this workspace to the coordinator? Queued work can resume. Check that independent writers have stopped.',
+      )
+    )
+      return;
+    if (
+      action === 'claim' &&
       !window.confirm(
         `Give the coordinator exclusive writable use of ${cwd}? Replies will default to its enrolled permissions. Other enrolled writers using this workspace will wait.`,
       )
@@ -378,7 +385,8 @@ export function CoordinationPanel({
             group: view.group,
             coordinator: coordinator.thread,
             cwd,
-            action: release ? 'release' : 'claim',
+            action,
+            execution: view.workspaceGuest?.execution,
           }),
         }),
       );
@@ -488,21 +496,55 @@ export function CoordinationPanel({
           </button>{' '}
           {view.coordinatorWorkspace !== undefined &&
             (hasOtherWriter || view.coordinatorWorkspace) &&
-            !view.issue && (
+            !view.issue &&
+            (view.workspaceGuest ? (
+              <p>
+                Temporary session{' '}
+                <code>{view.workspaceGuest.thread ?? view.workspaceGuest.execution}</code> owns{' '}
+                <code>{view.coordinatorWorkspace}</code>. Enrolled writers here wait.{' '}
+                {view.workspaceGuest.hold ? (
+                  <>
+                    Unconfirmed run <code>{view.workspaceGuest.hold}</code>{' '}
+                    <button
+                      disabled={busy}
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            'Have you verified on the original machine that the temporary run is no longer active? Its outcome will remain unknown.',
+                          )
+                        )
+                          void manage('release', view.workspaceGuest?.hold);
+                      }}
+                    >
+                      Release after inspection
+                    </button>
+                  </>
+                ) : (
+                  <button disabled={busy} onClick={() => void workspace('return')}>
+                    Return workspace to coordinator
+                  </button>
+                )}
+              </p>
+            ) : (
               <p>
                 {view.coordinatorWorkspace && (
                   <>
                     Coordinator owns <code>{view.coordinatorWorkspace}</code>. Other writable turns
                     in this workspace wait.{' '}
+                    {view.workspaceGuest === null &&
+                      'For one independent writer, choose the temporary handoff in + New task.'}{' '}
                   </>
                 )}
-                <button disabled={busy} onClick={() => void workspace(!!view.coordinatorWorkspace)}>
+                <button
+                  disabled={busy}
+                  onClick={() => void workspace(view.coordinatorWorkspace ? 'release' : 'claim')}
+                >
                   {view.coordinatorWorkspace
                     ? 'Release workspace handoff'
                     : 'Hand shared workspace to coordinator'}
                 </button>
               </p>
-            )}
+            ))}
           <button
             disabled={busy}
             onClick={() => {

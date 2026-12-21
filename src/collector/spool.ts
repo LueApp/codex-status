@@ -206,6 +206,12 @@ export class Spool {
       .all(...threads) as { thread: string; task: string }[];
     return new Map(rows.map(({ thread, task }) => [thread, task]));
   }
+  taskBusy(taskId: string) {
+    return (
+      this.hasLiveOwner(taskId) ||
+      !!this.db.prepare('SELECT 1 FROM runs WHERE id=? AND active=1').get(taskId)
+    );
+  }
   threadClaim(threadId: string) {
     const row = this.db
       .prepare('SELECT r.* FROM run_threads t JOIN runs r ON r.id=t.task WHERE t.thread=?')

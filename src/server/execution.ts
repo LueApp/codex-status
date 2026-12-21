@@ -60,7 +60,7 @@ type CoordinatedLaunch = {
   };
 };
 export class Executions {
-  guardWorkspace?: (input: ExecutionRequest, cwd: string) => void;
+  guardWorkspace?: (input: ExecutionRequest, cwd: string, managed: boolean) => void;
   private readonly maxConcurrentRuns: number;
   private children = new Set<ChildProcess>();
   private controls = new Map<
@@ -327,7 +327,9 @@ export class Executions {
       throw new ExecutionCapacityError(this.maxConcurrentRuns);
     const resumeId = input.sessionId ?? coordination?.creation?.thread ?? undefined;
     if (resumeId) this.checkSession({ ...input, mode: 'resume', sessionId: resumeId });
-    this.guardWorkspace?.(input, cwd);
+    if (input.workspaceHandoff && (coordination || !this.guardWorkspace))
+      throw new ExecutionSessionConflictError();
+    if (!input.workspaceHandoff) this.guardWorkspace?.(input, cwd, !!coordination);
     coordination?.guard();
     const attachments = saveAttachments(this.config.spoolPath, input.attachments);
     if (input.uploadIds?.length) {
@@ -382,6 +384,8 @@ export class Executions {
       // Commit the retry input with the reservation before the collector can fail or disconnect.
       const db = this.store.db;
       this.store.transaction(() => {
+        // A manual handoff and its immutable first execution must commit together.
+        if (input.workspaceHandoff) this.guardWorkspace!(input, cwd, false);
         db.prepare('INSERT INTO executions VALUES (?,?,?)').run(
           input.id,
           digest,
