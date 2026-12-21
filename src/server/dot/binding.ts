@@ -1,3 +1,4 @@
+import { decisionRef, decisionAnswers } from '../../shared/questions.js';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
@@ -41,6 +42,13 @@ export const dotInput = z.discriminatedUnion('op', [
       .regex(/^[^\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]+$/u),
   }),
   z.strictObject({ op: z.literal('cancel'), project: profileRef, key: profileRef }),
+  z.strictObject({
+    op: z.literal('answer'),
+    project: profileRef,
+    key: profileRef,
+    decision: decisionRef,
+    answers: decisionAnswers,
+  }),
   z.strictObject({ op: z.literal('request'), project: profileRef, key: profileRef }),
   z.strictObject({ op: z.literal('check'), project: profileRef }),
 ]);

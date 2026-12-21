@@ -81,6 +81,14 @@ function QuestionForm(
       }}
     >
       <h3>{control?.blocking ? 'Codex is waiting for your answer' : 'Question from Codex'}</h3>
+      {control?.route && (
+        <p>
+          {control.route === 'coordinator'
+            ? 'Sent to the coordinator for review.'
+            : 'Available to Dot for review.'}{' '}
+          You can still answer here.
+        </p>
+      )}
       {control && !control.blocking && <p>Codex can keep working while you answer.</p>}
       {!control && <p>This turn has ended. You can send your answer as a follow-up.</p>}
       {fields.map((q, i) => (

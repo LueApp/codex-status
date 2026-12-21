@@ -105,6 +105,10 @@ export class StatusSource {
         ...(this.binding
           ? {
               resultCursor,
+              liveQuestionKeys:
+                !group.paused && !task && !offset && this.canRequestPermissions
+                  ? this.liveRequests(this.binding)
+                  : undefined,
               waitingForWriter: waitingRoles(this.db, this.group),
               assignmentPolicy: this.spool
                 ? assignmentPolicy(this.db, this.spool, this.binding)
@@ -146,12 +150,24 @@ export class StatusSource {
     }
   }
 
+  private liveRequests(b: Grant) {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT q.task FROM coord_messages q
+      JOIN coord_messages d ON d.gid=q.gid AND d.kind='dot' AND d.key='dot:'||q.task
+      WHERE q.gid=? AND q.kind='dot-live' AND q.state='recorded' AND q.key GLOB 'ask:*'
+      AND ${messageField('d', 'grant')}=? LIMIT 32`,
+      )
+      .all(b.group, b.id);
+    return rows.length ? rows.map((row) => String(row.task)) : undefined;
+  }
+
   nextResult(after: number, through: number) {
     const row = this.db
       .prepare(
         `SELECT r.seq,r.task,r.enqueued,r.payload FROM coord_messages r
       JOIN coord_messages d ON d.gid=r.gid AND d.kind='dot' AND d.task=r.task
-      WHERE r.gid=? AND r.kind='dot-result' AND ${messageField('d', 'grant')}=? AND r.seq>? AND r.seq<=?
+      WHERE r.gid=? AND (r.kind='dot-result' OR (r.kind='dot-live' AND r.state='recorded')) AND ${messageField('d', 'grant')}=? AND r.seq>? AND r.seq<=?
       ORDER BY r.seq LIMIT 1`,
       )
       .get(this.group, this.binding?.id ?? null, after, through);

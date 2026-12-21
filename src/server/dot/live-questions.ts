@@ -1,0 +1,280 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type { AgentCommand, MessageInfo } from '../../shared/coordination.js';
+import { answerValues, type QuestionAnswer, type QuestionControl } from '../../shared/questions.js';
+import { configuredRedactor } from '../../collector/redact.js';
+import type { Executions } from '../execution.js';
+import { digest, DotError, type Grant } from './binding.js';
+import type { DotInbox } from './inbox.js';
+
+type Live = {
+  decision: string;
+  key: string;
+  role: string;
+  task: string;
+  revision: number;
+  prompt: QuestionControl;
+};
+type Source = Pick<
+  MessageInfo,
+  'seq' | 'kind' | 'task' | 'revision' | 'sender' | 'recipient' | 'state' | 'accepted'
+>;
+type Review = Extract<AgentCommand, { op: 'resolve-question' | 'escalate-question' }>;
+
+// Keep the runner's token on this machine. Decision IDs have no authority on
+// their own, and a replacement prompt in the same turn has a different ID.
+function view(q: Live) {
+  const { decision, key, task, role, revision, prompt } = q;
+  return {
+    decision,
+    key,
+    role,
+    task,
+    revision,
+    blocking: prompt.blocking,
+    questions: prompt.questions.map(({ question, options, isOther, header }) => ({
+      header,
+      question,
+      allowText: isOther || !options?.length,
+      options: options?.map(({ label, description }, option) => ({ option, label, description })),
+    })),
+  };
+}
+
+// These ordinary text checks supplement the explicit secret flag and the
+// collector's redactor. They cannot determine consent or interpret arbitrary prose.
+const credential =
+  /\[REDACTED\]|\b[A-Za-z0-9_-]{43,}\b|\b(?:secrets?|passwords?|credentials?|api[ _-]?keys?|access[ _-]?tokens?|private keys?|one[ -]time codes?|passphrase|bearer|authorization)\b/i;
+const location = /(?:^|[\s"'`(:=])(?:~?\/|[a-z]:\\)|:\/\//i;
+const operatorAction =
+  /\b(?:permissions?|full[ -]access|unsandboxed|sudo|bypass|disable (?:the )?sandbox|approv(?:e|al)|purchas(?:e|es)|payments?|deploy(?:ment)?|publish|delete|erase|overwrite|force[ -]push)\b/i;
+function privateText(text: string) {
+  return (
+    configuredRedactor()(text) !== text ||
+    credential.test(text) ||
+    location.test(text) ||
+    operatorAction.test(text)
+  );
+}
+function shareable(prompt: QuestionControl) {
+  if (prompt.questions.some((q) => q.isSecret)) return false;
+  const text = prompt.questions
+    .flatMap((q) => [
+      q.header,
+      q.question,
+      ...(q.options ?? []).flatMap((o) => [o.label, o.description]),
+    ])
+    .join('\n');
+  return Buffer.byteLength(JSON.stringify(prompt.questions)) <= 6000 && !privateText(text);
+}
+
+export class LiveQuestions {
+  constructor(
+    private db: DatabaseSync,
+    private runs: Executions,
+    private dot: DotInbox,
+    private changed: () => void,
+  ) {}
+
+  // Recompute the link at each read and write. A review batch spanning two
+  // requests is ambiguous. Only the local operator can answer in that case.
+  private current(group: string): Live[] {
+    const pending = this.runs.coordinatedQuestions(group);
+    if (!pending.length) return [];
+    const b = this.dot.automatic(group);
+    if (
+      !b ||
+      !this.db.prepare('SELECT 1 FROM coord_groups WHERE id=? AND active=1 AND paused=0').get(group)
+    )
+      return [];
+    const items: Live[] = [];
+    for (const { record, prompt } of pending) {
+      if (
+        !record.turnStarted ||
+        record.status !== 'running' ||
+        !record.sessionId ||
+        !shareable(prompt)
+      )
+        continue;
+      const rows = this.db
+        .prepare(
+          'SELECT seq,kind,task,revision,sender,recipient,state,accepted FROM coord_messages WHERE gid=? AND execution=? ORDER BY seq',
+        )
+        .all(group, record.id) as unknown as Source[];
+      const head = rows[0];
+      if (
+        !head ||
+        rows.length !== record.coordination!.sequences.length ||
+        rows.some(
+          (r) =>
+            !record.coordination!.sequences.includes(r.seq) ||
+            r.recipient !== record.sessionId ||
+            !['starting', 'running'].includes(r.state),
+        )
+      )
+        continue;
+      const role = record.coordination!.role;
+      if (
+        !this.db
+          .prepare(
+            'SELECT 1 FROM coord_members WHERE gid=? AND thread=? AND role=? AND hash IS NOT NULL',
+          )
+          .get(group, record.sessionId, role)
+      )
+        continue;
+      const keys = rows.map((r) => this.requestKey(b, r));
+      const key = keys[0];
+      if (!key || keys.some((k) => k !== key) || !this.dot.openForDecisions(b, key)) continue;
+      const decision =
+        'q-' + digest(JSON.stringify([b.id, key, record.id, prompt.token])).slice(0, 32);
+      items.push({ decision, key, role, task: head.task, revision: head.revision, prompt });
+    }
+    return items;
+  }
+  private requestKey(b: Grant, row: Source) {
+    if (row.kind === 'dot' && row.recipient === b.coordinator) return row.task;
+    if (row.kind === 'assignment') {
+      if (
+        row.accepted ||
+        row.sender !== b.coordinator ||
+        this.db
+          .prepare(
+            "SELECT 1 FROM coord_messages WHERE gid=? AND kind='assignment' AND task=? AND revision>?",
+          )
+          .get(b.group, row.task, row.revision)
+      )
+        return;
+    } else if (row.recipient !== b.coordinator || !['report', 'outcome'].includes(row.kind)) return;
+    const links = this.dot.links(b.group, row.task, row.revision);
+    return links?.length === 1 ? links[0] : undefined;
+  }
+  private sent(group: string, q: Live) {
+    return !!this.db
+      .prepare("SELECT 1 FROM coord_messages WHERE gid=? AND kind='dot-live' AND key=?")
+      .get(group, 'ask:' + q.decision);
+  }
+
+  // Notifications contain no question text. Fetching the request after a
+  // delayed notification returns only questions still open at that instant.
+  private notify(group: string, q: Live, operator = false) {
+    const key = (operator ? 'operator:' : 'ask:') + q.decision;
+    const text = operator
+      ? 'A live question still needs review. Check Input requested in Codex Status.'
+      : 'Live decision pending. Read liveQuestions with get_project_request now. Use the brief and prior decisions first. Ask the user only if needed. Reply with answer_project_question, never a new assignment. Ignore expired questions.';
+    const result = this.db
+      .prepare(
+        `INSERT INTO coord_messages(gid,key,kind,task,revision,sender,recipient,returnTo,payload,state,enqueued)
+      VALUES(?,?,'dot-live',?,1,'service','dot','service',?,'recorded',?) ON CONFLICT(gid,key) DO NOTHING`,
+      )
+      .run(group, key, q.key, JSON.stringify({ status: 'question', text }), Date.now());
+    if (result.changes) this.changed();
+  }
+
+  tick(group: string, enqueue: (q: Live) => void) {
+    const open = this.current(group);
+    const alerts = this.db
+      .prepare(
+        "SELECT seq,key FROM coord_messages WHERE gid=? AND kind='dot-live' AND state='recorded'",
+      )
+      .all(group);
+    for (const row of alerts) {
+      const id = String(row.key).split(':')[1];
+      if (
+        !open.some((q) => q.decision === id) ||
+        (row.key === 'operator:' + id && alerts.some((a) => a.key === 'ask:' + id))
+      ) {
+        this.db
+          .prepare("UPDATE coord_messages SET state='closed' WHERE seq=? AND state='recorded'")
+          .run(row.seq);
+        this.changed();
+      }
+    }
+    const reviews = this.db
+      .prepare(
+        "SELECT seq,key FROM coord_messages WHERE gid=? AND kind='outcome' AND key GLOB 'live:*' AND state='queued' AND execution IS NULL",
+      )
+      .all(group);
+    for (const row of reviews) {
+      if (!open.some((q) => 'live:' + q.decision === row.key)) {
+        this.db
+          .prepare(
+            "UPDATE coord_messages SET state='cancelled' WHERE seq=? AND state='queued' AND execution IS NULL",
+          )
+          .run(row.seq);
+        this.changed();
+      }
+    }
+    for (const q of open) {
+      if (this.sent(group, q)) continue;
+      if (q.role === 'coordinator') {
+        this.notify(group, q);
+        continue;
+      }
+      const review = this.db
+        .prepare('SELECT state,enqueued FROM coord_messages WHERE gid=? AND key=?')
+        .get(group, 'live:' + q.decision);
+      if (!review) enqueue(q);
+      // Do not bypass the lead if a single occupied slot prevents a review.
+      else if (
+        !['queued', 'starting', 'running'].includes(String(review.state)) ||
+        (review.state === 'queued' && Date.now() - Number(review.enqueued) > 30000)
+      ) {
+        if (!alerts.some((a) => a.key === 'operator:' + q.decision)) this.notify(group, q, true);
+      }
+    }
+  }
+
+  route(group: string, token: string) {
+    const q = this.current(group).find((v) => v.prompt.token === token);
+    if (!q) return;
+    if (this.sent(group, q)) return 'dot' as const;
+    if (
+      this.db
+        .prepare(
+          "SELECT 1 FROM coord_messages WHERE gid=? AND key=? AND state IN ('queued','starting','running')",
+        )
+        .get(group, 'live:' + q.decision)
+    )
+      return 'coordinator' as const;
+  }
+  review(group: string, decision: string) {
+    const q = this.current(group).find((v) => v.decision === decision && v.role !== 'coordinator');
+    return q && !this.sent(group, q) ? view(q) : undefined;
+  }
+  escalated(group: string, key: string) {
+    return this.current(group)
+      .filter((q) => q.key === key && this.sent(group, q))
+      .map(view);
+  }
+  resolve(group: string, cmd: Review) {
+    const q = this.current(group).find(
+      (v) => v.decision === cmd.decision && v.role !== 'coordinator',
+    );
+    if (!q || this.sent(group, q))
+      throw new DotError('Worker question is closed or already escalated.');
+    if (cmd.op === 'escalate-question') {
+      this.notify(group, q);
+      return { decision: q.decision, escalated: true };
+    }
+    return this.send(q, cmd.answers);
+  }
+  answer(group: string, key: string, decision: string, answers: QuestionAnswer['answers']) {
+    const q = this.current(group).find((v) => v.key === key && v.decision === decision);
+    if (!q || !this.sent(group, q))
+      throw new DotError('Question unavailable. Read the original request again.');
+    return this.send(q, answers);
+  }
+  private async send(q: Live, answers: QuestionAnswer['answers']) {
+    const { token, executionId, questions } = q.prompt;
+    if (
+      !answerValues(questions, { answers }) ||
+      answers.some((a) => 'text' in a && privateText(a.text))
+    )
+      throw new DotError('Choose a listed option or supply allowed non-sensitive text.', 400);
+    try {
+      await this.runs.answer(executionId, { token, answers });
+    } catch {
+      throw new DotError('Answer not confirmed. Recheck the live question before taking action.');
+    }
+    return { key: q.key, decision: q.decision, answered: true };
+  }
+}

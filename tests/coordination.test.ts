@@ -2364,6 +2364,7 @@ test('Dot submits one private brief through MCP, reviewed by A with one slot, a 
         'get_project_request',
         'submit_project_task',
         'cancel_project_task',
+        'answer_project_question',
       ],
     );
     assert.equal(tools[3].annotations.readOnlyHint, false);
@@ -3357,6 +3358,272 @@ test('Upgraded Dot dashboards and result replay tolerate plain-text assignments'
     } finally {
       source.close();
     }
+  } finally {
+    await f.close();
+  }
+});
+
+test('Dot live decisions go to the coordinator first, then back to the exact waiting turn', async () => {
+  const f = await fixture(3, 2);
+  const { grant, paths, key } = dotSetup(f);
+  const { policyFile, policyScope } = await import('../src/server/dot/assignments.js');
+  writeFileSync(policyFile(paths.spool), policyScope(grant), { mode: 0o600 });
+  const observed: any[] = [];
+  const bridge = await openBridge(paths, grant, key, async (_, packet) => {
+    const data = JSON.parse(packet.body);
+    if (data.type === 'verification')
+      return { status: 200, body: JSON.stringify({ challenge: data.challenge }) };
+    observed.push(data);
+    return { status: 200, body: '' };
+  });
+  async function rpc(method: string, params: object) {
+    const res = await fetch(bridge.address + '/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-internal-auth': readFileSync(join(bridge.work, 'header.key'), 'utf8'),
+      },
+      body: JSON.stringify({ id: randomUUID(), jsonrpc: '2.0', method, params }),
+    });
+    return res.json();
+  }
+  async function call(name: string, args: object = {}) {
+    const r = await rpc('tools/call', { name, arguments: args });
+    return r.error ? r : JSON.parse(r.result.content[0].text);
+  }
+  const request = 'LIVE';
+  const read = (key = request) => call('get_project_request', { key });
+  const answer = (decision: string, answers: object[], key = request) =>
+    call('answer_project_question', { key, decision, answers });
+  const assign = async (task: string, text: string) => {
+    await f.call(f.A, ['submit', f.W.thread, task, '1'], text);
+    await f.call(f.A, ['dot-result', request, 'delegated', task, '1'], 'Assigned');
+  };
+  const notices = () => f.events().filter((m) => m.kind === 'dot-live');
+  try {
+    const sub = await rpc('events/subscribe', {
+      name: 'status.request_updated',
+      arguments: { project: grant.project },
+      delivery: {
+        mode: 'webhook',
+        url: 'https://test.chatgpt.com/results',
+        secret: 'whsec_' + randomBytes(32).toString('base64'),
+      },
+    });
+    assert.ok(sub.result?.id);
+    assert.equal(
+      (
+        await call('submit_project_task', {
+          key: request,
+          brief: 'Use Pear for the fruit. Ask about other decisions.',
+        })
+      ).state,
+      'queued',
+    );
+    await until(() => f.event(request, 1, 'dot')?.state === 'ended', 'original request');
+    await assign('AUTO-DECIDE', 'ASYNC_CHOICE_LIVE');
+    await until(() => f.event('AUTO-DECIDE')?.state === 'ended', 'lead answered an async question');
+    assert.equal(notices().length, 0);
+    assert.equal((await read()).liveQuestions, undefined);
+    const live = f
+      .events()
+      .filter((m) => m.kind === 'outcome' && String(m.key).startsWith('live:'));
+    assert.equal(live.length, 1);
+    const local = JSON.parse(String(live[0].payload)).liveQuestion;
+    assert.ok((await answer(local, [{ option: 1 }])).error);
+    await assign('FORWARD', 'ASK_NATIVE');
+    await until(() => notices().length === 1, 'lead escalated');
+    assert.deepEqual((await call('get_project_status')).liveQuestionKeys, [request]);
+    const { liveQuestions } = await read();
+    assert.equal(liveQuestions.length, 1);
+    const [q] = liveQuestions;
+    assert.equal(q.role, 'worker');
+    assert.equal(q.task, 'FORWARD');
+    assert.equal(q.blocking, true);
+    assert.equal(q.questions[0].options[1].label, 'JSON');
+    assert.equal(q.questions[1].allowText, true);
+    assert.equal(q.questions[0].allowText, false);
+    for (const secret of [f.A.thread, f.W.thread, paths.spool, 'executionId', 'token'])
+      assert.ok(!JSON.stringify(q).includes(secret));
+    await until(
+      () => observed.some((e) => JSON.stringify(e).includes('Live decision pending')),
+      'update notification',
+    );
+    assert.ok(!JSON.stringify(observed).includes('Which format?'));
+    const { decision } = q;
+    const answers = [{ option: 1 }, { text: 'red trace' }];
+    await assert.rejects(
+      f.call(f.W, ['resolve-question', decision], JSON.stringify(answers)),
+      /Coordinator access/,
+    );
+    await assert.rejects(
+      f.call(f.A, ['resolve-question', decision], JSON.stringify(answers)),
+      /escalated/,
+    );
+    assert.ok((await answer(decision, answers, 'OTHER')).error);
+    assert.ok((await answer(decision, [{ option: 0 }])).error);
+    assert.ok((await answer(decision, [{ text: 'JSON' }, { text: 'red trace' }])).error);
+    assert.ok((await answer(decision, [{ option: 1 }, { text: 'api key' }])).error);
+    await f.manage('pause');
+    assert.ok((await answer(decision, answers)).error);
+    assert.equal((await read()).liveQuestions, undefined);
+    await f.manage('resume');
+    const receipts = await Promise.all([answer(decision, answers), answer(decision, answers)]);
+    assert.equal(receipts.filter((v) => v.answered).length, 1);
+    await until(() => f.event('FORWARD')?.state === 'ended', 'same worker resumed');
+    assert.equal((await read()).liveQuestions, undefined);
+    assert.ok((await answer(decision, answers)).error);
+    assert.equal(f.events().filter((m) => m.kind === 'assignment').length, 2);
+    assert.equal(f.events().filter((m) => m.kind === 'dot').length, 1);
+    assert.equal(notices().length, 1);
+    const lead = 'LEAD-ASK';
+    await call('submit_project_task', { key: lead, brief: 'ASK_LEAD' });
+    await until(() => notices().length === 2, 'coordinator escalated own decision');
+    const own = (await read(lead)).liveQuestions[0];
+    assert.equal(own.role, 'coordinator');
+    assert.ok((await answer(own.decision, answers)).error);
+    assert.ok((await answer(own.decision, answers, lead)).answered);
+    await until(() => f.event(lead, 1, 'dot')?.state === 'ended', 'lead resumed');
+  } finally {
+    await bridge.close();
+    await f.close();
+  }
+});
+
+test('Dot live decisions retain dashboard priority when capacity is full and keep secret questions local', async () => {
+  const f = await fixture(1, 2);
+  const { paths, grant, auth } = dotSetup(f);
+  const { policyFile, policyScope } = await import('../src/server/dot/assignments.js');
+  writeFileSync(policyFile(paths.spool), policyScope(grant), { mode: 0o600 });
+  const key = 'BUSY',
+    project = grant.project;
+  const request = async (op: string, extra = {}) =>
+    f.post('/api/coordination/dot', { op, project, key, ...extra }, auth);
+  const spool = new Spool(paths.spool);
+  const card = async (id: string) => {
+    const batch = spool.batch();
+    if (batch.length) {
+      f.server.store.ingest('local', batch);
+      spool.ack(batch.map((e) => e.id));
+    }
+    const tasks = (
+      await f.server.app.inject({ url: '/api/snapshot', headers: f.headers })
+    ).json<Snapshot>().tasks;
+    return tasks.find((t) => t.questionControl?.executionId === id)?.questionControl;
+  };
+  const reviews = () => f.events().filter((m) => String(m.key).startsWith('live:'));
+  const alerts = () => f.events().filter((m) => m.kind === 'dot-live');
+  const start = async (task: string, text: string) => {
+    await f.call(f.A, ['submit', f.W.thread, task, '1'], text);
+    await f.call(f.A, ['dot-result', key, 'delegated', task, '1'], 'Worker started');
+    const id = (await until(() => f.event(task)?.execution, 'worker started')) as string;
+    for (let i = 0; i < 100; i++) {
+      const q = await card(id);
+      if (q) return q;
+      await delay(65);
+    }
+    assert.fail('No question on dashboard');
+  };
+  try {
+    assert.equal((await request('submit', { brief: 'Check decision fallback' })).statusCode, 200);
+    await until(() => f.event(key, 1, 'dot')?.state === 'ended', 'lead done');
+    const q = await start('SLOT', 'ASK_NATIVE');
+    await until(() => reviews().length === 1, 'worker waiting');
+    assert.equal((await card(q.executionId))?.route, 'coordinator');
+    assert.equal(alerts().length, 0);
+    f.server.store.db
+      .prepare('UPDATE coord_messages SET enqueued=? WHERE seq=?')
+      .run(Date.now() - 35000, reviews()[0].seq);
+    await until(() => alerts().length === 1, 'operator fallback');
+    assert.match(String(alerts()[0].payload), /Input requested/);
+    assert.equal((await request('request')).json().liveQuestions, undefined);
+    const decision = JSON.parse(String(reviews()[0].payload)).liveQuestion;
+    const answers = [{ option: 1 }, { text: 'red trace' }];
+    assert.equal((await request('answer', { decision, answers })).statusCode, 409);
+    if (process.env.CODEX_STATUS_DOT_BROWSER === '1') {
+      const { chromium, expect } = await import('@playwright/test');
+      const browser = await chromium.launch({ headless: true });
+      try {
+        const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+        await page.goto(f.port);
+        await page.getByLabel('Dashboard password').fill(f.config.viewerPassword);
+        await page.getByRole('button', { name: 'Open dashboard' }).click();
+        const form = page.locator('form').filter({ hasText: 'Which format?' });
+        await expect(form).toContainText('Sent to the coordinator for review.');
+        await form.getByRole('radio', { name: /JSON/ }).check();
+        await form.getByRole('textbox').fill('red trace');
+        await form.getByRole('button', { name: 'Send answer' }).click();
+        await expect(form).toHaveCount(0);
+      } finally {
+        await browser.close();
+      }
+    } else
+      assert.equal(
+        (await f.post('/api/executions/' + q.executionId + '/answer', { token: q.token, answers }))
+          .statusCode,
+        200,
+      );
+    assert.equal((await f.ended(q.executionId)).status, 'ended');
+    await until(
+      () => reviews()[0].state === 'cancelled' && alerts()[0].state === 'closed',
+      'queued review retired',
+    );
+    assert.equal(reviews()[0].execution, null);
+    await assert.rejects(
+      f.call(f.A, ['resolve-question', decision], JSON.stringify(answers)),
+      /closed/,
+    );
+    const sensitive = await start('SENSITIVE', 'NATIVE_QUESTIONS');
+    assert.ok(sensitive.questions.some((item) => item.isSecret));
+    await delay(1300);
+    assert.equal((await card(sensitive.executionId))?.route, undefined);
+    assert.equal((await request('request')).json().liveQuestions, undefined);
+    assert.equal(reviews().length, 1);
+    assert.equal(alerts().length, 1);
+    await f.stop(sensitive.executionId);
+  } finally {
+    spool.close();
+    await f.close();
+  }
+});
+
+test('Dot live answers require the current automatic grant and cannot follow a stopped lead into another turn', async () => {
+  const f = await fixture(2, 2);
+  const { paths, grant, auth } = dotSetup(f);
+  const { policyFile, policyScope } = await import('../src/server/dot/assignments.js');
+  const file = policyFile(paths.spool);
+  writeFileSync(file, policyScope(grant), { mode: 0o600 });
+  const project = grant.project;
+  const invoke = (key: string, op: string, fields: object = {}, headers = auth) =>
+    f.post('/api/coordination/dot', { op, key, project, ...fields }, headers);
+  const start = async (key: string) => {
+    const result = await invoke(key, 'submit', { brief: 'ASK_LEAD' });
+    assert.equal(result.statusCode, 200);
+    await until(() => f.event(key, 1, 'dot-live'), 'lead live notice');
+    const receipt = (await invoke(key, 'request')).json();
+    assert.equal(receipt.liveQuestions.length, 1);
+    return { id: receipt.execution, decision: receipt.liveQuestions[0].decision };
+  };
+  try {
+    const first = await start('ONE');
+    const answer = { decision: first.decision, answers: [{ option: 1 }, { text: 'red trace' }] };
+    const wrong = { authorization: 'Bearer ' + randomBytes(32).toString('base64url') };
+    assert.equal((await invoke('ONE', 'answer', answer, wrong)).statusCode, 403);
+    writeFileSync(file, 'inactive');
+    assert.equal((await invoke('ONE', 'request')).json().liveQuestions, undefined);
+    assert.equal((await invoke('ONE', 'answer', answer)).statusCode, 409);
+    await f.stop(first.id);
+    writeFileSync(file, policyScope(grant));
+    await until(() => f.event('ONE', 1, 'dot')?.state === 'stopped', 'stopped lead');
+    const second = await start('TWO');
+    assert.notEqual(first.decision, second.decision);
+    assert.equal((await invoke('ONE', 'answer', answer)).statusCode, 409);
+    assert.equal((await invoke('TWO', 'answer', answer)).statusCode, 409);
+    assert.equal(
+      (await invoke('TWO', 'answer', { ...answer, decision: second.decision })).json().answered,
+      true,
+    );
+    assert.equal((await f.ended(second.id)).status, 'ended');
   } finally {
     await f.close();
   }

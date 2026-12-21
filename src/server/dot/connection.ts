@@ -32,7 +32,7 @@ export function localCall(port: number, key: string) {
         },
         body: JSON.stringify(input),
         redirect: 'error',
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(input.op === 'answer' ? 12000 : 8000),
       });
     } catch {
       throw new RpcError(-32000, 'Service unreachable. Check the original key before retrying.');

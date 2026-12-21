@@ -151,6 +151,8 @@ Pipe a JSON report on stdin. All fields below are required. Each text field has 
 JSON
 ```
 
+For [live decisions](dot-mcp.md#when-someone-needs-a-decision), the lead receives a review with the worker's question and an opaque decision reference. Check `dot_context` and prior instructions before asking for input. Use `resolve_question` with the decision reference and an ordered array of answers, or `escalate_question` with that reference if the choice remains unresolved. Continue the original assignment after an answer. Only accept after verifying the worker's result.
+
 Identical reports for a revision return the existing receipt. A worker may report a question and later a different result. Each is routed to the revision it names. A report can outlive its execution or be superseded by a new assignment.
 
 ## Approve a profile and create a session

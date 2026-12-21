@@ -34,6 +34,32 @@ function tool(name, description, fields, readOnlyHint, encode) {
 tool('probe', 'Verify the scoped connection.', {}, true, () => [['probe']]);
 if (lead) {
   const requestKey = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/);
+  const decision = z.string().regex(/^q-[0-9a-f]{32}$/);
+  tool(
+    'resolve_question',
+    'Answer a live worker decision using the brief and prior decisions first. Supply one answer per question in order. Copy the listed zero-based option or use text only when allowed. Never guess consent, approve permissions or change scope.',
+    {
+      decision,
+      answers: z
+        .array(
+          z.union([
+            z.strictObject({ option: z.int().nonnegative() }),
+            z.strictObject({ text: z.string().trim().min(1).max(2000) }),
+          ]),
+        )
+        .min(1)
+        .max(16),
+    },
+    false,
+    (a) => [['resolve-question', a.decision], JSON.stringify(a.answers)],
+  );
+  tool(
+    'escalate_question',
+    'Forward only a still-unresolved, shareable live worker decision to Dot. Use after checking dot_context. Never forward secrets or private paths.',
+    { decision },
+    false,
+    (a) => [['escalate-question', a.decision]],
+  );
   tool(
     'dot_context',
     'Recover one original brief, decisions and assignments, or list open commitments. Use nextBefore to page.',

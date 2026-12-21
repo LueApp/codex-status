@@ -17,6 +17,8 @@ Use the absolute participant helper shown by the dashboard, from any directory.
   coordinate steer THREAD EXECUTION TURN REQUEST_UUID < correction.txt
   coordinate report TASK REVISION < report.json
   coordinate dot-context [KEY | before SEQUENCE]
+  coordinate resolve-question DECISION < answers.json
+  coordinate escalate-question DECISION
   coordinate dot-note KEY < decisions.txt
   coordinate dot-result KEY delegated TASK REVISION < note.txt
   coordinate dot-result KEY completed|blocked|question|failed < note.txt
@@ -54,6 +56,8 @@ async function run() {
     submit: [3, 4, 5],
     steer: [4],
     report: [2],
+    'resolve-question': [1],
+    'escalate-question': [1],
     'dot-result': [2, 4],
     'dot-note': [1],
     'dot-context': [0, 1, 2],
@@ -105,6 +109,7 @@ async function run() {
       body.before = Number(args[1]);
     } else if (args.length) body.key = args[0];
   }
+  if (op === 'resolve-question' || op === 'escalate-question') body.decision = args[0];
   if (op === 'dot-result')
     Object.assign(body, {
       key: args[0],
@@ -112,7 +117,11 @@ async function run() {
       task: args[2],
       revision: args[3] === undefined ? undefined : Number(args[3]),
     });
-  if (['submit', 'steer', 'report', 'create', 'dot-result', 'dot-note'].includes(op)) {
+  if (
+    ['submit', 'steer', 'report', 'create', 'dot-result', 'dot-note', 'resolve-question'].includes(
+      op,
+    )
+  ) {
     const chunks = [];
     let size = 0;
     for await (const chunk of process.stdin) {
@@ -121,7 +130,8 @@ async function run() {
       chunks.push(chunk);
     }
     const text = Buffer.concat(chunks).toString('utf8').trim();
-    if (op === 'report') {
+    if (op === 'resolve-question') body.answers = JSON.parse(text);
+    else if (op === 'report') {
       try {
         body.report = JSON.parse(text);
       } catch {

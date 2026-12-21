@@ -91,6 +91,23 @@ export class Executions {
     };
   }
 
+  // Only advertise the same head question available on the dashboard.
+  coordinatedQuestions(group: string) {
+    const pending = [];
+    for (const { record, questions } of this.controls.values()) {
+      if (
+        record.coordination?.group !== group ||
+        !record.taskId ||
+        record.stopRequested ||
+        !questions.size
+      )
+        continue;
+      const prompt = this.taskControls(record.taskId)?.questionControl;
+      if (prompt?.executionId === record.id && questions.has(prompt.token))
+        pending.push({ record, prompt });
+    }
+    return pending;
+  }
   async answer(id: string, submission: QuestionAnswer) {
     const entry = this.controls.get(id);
     const question = entry?.questions.get(submission.token);

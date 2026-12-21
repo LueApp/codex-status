@@ -117,19 +117,25 @@ try {
     status: 'delegated',
     text: 'Delegated.',
   };
+  const decision = 'q-' + 'a'.repeat(32);
+  const answers = [{ option: 0 }, { text: 'Use the test project' }];
+  await leadCall('resolve_question', { decision, answers });
+  await leadCall('escalate_question', { decision });
   await leadCall('inspect', {});
   await leadCall('submit', submit);
   await leadCall('dot_result', resultNote);
   await leadCall('accept', { task: 'CHECK', revision: 1 });
   assert.deepEqual(seen.slice(2), [
     { op: 'probe' },
+    { op: 'resolve-question', decision, answers },
+    { op: 'escalate-question', decision },
     { op: 'inspect', offset: 0 },
     { op: 'submit', ...submit, reporting: 'substantial' },
     { op: 'dot-result', ...resultNote },
     { op: 'accept', task: 'CHECK', revision: 1 },
   ]);
   console.log(
-    'Verified native scoped lead inspect, submit, link and accept against the mock service.',
+    'Verified native scoped lead question answers, escalation, inspect, submit, link and accept against the mock service.',
   );
   console.log(
     'Verified native workspace-write, network off, probe and bound report, cleanup. Zero model turns.',

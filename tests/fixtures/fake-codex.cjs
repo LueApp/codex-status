@@ -84,6 +84,16 @@ if (args[0] === 'app-server') {
       return;
     }
     if (request.id === undefined) return;
+    if (request.id === 'live-decision' && !request.method) {
+      const a = request.result?.answers;
+      const ok = a.format?.answers?.[0] === 'JSON' && a.case?.answers?.[0] === 'red trace';
+      send({
+        method: 'turn/completed',
+        params: { threadId, turn: { id: activeTurn, status: ok ? 'completed' : 'failed' } },
+      });
+      activeTurn = null;
+      return;
+    }
     if (request.id === 'fixture-question' && !request.method) {
       if (!activeTurn) return;
       const ok =
@@ -411,6 +421,14 @@ if (args[0] === 'app-server') {
             prompt.includes('"dotRequests"')
           ) {
             const message = JSON.parse(prompt.split('\n')[1]);
+            if (message.body?.liveQuestion && ['AUTO-DECIDE', 'FORWARD'].includes(message.task)) {
+              const { decision } = message.body.liveQuestion;
+              const reply =
+                message.task === 'AUTO-DECIDE'
+                  ? useTool('resolve_question', { decision, answers: [{ option: 1 }] })
+                  : useTool('escalate_question', { decision });
+              if (reply.isError) throw Error('Unable to route worker question');
+            }
             if (message.task === 'DOT-EDIT') {
               helper(['accept', message.task, '1'], '');
               helper(
@@ -519,6 +537,33 @@ if (args[0] === 'app-server') {
             break;
           }
         }
+        if (
+          prompt.startsWith('ASK_NATIVE') ||
+          (prompt.startsWith('Dot project request ') && prompt.includes('"brief":"ASK_LEAD"'))
+        ) {
+          send({
+            id: 'live-decision',
+            method: 'item/tool/requestUserInput',
+            params: {
+              threadId,
+              turnId: activeTurn,
+              itemId: 'live-format',
+              questions: [
+                {
+                  id: 'format',
+                  header: 'Format',
+                  question: 'Which format?',
+                  options: [
+                    { label: 'CSV', description: 'Text' },
+                    { label: 'JSON', description: 'Structured' },
+                  ],
+                },
+                { id: 'case', header: 'Example', question: 'Which trace?', options: null },
+              ],
+            },
+          });
+          break;
+        }
         if (prompt.startsWith('ASYNC_CHOICE')) {
           const text = 'Time remaining: about 1 minute.\nWhich fruit?\n- Apple\n- Pear';
           const item = {
@@ -537,7 +582,7 @@ if (args[0] === 'app-server') {
                 ],
           };
           send({ method: 'item/completed', params: { threadId, turnId: activeTurn, item } });
-          if (!prompt.endsWith('_LIVE')) {
+          if (!prompt.startsWith('ASYNC_CHOICE_LIVE')) {
             send({
               method: 'turn/completed',
               params: { threadId, turn: { id: activeTurn, status: 'completed' } },

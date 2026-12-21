@@ -1,3 +1,4 @@
+import { decisionRef, decisionAnswers } from './questions.js';
 import { z } from 'zod';
 import { effortSchema, modelIdSchema } from './models.js';
 import { runSettingsSchema } from './execution.js';
@@ -82,6 +83,12 @@ export const creationProfile = profileSchema
   .strict();
 export const agentCommand = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('probe') }),
+  z.strictObject({
+    op: z.literal('resolve-question'),
+    decision: decisionRef,
+    answers: decisionAnswers,
+  }),
+  z.strictObject({ op: z.literal('escalate-question'), decision: decisionRef }),
   z
     .strictObject({
       op: z.literal('dot-result'),
@@ -147,7 +154,7 @@ export interface MemberInfo extends Participant {
 }
 export interface MessageInfo {
   seq: number;
-  kind: 'assignment' | 'report' | 'outcome' | 'compaction' | 'dot' | 'dot-result';
+  kind: 'assignment' | 'report' | 'outcome' | 'compaction' | 'dot' | 'dot-result' | 'dot-live';
   task: string;
   revision: number;
   sender: string;

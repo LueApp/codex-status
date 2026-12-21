@@ -61,6 +61,7 @@ export interface QuestionPrompt {
   questions: Omit<NativeQuestions['questions'][number], 'id'>[];
 }
 export interface QuestionControl extends QuestionPrompt {
+  route?: 'coordinator' | 'dot';
   executionId: string;
 }
 
@@ -85,6 +86,11 @@ export const questionAnswer = z.object({
     .min(1)
     .max(16),
 });
+// A scoped decision reference is distinct from the native runner token.
+export const decisionRef = z.string().regex(/^q-[0-9a-f]{32}$/);
+export const decisionAnswers = questionAnswer.shape.answers.refine((answers) =>
+  answers.every((a) => !('text' in a) || a.text.length <= 2000),
+);
 export type QuestionAnswer = z.infer<typeof questionAnswer>;
 
 export function answerValues(
