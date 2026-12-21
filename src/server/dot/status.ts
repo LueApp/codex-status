@@ -1,4 +1,5 @@
 import { messageField } from '../coordination-payload.js';
+import { waitingRoles } from '../native-writer.js';
 import { commitments } from './ledger.js';
 import { sessionList } from './permissions.js';
 import { assignmentPolicy } from './assignments.js';
@@ -104,6 +105,7 @@ export class StatusSource {
         ...(this.binding
           ? {
               resultCursor,
+              waitingForWriter: waitingRoles(this.db, this.group),
               assignmentPolicy: this.spool
                 ? assignmentPolicy(this.db, this.spool, this.binding)
                 : this.binding.mode,

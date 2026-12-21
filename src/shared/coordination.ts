@@ -163,6 +163,7 @@ export interface MessageInfo {
 export interface DotOverview {
   group: string;
   project: string;
+  waitingForWriter?: string[];
   approvals: number;
   stops?: number;
   latest?: { key: string; status: string };
@@ -172,6 +173,7 @@ export interface GroupView {
     project?: string;
     mode?: 'review' | 'direct';
     assignmentPolicy?: 'review' | 'automatic' | 'direct';
+    waitingForWriter?: string[];
     permissions?: Record<string, PermissionInfo>;
     requests: { seq: number; key: string; state: string; brief: string; followUpTo?: string }[];
     backlog?: {

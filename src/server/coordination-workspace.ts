@@ -70,6 +70,7 @@ export function isolatedCheckout(
   )
     throw new DirectoryError('The approved worktree settings changed.');
   const cwd = join(root, 'codex-' + name);
+  const branch = 'codex-status/' + name;
   const git = (dir: string, ...args: string[]) =>
     execFileSync(
       'git',
@@ -104,7 +105,7 @@ export function isolatedCheckout(
     if (prepare) {
       // Atomic reservation. Never reuse a previous directory, even if it looks empty.
       mkdirSync(cwd, { mode: 0o700 });
-      git(repo, 'worktree', 'add', '--detach', cwd, base);
+      git(repo, 'worktree', 'add', '--no-track', '-b', branch, cwd, base);
     }
     if (
       physicalDirectory(cwd) !== cwd ||
@@ -112,7 +113,7 @@ export function isolatedCheckout(
       git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir') !==
         git(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir') ||
       git(cwd, 'rev-parse', 'HEAD') !== base ||
-      git(cwd, 'rev-parse', '--abbrev-ref', 'HEAD') !== 'HEAD' ||
+      git(cwd, 'symbolic-ref', 'HEAD') !== 'refs/heads/' + branch ||
       git(cwd, 'status', '--porcelain', '--untracked-files=all') !== ''
     )
       throw Error();

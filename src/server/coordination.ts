@@ -1,4 +1,5 @@
 import { messageField } from './coordination-payload.js';
+import { nativeWriterBusy, writerWait } from './native-writer.js';
 import { DotInbox } from './dot/inbox.js';
 import type { DotInput } from './dot/binding.js';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
@@ -111,6 +112,7 @@ type Creation = {
   issue: string | null;
 };
 const collectionMs = 1500;
+const dotPeerWaitMs = 75_000;
 const returnBudget = 40 * 1024;
 const routineReport = `kind='report' AND ${messageField('', 'status')} IN ('ready','result')`;
 export class Coordination {
@@ -1691,8 +1693,20 @@ export class Coordination {
       );
     this.checkWriter(profile, c.seq, c.thread ?? '', true);
   }
-  private assignmentPrompt(g: Group, m: Message) {
+  private assignmentPrompt(g: Group, m: Message, automatic = false) {
     const requires = this.dependencies(m.seq);
+    const sources = automatic
+      ? requires.flatMap((dep) => {
+          const prior = this.byTask(g, dep.task, dep.revision);
+          if (!prior?.accepted || prior.state !== 'ended') return [];
+          const source = this.db
+            .prepare(
+              "SELECT root FROM coord_creations WHERE gid=? AND seq=? AND json_extract(input,'$.cwd')='@new'",
+            )
+            .get(g.id, prior.seq);
+          return source?.root ? [{ ...dep, worktree: source.root }] : [];
+        })
+      : [];
     return (
       m.payload +
       '\n\nCoordination assignment ' +
@@ -1701,10 +1715,17 @@ export class Coordination {
         task: m.task,
         revision: m.revision,
         ...(requires.length ? { requires } : {}),
+        ...(sources.length ? { acceptedSources: sources } : {}),
         from: m.sender,
         returnTo: g.coordinator,
         ...(m.recipient ? { to: m.recipient } : {}),
       }) +
+      (automatic
+        ? '\nUse the attached branch. If Git metadata is read-only, leave edits unstaged and report exact changed paths and checksums. Never change sandbox permissions.'
+        : '') +
+      (sources.length
+        ? '\nTreat acceptedSources as read-only. Verify the reported files before combining them in your own worktree. Stop on mismatched evidence.'
+        : '') +
       '\nReport this revision with your scoped helper before ending. Keep structured fields short and reference detailed evidence.'
     );
   }
@@ -1764,7 +1785,7 @@ export class Coordination {
         ...profile,
         id: randomUUID(),
         mode: 'new',
-        prompt: this.assignmentPrompt(g, m),
+        prompt: this.assignmentPrompt(g, m, normalized.cwd === '@new'),
         title: cmd.name,
       });
       this.db
@@ -1777,6 +1798,18 @@ export class Coordination {
         .run(g.id, cmd.key, actor.thread, m.seq, input, JSON.stringify(profile), writer);
     });
     return this.creationReceipt(this.creation(g, cmd.key)!);
+  }
+  private checkNativeWriter(m: Message, thread: string) {
+    const busy = nativeWriterBusy(thread);
+    if (busy !== (m.detail === writerWait)) {
+      const detail = busy ? writerWait : null;
+      this.db
+        .prepare("UPDATE coord_messages SET detail=? WHERE seq=? AND state='queued'")
+        .run(detail, m.seq);
+      m.detail = detail;
+      this.store.changed();
+    }
+    if (busy) throw new Deferred();
   }
   private async dispatchCreation(g: Group, c: Creation) {
     const m = this.bySeq(c.seq);
@@ -1805,6 +1838,7 @@ export class Coordination {
       )
         throw new Deferred();
       if (c.thread && this.localRun(c.thread)?.busy) throw new Deferred();
+      if (c.thread) this.checkNativeWriter(m, c.thread);
       if (c.thread && this.localRun(c.thread)?.uncertain)
         throw needs(c.thread, 'Inspect the uncertain local launcher before repair.');
       this.validateCreation(g, c);
@@ -2017,7 +2051,7 @@ export class Coordination {
         .prepare('UPDATE coord_messages SET state=?,detail=? WHERE seq=?')
         .run(state, detail, m.seq);
       this.store.changed();
-      if (m.kind === 'dot') this.dot.finish(m, state);
+      if (m.kind === 'dot') this.dot.finish(m, state, detail);
       if (m.kind !== 'assignment') return;
       const reported = this.db
         .prepare(
@@ -2226,6 +2260,7 @@ export class Coordination {
       const claim = this.localRun(member.thread);
       if (!claim) throw needs(member.thread, 'Local collector ownership is unavailable.');
       if (claim.busy) throw new Deferred();
+      this.checkNativeWriter(head, member.thread);
     };
     try {
       guard();
@@ -2245,7 +2280,11 @@ export class Coordination {
             AND (kind='outcome' OR (kind='report' AND ${messageField('', 'status')} IN ('question','blocked'))) LIMIT 1`,
             )
             .get(g.id, member.thread);
-          if (!urgent && Date.now() < head.enqueued + collectionMs) return;
+          if (!urgent) {
+            const age = Date.now() - head.enqueued;
+            if (age < collectionMs) return;
+            if (rows.length === 1 && age < dotPeerWaitMs && this.dot.hasRunningPeer(head)) return;
+          }
           ({ batch, prompt } = this.returnBatch(g, rows));
         } else
           prompt = compact

@@ -1,6 +1,6 @@
 # Connect one private project to Dot
 
-Codex Status 0.35.0 on Linux can route a software brief from a private custom MCP connection to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard remains the authority for queue, execution and acceptance state. An explicit coordinator note is the answer returned to Dot.
+Codex Status 0.36.0 on Linux can route a software brief from a private custom MCP connection to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard remains the authority for queue, execution and acceptance state. An explicit coordinator note is the answer returned to Dot.
 
 ## Use a connected project
 
@@ -10,6 +10,10 @@ After upgrading both the dashboard and service to 0.34.0, open [ChatGPT Plugins]
 2. If automatic queuing is enabled, skip to step 3. For requests awaiting review on the laptop or the paired website, open **Overview**. Check the PC and project in the **Dot** card above the tasks. Select **Review requests**. The dashboard loads the full brief when opened. Verify the working folder, access and complete instructions before choosing **Approve and queue** or **Decline request**. A paused group holds approved work.
 3. Under **Workers**, check assignments, queue and current estimates. **Unfinished work** keeps the original brief and saved decisions visible through restarts and conversation compaction. A question, failure or missing result stays visible for review. Choose **View requests** on the Dot card and expand an entry under **Recent coordinator updates**. The five newest notes show the request key, time and outcome. Delegation means the lead handed work to a worker. Check its completed result and evidence before treating the work as finished. The operator can also read these updates without a Dot subscription.
 4. Continue chatting in Dot. Ask for a status check after a missed notification. Answer a question as a follow-up to the original request. Before dispatch, withdraw a pending request and submit the corrected brief. If work has started, ask to cancel and check **Overview** for the operator **Stop** control. Verify which turn you are stopping. A correction does not interrupt running work.
+
+If **Waiting for session access** appears, finish or close the indicated session in Desktop or the CLI. On Linux the service checks for an active native writer lock before resuming a session. An old lock file alone does not block work. The same queued request resumes automatically once the session is available. Use `get_project_status` to see the affected roles in `waitingForWriter`. A queued coordinator brief also exposes its wait through `get_project_request`. If another writer wins the race during launch, inspect the failed request on the laptop before deciding whether to resubmit.
+
+Related routine worker reports can share a coordinator review. The extra collection window ends within 75 seconds of the first report. Urgent reports bypass it. Use **Usage by execution** to check actual token use for each review.
 
 With manual review, **Approve and queue** is a single decision on an active reviewed group with project write access for the coordinator, no full-access participants and no pending permission changes. Follow-ups and higher-risk requests keep a second confirmation. Review each brief before approving it.
 

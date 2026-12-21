@@ -62,6 +62,8 @@ export function DotOverviewCard({
               summary.stops + ' stop requested'
             ) : approvals ? (
               approvals + ' awaiting approval'
+            ) : summary.waitingForWriter?.length ? (
+              'Waiting for session access · ' + summary.waitingForWriter.join(', ')
             ) : latest ? (
               <>
                 <bdi>{latest.key}</bdi> · {label(latest.status)}
@@ -196,6 +198,12 @@ export function DotRequests({
               ? 'Start requests in Dot. Review them here before dispatch.'
               : 'Reconnect before approving work'}
       </p>
+      {dot.waitingForWriter?.length ? (
+        <p className="warning" role="status">
+          Waiting for another app to release the {dot.waitingForWriter.join(', ')} session. Close
+          the session in Desktop or the CLI. Queued work resumes automatically.
+        </p>
+      ) : null}
       {dot.permissions &&
         Object.values(dot.permissions).some((i) => i.permission === 'full-access') && (
           <p className="warning">

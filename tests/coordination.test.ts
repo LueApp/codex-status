@@ -1,5 +1,7 @@
 import { resolveTarget, digest, type Grant } from '../src/server/dot/binding.js';
 import { openBridge } from '../src/server/dot/connection.js';
+import { nativeWriterBusy, writerWait } from '../src/server/native-writer.js';
+import { StatusSource as DotStatus } from '../src/server/dot/status.js';
 import { allowedRemoteRequest } from '../src/shared/remote.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -1959,6 +1961,172 @@ function dotSetup(f: Awaited<ReturnType<typeof fixture>>, mode: Grant['mode'] = 
   return { state, grant, key, paths, auth };
 }
 
+test(
+  'Dot holds a queued request across restart while another app owns the native writer',
+  { skip: process.platform !== 'linux' },
+  async () => {
+    const f = await fixture(1, 2);
+    const old = process.env.CODEX_HOME;
+    const dir = join(f.dir, 'thread-writer-locks');
+    mkdirSync(dir);
+    process.env.CODEX_HOME = f.dir;
+    const path = join(dir, f.A.thread + '.lock');
+    const lock = spawn('flock', ['-x', path, 'cat'], { stdio: ['pipe', 'ignore', 'pipe'] });
+    try {
+      await until(() => nativeWriterBusy(f.A.thread), 'flock held');
+      assert.equal(nativeWriterBusy(f.W.thread), false);
+      const { grant, paths, auth } = dotSetup(f);
+      const { project, group } = grant;
+      const key = 'occupied';
+      const request = async (op: string, extra = {}) =>
+        (await f.post('/api/coordination/dot', { op, project, key, ...extra }, auth)).json();
+      const { seq } = await request('submit', { brief: 'Read a project status.' });
+      assert.equal(
+        (await f.post('/api/coordination/dot-decision', { group, seq, action: 'approve' }))
+          .statusCode,
+        200,
+      );
+      await until(() => f.event(key, 1, 'dot')?.detail === writerWait, 'held before launch');
+      await f.restart();
+      const row = await request('request');
+      assert.equal(row.state, 'queued');
+      assert.equal(row.execution, null);
+      assert.equal(row.waitingForWriter, 'coordinator');
+      const board = (
+        await f.server.app.inject({ url: '/api/coordination?dot=' + group, headers: f.headers })
+      ).json();
+      assert.deepEqual(board.dot.waitingForWriter, ['coordinator']);
+      if (process.env.CODEX_STATUS_DOT_BROWSER === '1') {
+        const { chromium, expect } = await import('@playwright/test');
+        const browser = await chromium.launch({ headless: true });
+        try {
+          const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+          await page.goto(f.port);
+          await page.getByLabel('Dashboard password').fill(f.config.viewerPassword);
+          await page.getByRole('button', { name: 'Open dashboard' }).click();
+          const card = page.getByRole('region', { name: 'Dot · ' + project });
+          await expect(card).toContainText('Waiting for session access');
+          await card.getByRole('button', { name: 'View requests' }).click();
+          await expect(card).toContainText(
+            'Waiting for another app to release the coordinator session',
+          );
+        } finally {
+          await browser.close();
+        }
+      }
+      const status = new DotStatus(paths.dashboard, group, project, grant, paths.spool);
+      try {
+        assert.deepEqual(status.status()?.waitingForWriter, ['coordinator']);
+        lock.stdin.end();
+        await until(() => !nativeWriterBusy(f.A.thread), 'writer released');
+        assert.equal(statSync(path).isFile(), true);
+        await until(() => f.event(key, 1, 'dot')?.state === 'ended', 'resumed once');
+        assert.equal(status.status()?.waitingForWriter, undefined);
+        assert.equal(f.events().filter((m) => m.kind === 'dot' && m.execution).length, 1);
+      } finally {
+        status.close();
+      }
+    } finally {
+      lock.stdin.end();
+      if (old === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = old;
+      await f.close();
+    }
+  },
+);
+
+test('Dot collects related routine results in one review but never waits past the peer deadline', async () => {
+  const f = await fixture(1, 2);
+  try {
+    const { grant } = dotSetup(f);
+    await f.manage('pause');
+    const db = f.server.store.db;
+    const add =
+      db.prepare(`INSERT INTO coord_messages(gid,key,kind,task,revision,sender,recipient,returnTo,payload,state,enqueued)
+      VALUES(?,?,?,?,1,?,?,?,?,?,?)`);
+    const lead = f.A.thread;
+    const worker = f.W.thread;
+    const age = Date.now() - 5000;
+    add.run(
+      grant.group,
+      'dot:PAIR',
+      'dot',
+      'PAIR',
+      'dot',
+      lead,
+      lead,
+      JSON.stringify({ grant: grant.id, brief: 'Review these results together.' }),
+      'ended',
+      age,
+    );
+    const report = (task: string, at: number) =>
+      add.run(
+        grant.group,
+        'report:' + task,
+        'report',
+        task,
+        worker,
+        lead,
+        lead,
+        JSON.stringify({ status: 'ready', tests: 'OK' }),
+        'queued',
+        at,
+      );
+    const assign = (task: string, state: string) => {
+      add.run(
+        grant.group,
+        'assignment:' + task + ':1',
+        'assignment',
+        task,
+        lead,
+        worker,
+        lead,
+        'task',
+        state,
+        age,
+      );
+      add.run(
+        grant.group,
+        'link:' + task,
+        'dot-result',
+        'PAIR',
+        lead,
+        'dot',
+        lead,
+        JSON.stringify({ status: 'delegated', task, revision: 1 }),
+        'recorded',
+        age,
+      );
+    };
+    assign('FIRST', 'ended');
+    assign('SECOND', 'running');
+    report('FIRST', age);
+    await f.manage('resume');
+    await delay(1600);
+    assert.equal(f.event('FIRST', 1, 'report')?.execution, null);
+    db.prepare(
+      "UPDATE coord_messages SET state='ended' WHERE gid=? AND key='assignment:SECOND:1'",
+    ).run(grant.group);
+    report('SECOND', Date.now());
+    await until(() => f.event('SECOND', 1, 'report')?.state === 'ended', 'combined review');
+    const id = f.event('FIRST', 1, 'report')!.execution;
+    assert.ok(id);
+    assert.equal(f.event('SECOND', 1, 'report')?.execution, id);
+    const input = JSON.parse(String(f.event('FIRST', 1, 'report')!.launch));
+    assert.match(input.prompt, /"task":"FIRST"/);
+    assert.match(input.prompt, /"task":"SECOND"/);
+    assign('THIRD', 'ended');
+    assign('SLOW', 'running');
+    report('THIRD', Date.now() - 80000);
+    await until(
+      () => f.event('THIRD', 1, 'report')?.state === 'ended',
+      'bounded wait for slow peer',
+    );
+  } finally {
+    await f.close();
+  }
+});
+
 test('Dot automatic assignments are local to one grant and queue once without a dashboard vote', async () => {
   const f = await fixture(1, 2);
   try {
@@ -3023,6 +3191,11 @@ test('Approved automatic worktrees isolate two writers and gate real Git conflic
     assert.deepEqual(await create('LEFT'), left);
     const cwd = (task: string) => JSON.parse(String(f.event(task)!.launch)).cwd as string;
     assert.notEqual(cwd('LEFT'), cwd('RIGHT'));
+    const attached = (task: string) =>
+      execFileSync('git', ['-C', cwd(task), 'symbolic-ref', 'HEAD'], { encoding: 'utf8' }).trim();
+    for (const t of ['LEFT', 'RIGHT'])
+      assert.match(attached(t), /^refs\/heads\/codex-status\/[0-9a-f]{32}$/);
+    assert.notEqual(attached('LEFT'), attached('RIGHT'));
     assert.equal(readFileSync(join(cwd('LEFT'), 'sample.txt'), 'utf8'), 'base');
     assert.equal(git('worktree', 'list', '--porcelain').match(/^worktree /gm)?.length, 3);
     await f.restart();
@@ -3037,6 +3210,13 @@ test('Approved automatic worktrees isolate two writers and gate real Git conflic
     await assert.rejects(create('INTEGRATE', 'merge', deps), /Dependency RIGHT/);
     await f.call(f.A, ['accept', 'RIGHT', '1']);
     const integration = await create('INTEGRATE', 'merge', deps);
+    assert.match(attached('INTEGRATE'), /^refs\/heads\/codex-status\/[0-9a-f]{32}$/);
+    const launch = JSON.parse(String(f.event('INTEGRATE')!.launch));
+    const assignment = JSON.parse(/^Coordination assignment (.+)$/m.exec(launch.prompt)![1]);
+    assert.deepEqual(
+      assignment.acceptedSources,
+      JSON.parse(deps).map((dep: { task: string }) => ({ ...dep, worktree: cwd(dep.task) })),
+    );
     await until(
       () => f.event('INTEGRATE', 1, 'report') && f.event('INTEGRATE')?.state === 'ended',
       'conflict integration',
