@@ -2147,7 +2147,7 @@ function standaloneSetup(
       env: { ...process.env, HOME: f.dir },
       encoding: 'utf8',
     });
-  const call = async (name: string, args: object = {}) => {
+  const rpc = async (method: string, params: object) => {
     const res = await fetch(connection().address + '/mcp', {
       method: 'POST',
       headers: {
@@ -2157,15 +2157,18 @@ function standaloneSetup(
       body: JSON.stringify({
         jsonrpc: '2.0',
         id: 1,
-        method: 'tools/call',
-        params: { name, arguments: args },
+        method,
+        params,
       }),
     });
-    const body = await res.json();
+    return res.json();
+  };
+  const call = async (name: string, args: object = {}) => {
+    const body = await rpc('tools/call', { name, arguments: args });
     return body.error ? body : JSON.parse(body.result.content[0].text);
   };
   const list = () => call('list_session_targets');
-  return { paths, grant, key, state, project, config, call, list };
+  return { paths, grant, key, state, project, config, call, list, rpc };
 }
 
 test('Dot standalone New task uses one locally approved checkout, no coordinator and one durable execution', async () => {
@@ -2579,7 +2582,7 @@ test('Dot standalone folder picker starts and resumes in unregistered folders wi
     assert.ok((await browse()).error);
     const enable = ['--browse', '--cwd', root];
     for (const bad of [
-      [...enable, '--max-permission', 'full-access'],
+      [...enable, '--max-permission', 'invalid'],
       [...enable, '--target', 'name'],
       ['--browse', '--cwd', grant.cwd],
       ['--browse', '--cwd', '/'],
@@ -2694,6 +2697,8 @@ test('Dot standalone folder picker starts and resumes in unregistered folders wi
     assert.equal(written.status, 'ended', written.error ?? '');
     assert.equal(written.runSettings?.sandbox, 'workspace-write');
     configure('--disable', '--target', 'named');
+    configure(...enable, '--max-permission', 'full-access');
+    assert.equal((await browse(notes)).target, fresh);
     assert.ok((await browse(repo)).error);
     assert.ok((await launch(before)).error);
     configure('--disable');
@@ -2701,6 +2706,165 @@ test('Dot standalone folder picker starts and resumes in unregistered folders wi
     assert.ok((await launch(fresh)).error);
     assert.equal(runs().length, 3);
     assert.equal(f.events().length, 0);
+  } finally {
+    await bridge?.close();
+    await f.close();
+  }
+});
+
+test('Dot standalone turn results, questions, notifications and per-turn permission changes remain isolated on resume', async () => {
+  const f = await fixture(2, 2);
+  let bridge: Awaited<ReturnType<typeof openBridge>> | undefined;
+  try {
+    const { paths, grant, key, config, call, rpc } = standaloneSetup(f, () => bridge!);
+    const root = join(f.dir, 'projects');
+    const folder = join(root, 'notes');
+    mkdirSync(folder, { recursive: true });
+    const configure = (limit: string) => {
+      const result = config('--browse', '--cwd', root, '--max-permission', limit);
+      assert.equal(result.status, 0, result.stderr);
+    };
+    const observed: any[] = [];
+    const open = () =>
+      openBridge(paths, grant, key, async (_, packet) => {
+        const event = JSON.parse(packet.body);
+        if (event.type === 'verification')
+          return { status: 200, body: JSON.stringify({ challenge: event.challenge }) };
+        observed.push(event);
+        return { status: 202, body: '' };
+      });
+    configure('read-only');
+    bridge = await open();
+    const sub = await rpc('events/subscribe', {
+      name: 'status.session_updated',
+      arguments: { project: grant.project },
+      delivery: {
+        mode: 'webhook',
+        url: 'https://test.chatgpt.com/fixture',
+        secret: 'whsec_' + randomBytes(32).toString('base64'),
+      },
+    });
+    assert.ok(sub.result?.id, JSON.stringify(sub.error));
+    const browse = () => call('list_session_folders', { path: folder });
+    const { target } = await browse();
+    const ref = { target, key: 'architecture-1' };
+    const status = (key: string) => call('get_session_status', { target, key });
+    const latest = () =>
+      String(
+        f.server.store.db
+          .prepare(
+            "SELECT id FROM executions WHERE json_extract(json,'$.standaloneDot')=1 ORDER BY rowid DESC LIMIT 1",
+          )
+          .get()!.id,
+      );
+    const waitForInput = async (key: string) => {
+      for (let i = 0; i < 150; i++) {
+        const state = await status(key);
+        if (state.needsInput) return state;
+        await delay(70);
+      }
+      assert.fail('Expected a live question');
+    };
+    const first = await call('start_session', { ...ref, prompt: 'STANDALONE_RESULT' });
+    assert.equal(first.permission, 'read-only', JSON.stringify(first));
+    assert.equal((await f.ended(latest())).status, 'ended');
+    const read = await status(ref.key);
+    assert.equal(read.monitoring.active, true);
+    assert.equal(read.result.text.length, 8000);
+    assert.ok(read.result.truncated);
+    assert.match(read.result.text, /^Review done \[REDACTED\]/);
+    assert.equal(read.usage.totalTokens, 50);
+    assert.ok(!JSON.stringify(read).includes('canary'));
+    const resume = (key: string, prompt: string, permission?: string) =>
+      call('resume_session', { target, session: read.session, key, prompt, permission });
+    assert.ok((await resume('second', 'ASK_NATIVE_STANDALONE', 'full-access')).error);
+    configure('full-access');
+    assert.equal((await browse()).target, target);
+    assert.deepEqual((await browse()).permissions, ['read-only', 'workspace-write', 'full-access']);
+    const second = await resume('second', 'ASK_NATIVE_STANDALONE', 'full-access');
+    assert.equal(second.permission, 'full-access', JSON.stringify(second));
+    const info = await waitForInput('second');
+    assert.notEqual(info.turn, read.turn);
+    assert.equal(info.session, read.session);
+    assert.equal(info.result, undefined);
+    assert.equal(info.question.questions[0].options[1].label, 'JSON');
+    assert.equal(info.question.questions[1].allowText, true);
+    assert.ok(!JSON.stringify(info).includes(latest()));
+    assert.deepEqual(await status(ref.key), read);
+    await until(() => observed.length >= 2, 'completion and question webhook');
+    assert.deepEqual(
+      observed.map((x) => x.data),
+      [
+        { project: grant.project, turn: read.turn, status: 'finished' },
+        { project: grant.project, turn: info.turn, status: 'question' },
+      ],
+    );
+    const decision = info.question.decision;
+    const answers = [{ option: 1 }, { text: 'red trace' }];
+    const answer = (extra: object = {}) =>
+      call('answer_session_question', {
+        target,
+        key: 'second',
+        decision,
+        answers,
+        respondent: 'dot',
+        ...extra,
+      });
+    for (const bad of [
+      { key: ref.key },
+      { decision: 'q-' + '1'.repeat(32) },
+      { answers: [{ option: 1 }] },
+      { answers: [{ option: 1 }, { text: 'delete it' }] },
+      { answers: [{ option: 1 }, { text: key }] },
+      { answers: [{ option: 3 }, { text: 'red trace' }] },
+    ])
+      assert.ok((await answer(bad)).error);
+    const receipt = await answer();
+    assert.equal(receipt.answered, true, JSON.stringify(receipt));
+    assert.ok(!JSON.stringify(receipt).includes('red trace'));
+    assert.equal((await f.ended(latest())).status, 'ended');
+    assert.equal((await status('second')).result.text, 'Confirmed choice');
+    assert.ok((await answer({ answers: [{ option: 0 }, { text: 'green trace' }] })).error);
+    await bridge.close();
+    bridge = undefined;
+    await f.restart();
+    bridge = await open();
+    assert.deepEqual(await answer(), receipt);
+    assert.deepEqual(await status(ref.key), read);
+    assert.equal((await status('second')).result.text, 'Confirmed choice');
+    const third = await resume('third', 'ASYNC_CHOICE_LIVE');
+    assert.equal(third.permission, 'read-only');
+    const fruit = await waitForInput('third');
+    assert.equal(fruit.question.blocking, false);
+    assert.equal(
+      (
+        await answer({
+          key: 'third',
+          decision: fruit.question.decision,
+          answers: [{ option: 1 }],
+          respondent: 'user',
+        })
+      ).answered,
+      true,
+    );
+    assert.equal((await f.ended(latest())).status, 'ended');
+    assert.equal((await status('third')).result, undefined);
+    configure('workspace-write');
+    assert.ok((await resume('fourth', 'NATIVE_QUESTIONS', 'full-access')).error);
+    assert.equal(
+      (await resume('fourth', 'NATIVE_QUESTIONS', 'workspace-write')).permission,
+      'workspace-write',
+    );
+    const secret = await waitForInput('fourth');
+    assert.equal(secret.question, undefined);
+    assert.ok(!JSON.stringify(secret).includes('Platform'));
+    assert.ok((await answer({ key: 'fourth' })).error);
+    await f.stop(latest());
+    assert.equal((await status('fourth')).result, undefined);
+    assert.equal(f.events().length, 0);
+    assert.equal(config('--disable', '--browse').status, 0);
+    assert.ok((await status(ref.key)).error);
+    assert.ok((await answer()).error);
   } finally {
     await bridge?.close();
     await f.close();
@@ -2951,6 +3115,7 @@ test('Dot submits one private brief through MCP, reviewed by A with one slot, a 
         'start_session',
         'resume_session',
         'get_session_status',
+        'answer_session_question',
       ],
     );
     assert.equal(tools[3].annotations.readOnlyHint, false);
@@ -3052,7 +3217,7 @@ test('Dot submits one private brief through MCP, reviewed by A with one slot, a 
     assert.equal(deliveries.length, 0);
     assert.deepEqual(
       (await rpc('events/list')).result.events.map((e: any) => e.name),
-      ['status.attention_required', 'status.request_updated'],
+      ['status.attention_required', 'status.request_updated', 'status.session_updated'],
     );
     const sub = await rpc('events/subscribe', {
       name: 'status.request_updated',

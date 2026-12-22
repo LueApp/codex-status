@@ -1205,6 +1205,7 @@ export class Coordination {
       input.op === 'list_sessions' ||
       input.op === 'list_session_targets' ||
       input.op === 'list_session_folders' ||
+      input.op === 'answer_session_question' ||
       input.op === 'get_session_status'
     )
       return laptopSession(this.db, this.runs, input, () =>

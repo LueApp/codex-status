@@ -52,6 +52,12 @@ export const sessionArgs = {
   start_session: z.strictObject(turn),
   resume_session: z.strictObject({ ...turn, session: z.string().regex(/^l-[a-f0-9]{32}$/) }),
   get_session_status: z.strictObject(sessionRef),
+  answer_session_question: z.strictObject({
+    ...sessionRef,
+    decision: decisionRef,
+    answers: decisionAnswers,
+    respondent: dotRespondent.optional(),
+  }),
 };
 export const sessionInput = z.discriminatedUnion('op', [
   sessionArgs.list_session_targets.extend({
@@ -65,6 +71,10 @@ export const sessionInput = z.discriminatedUnion('op', [
   sessionArgs.list_sessions.extend({ op: z.literal('list_sessions'), project: profileRef }),
   sessionArgs.start_session.extend({ op: z.literal('start_session'), project: profileRef }),
   sessionArgs.resume_session.extend({ op: z.literal('resume_session'), project: profileRef }),
+  sessionArgs.answer_session_question.extend({
+    op: z.literal('answer_session_question'),
+    project: profileRef,
+  }),
   sessionArgs.get_session_status.extend({
     op: z.literal('get_session_status'),
     project: profileRef,

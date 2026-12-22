@@ -16,6 +16,9 @@ import {
   ExecutionSessionConflictError,
   type Executions,
 } from '../execution.js';
+import { answerValues } from '../../shared/questions.js';
+import { privateText, shareable, questionView } from './live-questions.js';
+import { turnRef } from './session-turns.js';
 import { policyScope } from './assignments.js';
 import { browseFolders, folderPolicy, identity, selectFolder } from './folders.js';
 import { digest, DotError, privatePath, type Grant, type SessionInput } from './binding.js';
@@ -250,7 +253,7 @@ export async function laptopSession(
   const fromFolder = target.name.startsWith('@');
   const title = 'Dot · ' + (fromFolder ? basename(target.cwd) : target.name) + ' · ' + key;
   let record: ExecutionRecord;
-  if (input.op === 'get_session_status') {
+  if (input.op === 'get_session_status' || input.op === 'answer_session_question') {
     const row = db.prepare('SELECT json FROM executions WHERE id=?').get(id);
     if (!row) throw new DotError('No session recorded for this target and key.', 404);
     record = JSON.parse(String(row.json));
@@ -294,6 +297,7 @@ export async function laptopSession(
         )
           throw new DotError('Session target changed before launch.');
         if (sessionId && nativeWriterBusy(sessionId)) throw new ExecutionSessionConflictError();
+        return latest;
       });
     } catch (error) {
       if (error instanceof DotError) throw error;
@@ -315,18 +319,99 @@ export async function laptopSession(
     !record.runSettings
   )
     throw new DotError('Session unavailable for this target.', 403);
+  const turn = db
+    .prepare('SELECT scope,target,identity,reply FROM dot_session_turns WHERE execution=?')
+    .get(id);
+  if (
+    turn &&
+    (turn.scope !== target.scope ||
+      turn.target !== target.name ||
+      turn.identity !== target.identity)
+  )
+    throw new DotError('Original session target has changed.', 403);
+  const control =
+    record.status === 'running' && record.turnStarted && !record.stopRequested && record.taskId
+      ? runs.taskControls(record.taskId)?.questionControl
+      : undefined;
+  const pending = control?.executionId === record.id ? control : undefined;
+  // An old key on this same thread must never obtain a later turn's question.
+  const prompt = turn && pending && shareable(pending) ? pending : undefined;
+  const decision = prompt && 'q-' + digest(JSON.stringify([b.id, id, prompt.token])).slice(0, 32);
+  if (input.op === 'answer_session_question') {
+    const fingerprint = digest(JSON.stringify([input.answers, input.respondent]));
+    const receipt = (answeredAt: number) => ({
+      target: target.name,
+      key,
+      decision: input.decision,
+      answered: true,
+      respondent: input.respondent,
+      answeredAt,
+    });
+    const prior = db
+      .prepare(
+        'SELECT fingerprint,answeredAt FROM dot_session_answers WHERE execution=? AND decision=?',
+      )
+      .get(id, input.decision);
+    if (prior) {
+      if (prior.fingerprint !== fingerprint)
+        throw new DotError('This decision already has a different answer.');
+      return receipt(Number(prior.answeredAt));
+    }
+    if (!enabled || !prompt || decision !== input.decision)
+      throw new DotError('Decision unavailable. Check get_session_status or the dashboard.');
+    const { answers } = input;
+    if (
+      !answerValues(prompt.questions, { answers }) ||
+      answers.some((a) => 'text' in a && privateText(a.text))
+    )
+      throw new DotError('Choose a listed option or supply allowed non-sensitive text.', 400);
+    let answeredAt = 0;
+    try {
+      await runs.answer(id, { token: prompt.token, answers }, () => {
+        answeredAt = Date.now();
+        db.prepare(
+          'INSERT INTO dot_session_answers(execution,decision,fingerprint,answeredAt) VALUES(?,?,?,?)',
+        ).run(id, decision, fingerprint, answeredAt);
+      });
+    } catch {
+      throw new DotError('Answer not confirmed. Recheck get_session_status before taking action.');
+    }
+    return receipt(answeredAt);
+  }
+  const done =
+    record.status === 'ended' &&
+    record.exitCode === 0 &&
+    record.turnStarted &&
+    record.completionObserved &&
+    !record.stopRequested;
+  const reply = done && typeof turn?.reply === 'string' ? JSON.parse(turn.reply) : undefined;
+  const result = reply
+    ? {
+        text: configuredRedactor()(reply.text).replaceAll(target.cwd, '[workspace]'),
+        truncated: reply.truncated,
+      }
+    : undefined;
   return {
     machine,
     target: target.name,
     key,
+    turn: turnRef(id),
+    result,
+    usage: record.usage?.counters,
+    question: prompt ? { decision, ...questionView(prompt) } : undefined,
     mode: record.mode,
     state: record.status,
     permission: record.runSettings.bypass ? 'full-access' : record.runSettings.sandbox,
     session: record.sessionId ? sessionRef(target, record.sessionId) : undefined,
     turnStarted: record.turnStarted === true,
-    needsInput: !!(record.taskId && runs.taskControls(record.taskId)?.questionControl),
+    needsInput: !!pending,
     exitCode: record.exitCode,
     title: record.mode === 'new' ? title : undefined,
-    details: 'Open this task in Codex Status for output, questions and Stop.',
+    details:
+      pending && !prompt
+        ? 'Answer this private question in Codex Status.'
+        : record.status === 'ended' && !result
+          ? 'Final reply unavailable. Check the task in Codex Status.'
+          : 'Open the task in Codex Status for the full log and Stop.',
   };
 }

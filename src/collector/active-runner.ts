@@ -286,6 +286,8 @@ export async function runActive(options: {
   const lease = setInterval(() => spool.lease(taskId), 5000);
   const rpc = new ActiveSessionRpc();
   let threadId: string | null = null;
+  const standaloneDot = process.env.CODEX_STATUS_DOT_PERMISSION === 'standalone';
+  let finalReply: { text: string; truncated: boolean } | undefined;
   let turnId: string | null = null;
   let stopped = false;
   let stopRequested = false;
@@ -392,6 +394,7 @@ export async function runActive(options: {
       emit({ kind: 'thread', threadId });
     }
     if (method === 'turn/started' && params.threadId === threadId && (!compact || compactSent)) {
+      if (turnId !== params.turn?.id) finalReply = undefined;
       turnId = params.turn?.id ?? turnId;
       const firstTurn = !started;
       if (!started) {
@@ -420,6 +423,28 @@ export async function runActive(options: {
       else if (turnId)
         emit({ kind: 'notice', retryTurnId: turnId, text: 'Codex started the retry.' });
     }
+    // A resumed thread shares its dashboard task with earlier turns. Only a
+    // final message from this exact native turn may cross the Dot bridge.
+    if (
+      standaloneDot &&
+      method === 'item/completed' &&
+      threadId &&
+      params.threadId === threadId &&
+      turnId &&
+      params.turnId === turnId &&
+      params.item?.type === 'agentMessage' &&
+      ['final', 'final_answer'].includes(params.item.phase) &&
+      params.item.delivery !== 'async' &&
+      !params.item.questions?.length &&
+      typeof params.item.text === 'string'
+    ) {
+      const report = planRunId && parsePlanReport(params.item.text, planRunId);
+      const raw = report && !report.invalid ? report.remainingText : params.item.text;
+      const text = redact(raw || '')
+        .replace(/(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{43,}(?![A-Za-z0-9_-])/g, '[REDACTED]')
+        .trim();
+      finalReply = text ? { text: text.slice(0, 8000), truncated: text.length > 8000 } : undefined;
+    }
     if (
       method === 'turn/completed' &&
       params.threadId === threadId &&
@@ -432,7 +457,14 @@ export async function runActive(options: {
         process.connected &&
         (!compact || compactEvidence === turnId || params.turn?.status === 'failed')
       )
-        process.send?.({ type: 'completed-native-turn', taskId }, () => {});
+        process.send?.(
+          {
+            type: 'completed-native-turn',
+            taskId,
+            ...(params.turn.status === 'completed' && finalReply ? { finalReply } : {}),
+          },
+          () => {},
+        );
       questions.clear();
       turnId = null;
       if (process.connected) process.send?.({ type: 'turn-closed', taskId }, () => {});
@@ -598,7 +630,6 @@ export async function runActive(options: {
       throw new Error('Codex App Server did not return a session ID');
     if (sessionId && threadId !== sessionId)
       throw new Error('Codex resumed a different native thread. Turn was withheld.');
-    const standaloneDot = process.env.CODEX_STATUS_DOT_PERMISSION === 'standalone';
     if (standaloneDot || process.env.CODEX_STATUS_DOT_PERMISSION === '1') {
       const wanted = settings.bypass
         ? 'dangerFullAccess'
@@ -730,6 +761,7 @@ export async function runActive(options: {
     await gate('work');
     let result: any;
     for (let retry = 0; ; retry++) {
+      finalReply = undefined;
       const completed = new Promise<any>((resolve) => {
         resolveTurn = resolve;
       });

@@ -3,6 +3,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import { z } from 'zod';
+import { sessionPermission } from '../../shared/coordination.js';
 import { listDirectories } from '../../collector/working-directory.js';
 import { containsDirectory, physicalDirectory } from '../coordination-workspace.js';
 import { policyScope } from './assignments.js';
@@ -14,7 +15,7 @@ const policy = z.strictObject({
   generation: z.uuid(),
   cwd: z.string().min(1).max(4000),
   identity: z.string(),
-  maximum: z.enum(['read-only', 'workspace-write']),
+  maximum: sessionPermission,
   excluded: z.array(z.string()),
 });
 type Policy = z.infer<typeof policy>;
@@ -34,7 +35,6 @@ export function prepareFolders(b: Grant, cwd: string, maximum: string) {
     throw new DotError(
       'Select a physical browsing root outside the coordinator checkout on a reviewed connection.',
     );
-  if (maximum === 'full-access') throw new DotError('Full access requires a named checkout.');
   return policy.parse({
     scope: policyScope(b),
     generation: randomUUID(),

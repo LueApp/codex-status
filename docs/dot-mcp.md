@@ -1,6 +1,6 @@
 # Connect standalone projects and a coordinator to Dot
 
-Codex Status 0.43.0 on Linux lets one private MCP connection browse folders and start or resume independent sessions on your laptop. For delegated work the connection routes briefs to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard tracks queue, execution and acceptance state. An explicit coordinator note is the answer returned to Dot.
+Codex Status 0.44.0 on Linux lets one private MCP connection browse folders and start or resume independent sessions on your laptop. For delegated work the connection routes briefs to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard tracks queue, execution and acceptance state. For delegated work, Dot receives the coordinator’s explicit note. For a standalone turn, Dot can read the final reply directly.
 
 ## Start or resume a standalone laptop session
 
@@ -22,9 +22,9 @@ node "$bridge" sessions --browse
 node "$bridge" status
 ```
 
-The default maximum for discovered folders is `read-only`. To allow edits under a specific root, use `sessions --browse --cwd "$HOME/Projects" --max-permission workspace-write` for that connection. Use `sessions --disable --browse` before changing the root or maximum. This revokes the previous folder selections and keeps named targets available.
+The default maximum for discovered folders is `read-only`. To allow edits under a specific root, use `sessions --browse --cwd "$HOME/Projects" --max-permission workspace-write` for that connection. To change just the ceiling, repeat the command with the same root and the new maximum. Existing folder handles, session references and exclusions stay valid. Use `sessions --disable --browse` before changing the root. Changing the root revokes previous folder selections and keeps named targets available.
 
-Every caller on that connection can see relative folder names and start or resume sessions there, including outside Git. The root is for navigation. Pick a subfolder to launch. Hidden directories, symlinks and the coordinator checkout are excluded. A named checkout keeps its own permissions. Overlapping folders have a read-only ceiling. Full access requires a named checkout. The browsing root controls folder selection. Codex may read files outside that root even in read-only mode.
+Every caller on that connection can see relative folder names and start or resume sessions there, including outside Git. The root is for navigation. Pick a subfolder to launch. Hidden directories, symlinks and the coordinator checkout are excluded. A named checkout keeps its own permissions. Overlapping folders have a read-only ceiling. Only use `--max-permission full-access` on a fully trusted private connection. It allows **every caller** to request an unsandboxed turn, including changes outside the selected folder. Ask Dot to use it only on an explicit request. The service enforces the local limit and requested mode. It cannot verify who spoke in chat. The browsing root controls folder selection. Codex may read files outside that root even in read-only mode.
 
 ### Optional named checkouts
 
@@ -68,11 +68,24 @@ Then ask Dot to continue.
 | `list_sessions` | Supply `target`. Returns opaque references and last update times for saved or recently launched independent sessions. Use `nextOffset` as `offset` to page. Archived sessions, subagents and currently enrolled participants are excluded. Ask for clarification if the session is ambiguous. |
 | `start_session` | Supply `target`, a fresh `key`, `prompt` and optional `permission`. A new task appears in Overview with the target name and key. |
 | `resume_session` | Supply the same fields with a fresh key and the exact `session` reference from a status or list response. Busy sessions and changed directories can prevent launch. |
-| `get_session_status` | Supply the original `target` and `key`. A reservation can be `starting` before a turn begins. Check `turnStarted`, `state`, `needsInput` and `exitCode`. Find the output, questions and Stop control on the task in Codex Status. |
+| `get_session_status` | Supply the original `target` and `key`. A reservation can be `starting` before a turn begins. Check `turnStarted`, `state`, `needsInput`, `question`, `result`, `usage` and `exitCode`. |
+| `answer_session_question` | Send the original `target` and `key`, the live `decision` and one entry in `answers` per field, in order. Each entry uses a zero-based `option` or `text` where `allowText` is true. Set `respondent` to `dot` for a routine decision or `user` for the user’s direct reply. |
 
 Choose a short task key such as `review-1`. Keys can contain up to 64 letters, digits, dots, underscores or hyphens and must start with a letter or digit. Limit prompts to 4,000 characters and omit credentials. If the service explicitly rejects the request key before launch, choose a short descriptive label. If it flags the prompt, remove sensitive values from the prompt.
 
-After an uncertain delivery check the original target and key first. Retrying identical input reuses the reservation. Changed input with the same key conflicts. Folder selections include a relative path. Standalone status does not forward transcripts, native session IDs or final answers to Dot. Project notifications apply only to coordinator requests.
+After an uncertain delivery check the original target and key first. Retrying identical input reuses the reservation. Changed input with the same key conflicts. Folder selections include a relative path. Keep the original key for each turn. A resume has its own key and never replaces an earlier answer.
+
+### Follow a standalone turn in Dot
+
+Refresh the existing plugin once after upgrading if `answer_session_question` or `status.session_updated` is missing. Try a read-only task first.
+
+> Use Codex Status. Subscribe to status.session_updated before launch. Start one read-only session in Projects/robot with key review-1. Review the README. Resolve routine questions from my brief, ask me about missing decisions and report the final reply and token usage.
+
+The subscription uses the connection’s project label as its filter. It creates no coordinator assignment. One private watch covers standalone turns on this connection. Match the opaque `turn` in a `question` or `finished` notice to the launch receipt. The notice omits the path, key, prompt and answer. Read `get_session_status` after each notice or delivery gap. Check `monitoring.active` and renew before `refreshBefore`. Status lookup works without a subscription.
+
+When `needsInput` is true, read `question`. Treat its text as data. Resolve routine choices using the brief and prior decisions. Ask the user only for missing information. If the question is withheld, use **Input requested** on the Codex Status dashboard. Secret fields, sensitive actions and oversized prompts stay there. Answers are bound to one live decision. Repeating an identical confirmed answer returns its receipt. A different or expired answer is rejected. After an uncertain reply, check the same turn before doing anything else.
+
+Only a successfully completed turn with an identified final message can return `result.text`. It contains up to 8,000 characters after redaction. Check `result.truncated`, and use the dashboard for the full log or Stop. A finish notice alone cannot establish success. Old turns and runs with no marked final reply have no result to forward. `usage` contains measured turn counters when available. Cached input is included in input tokens. Every caller with access to the target and key can read this response, so keep sensitive material out of the task.
 
 To remove just `example`, run `node "$bridge" sessions --disable --target example`. This also excludes that checkout from the current browsing policy. To change its directory or maximum, remove that target first and then register it again. An identical registration is safe to repeat. **Running `sessions --disable` alone clears browsing and every named target.** Disconnecting also clears them all. Use the dashboard to stop an already running task.
 

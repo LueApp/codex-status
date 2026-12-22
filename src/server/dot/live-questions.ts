@@ -34,6 +34,11 @@ function view(q: Live) {
     session,
     task,
     revision,
+    ...questionView(prompt),
+  };
+}
+export function questionView(prompt: QuestionControl) {
+  return {
     blocking: prompt.blocking,
     questions: prompt.questions.map(({ question, options, isOther, header }) => ({
       header,
@@ -47,11 +52,11 @@ function view(q: Live) {
 // These ordinary text checks supplement the explicit secret flag and the
 // collector's redactor. They cannot determine consent or interpret arbitrary prose.
 const credential =
-  /\[REDACTED\]|\b[A-Za-z0-9_-]{43,}\b|\b(?:secrets?|passwords?|credentials?|api[ _-]?keys?|access[ _-]?tokens?|private keys?|one[ -]time codes?|passphrase|bearer|authorization)\b/i;
+  /\[REDACTED\]|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{43,}(?![A-Za-z0-9_-])|\b(?:secrets?|passwords?|credentials?|api[ _-]?keys?|access[ _-]?tokens?|private keys?|one[ -]time codes?|passphrase|bearer|authorization)\b/i;
 const location = /(?:^|[\s"'`(:=])(?:~?\/|[a-z]:\\)|:\/\//i;
 const operatorAction =
   /\b(?:permissions?|full[ -]access|unsandboxed|sudo|bypass|disable (?:the )?sandbox|approv(?:e|al)|purchas(?:e|es)|payments?|deploy(?:ment)?|publish|delete|erase|overwrite|force[ -]push)\b/i;
-function privateText(text: string) {
+export function privateText(text: string) {
   return (
     configuredRedactor()(text) !== text ||
     credential.test(text) ||
@@ -59,7 +64,7 @@ function privateText(text: string) {
     operatorAction.test(text)
   );
 }
-function shareable(prompt: QuestionControl) {
+export function shareable(prompt: QuestionControl) {
   if (prompt.questions.some((q) => q.isSecret)) return false;
   const text = prompt.questions
     .flatMap((q) => [

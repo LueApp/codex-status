@@ -47,7 +47,7 @@ const help = `Codex Status Dot · one coordinator and multiple standalone projec
   status
   assignments --project NAME --policy automatic|review
   sessions --target NAME --cwd ABSOLUTE_GIT_ROOT [--max-permission read-only|workspace-write|full-access]
-  sessions --browse [--cwd ABSOLUTE_ROOT] [--max-permission read-only|workspace-write]
+  sessions --browse [--cwd ABSOLUTE_ROOT] [--max-permission read-only|workspace-write|full-access]
   sessions --disable [--target NAME|--browse]
   profiles [--effort LEVEL --tier fast|default] [--auto-base FULL_COMMIT_ID]
   connect [--trust-private-tunnel]
@@ -59,7 +59,9 @@ Automatic queues briefs from every caller on this private connection while all s
 Repeat sessions for each checkout. All private callers can start and resume independent sessions up to each local maximum (default read-only).
 Sessions --browse allows all private callers to list visible subfolders and run sessions there, including outside Git. Defaults to Home and read-only.
 Use sessions --disable --target NAME to remove one checkout, --disable --browse for browsing, or --disable alone for both.
-Full access disables the sandbox. Even read-only can read beyond the checkout. Output stays on the dashboard.
+Full access disables the sandbox. Even read-only can read beyond the checkout. Each turn defaults to read-only.
+Private callers with the target and key can read the redacted final reply and usage, and answer eligible live questions.
+Use the dashboard for sensitive questions, the full log and Stop.
 The optional trust mode gives every caller of this private tunnel direct access to the saved coordinator's permissions.
 Stop suspends connectivity. Disconnect also withdraws the grant and deletes the local tunnel credentials.
 Neither action stops already running work. Use the dashboard to pause dispatch or stop a running task.`;
@@ -298,6 +300,7 @@ async function main() {
             sessionFile(paths.spool),
             folderFile(paths.spool),
             join(state, 'results.sqlite'),
+            join(state, 'session-updates.sqlite'),
             join(state, 'attention.sqlite'),
           ])
             rmSync(file, { force: true });
@@ -402,10 +405,15 @@ async function main() {
           throw Error('Dot connection changed. Check status.');
         if (existsSync(file)) {
           const prior = folderPolicy(paths.spool, current);
-          if (prior?.cwd === p.cwd && prior.maximum === p.maximum) return;
-          throw Error(
-            'Disable browsing with sessions --disable --browse before changing its root or permission.',
-          );
+          if (!prior || prior.cwd !== p.cwd || prior.identity !== p.identity)
+            throw Error(
+              'Disable browsing with sessions --disable --browse before changing its root.',
+            );
+          // Updating a ceiling must preserve revoked paths and all valid folder handles.
+          if (v['max-permission'] === undefined) p.maximum = prior.maximum;
+          if (prior.maximum !== p.maximum)
+            store(file, JSON.stringify({ ...prior, maximum: p.maximum }));
+          return;
         }
         store(file, JSON.stringify(p));
       });

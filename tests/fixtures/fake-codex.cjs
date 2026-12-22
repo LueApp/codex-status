@@ -90,6 +90,20 @@ if (args[0] === 'app-server') {
       const ok =
         a.format?.answers?.[0] === (green ? 'CSV' : 'JSON') &&
         a.case?.answers?.[0] === (green ? 'green trace' : 'red trace');
+      if (ok && activePrompt.startsWith('ASK_NATIVE_STANDALONE'))
+        send({
+          method: 'item/completed',
+          params: {
+            threadId,
+            turnId: activeTurn,
+            item: {
+              id: 'confirmed',
+              type: 'agentMessage',
+              phase: 'final_answer',
+              text: 'Confirmed choice',
+            },
+          },
+        });
       send({
         method: 'turn/completed',
         params: { threadId, turn: { id: activeTurn, status: ok ? 'completed' : 'failed' } },
@@ -707,12 +721,31 @@ if (args[0] === 'app-server') {
                 item: {
                   id: 'reply',
                   type: 'agentMessage',
-                  text: 'Fixture response',
+                  text: prompt.startsWith('STANDALONE_RESULT')
+                    ? 'Review done api_key=canary ' + 'more '.repeat(2000)
+                    : 'Fixture response',
                   phase: 'final',
                   memoryCitation: null,
                 },
               },
             });
+            if (prompt.startsWith('STANDALONE_RESULT')) {
+              const item = {
+                id: 'other',
+                type: 'agentMessage',
+                phase: 'final_answer',
+                text: 'canary',
+              };
+              send({ method: 'item/completed', params: { threadId, turnId: randomUUID(), item } });
+              send({
+                method: 'item/completed',
+                params: { threadId: randomUUID(), turnId: activeTurn, item },
+              });
+              send({
+                method: 'item/completed',
+                params: { threadId, turnId: activeTurn, item: { ...item, phase: 'commentary' } },
+              });
+            }
             send({
               method: 'turn/completed',
               params: { threadId, turn: { id: activeTurn, status: 'completed', error: null } },

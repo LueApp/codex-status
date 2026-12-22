@@ -21,6 +21,12 @@ import type { ModelOptions } from '../shared/models.js';
 import { workingDirectory, DirectoryError } from '../collector/working-directory.js';
 import { resumeMetadata } from '../collector/exec-runner.js';
 import { UploadError, Uploads } from './uploads.js';
+import {
+  setupSessionTurns,
+  reserveSessionTurn,
+  sessionNotice,
+  type SessionBinding,
+} from './dot/session-turns.js';
 import { saveAttachments } from './attachments.js';
 
 export interface ExecutionConfig {
@@ -238,12 +244,14 @@ export class Executions {
        WHEN json_extract(NEW.json,'$.status') IN ('ended','stopped')
        BEGIN DELETE FROM execution_retry_drafts WHERE id=NEW.id; END;`,
     );
+    setupSessionTurns(store.db);
     // An execution may have survived a service restart. Never re-launch it automatically.
     for (const row of store.db.prepare('SELECT id,json FROM executions').all()) {
       const item: ExecutionRecord = JSON.parse(row.json as string);
       if (item.status === 'starting' || item.status === 'running') {
         item.status = 'unknown';
         this.save(item);
+        if (item.standaloneDot) sessionNotice(store.db, item.id, 'finished');
       }
     }
   }
@@ -328,7 +336,7 @@ export class Executions {
   async launch(
     input: ExecutionRequest,
     coordination?: CoordinatedLaunch,
-    standaloneDotGuard?: (cwd: string) => void,
+    standaloneDotGuard?: (cwd: string) => SessionBinding,
   ) {
     if (!this.config.enabled) throw new Error('Execution is disabled on this service');
     const digest = createHash('sha256').update(JSON.stringify(input)).digest('hex');
@@ -377,7 +385,7 @@ export class Executions {
       this.guardWorkspace?.(input, cwd, !!coordination, !!standaloneDotGuard);
     coordination?.guard();
     // Revalidate the local opt-in after asynchronous directory resolution.
-    standaloneDotGuard?.(cwd);
+    const standalone = standaloneDotGuard?.(cwd);
     const attachments = saveAttachments(this.config.spoolPath, input.attachments);
     if (input.uploadIds?.length) {
       const uploaded = new Uploads(this.store, this.config.spoolPath).references(input.uploadIds);
@@ -440,6 +448,7 @@ export class Executions {
           digest,
           JSON.stringify(record),
         );
+        if (standalone) reserveSessionTurn(db, input.id, standalone);
         if (!coordination) {
           const prompt = redact(input.prompt).slice(0, 64000);
           db.prepare('INSERT INTO execution_retry_drafts VALUES (?,?)').run(
@@ -573,6 +582,10 @@ export class Executions {
         message.taskId === record.taskId
       ) {
         if (message.type === 'completed-native-turn') {
+          if (standalone && 'finalReply' in message && message.finalReply)
+            this.store.db
+              .prepare('UPDATE dot_session_turns SET reply=? WHERE execution=?')
+              .run(JSON.stringify(message.finalReply), record.id);
           record.completionObserved = true;
           this.save(record);
         }
@@ -639,6 +652,7 @@ export class Executions {
         if (control && message.type === 'question' && 'prompt' in message) {
           const prompt = message.prompt as QuestionPrompt;
           control.questions.set(prompt.token, { prompt });
+          if (standalone) sessionNotice(this.store.db, record.id, 'question');
           this.changed();
         }
         if (control && 'token' in message && typeof message.token === 'string') {
@@ -752,6 +766,7 @@ export class Executions {
             'Codex could not start. Check its login and project directory on the service machine.';
       if (nativeRequestAuthorized && !record.completionObserved) record.status = 'unknown';
       saveOutcome();
+      if (standalone) sessionNotice(this.store.db, record.id, 'finished');
       this.changed();
     };
     child.on('error', () => finish(null, child.pid === undefined));

@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { z } from 'zod';
 import { activeGrant, digest, privatePath, type Grant, type DotInput } from './binding.js';
-import { Events, hash, RpcError, updates } from './events.js';
+import { attention, Events, hash, RpcError, sessionUpdates, updates } from './events.js';
 import { adapter } from './server.js';
 import { StatusSource } from './status.js';
 
@@ -32,7 +32,9 @@ export function localCall(port: number, key: string) {
         },
         body: JSON.stringify(input),
         redirect: 'error',
-        signal: AbortSignal.timeout(input.op === 'answer' ? 12000 : 8000),
+        signal: AbortSignal.timeout(
+          input.op === 'answer' || input.op === 'answer_session_question' ? 12000 : 8000,
+        ),
       });
     } catch {
       throw new RpcError(-32000, 'Service unreachable. Check the original key before retrying.');
@@ -97,24 +99,24 @@ export async function openBridge(paths: Paths, grant: Grant, serviceKey: string,
   const source = new StatusSource(paths.dashboard, grant.group, grant.project, grant, paths.spool);
   if (!source.position()) throw Error('Coordinator unavailable.');
   const owner = hash(grant.group, grant.project, grant.id, serviceKey);
-  const watch = (result: boolean) => {
-    const path = join(state, result ? 'results.sqlite' : 'attention.sqlite');
+  const watch = (name: typeof attention | typeof updates | typeof sessionUpdates) => {
+    const path = join(
+      state,
+      name === sessionUpdates
+        ? 'session-updates.sqlite'
+        : name === updates
+          ? 'results.sqlite'
+          : 'attention.sqlite',
+    );
     if (!existsSync(path)) writeFileSync(path, '', { mode: 0o600, flag: 'wx' });
     privatePath(path);
-    return new Events(
-      source,
-      path,
-      owner,
-      send,
-      undefined,
-      undefined,
-      result ? updates : undefined,
-    );
+    return new Events(source, path, owner, send, undefined, undefined, name);
   };
-  const events = watch(false),
-    results = watch(true);
+  const events = watch(attention),
+    results = watch(updates),
+    sessions = source.canRequestPermissions ? watch(sessionUpdates) : undefined;
   const auth = randomBytes(32).toString('base64url');
-  const app = adapter(source, auth, events, { call, valid, updates: results });
+  const app = adapter(source, auth, events, { call, valid, updates: results, sessions });
   const work = mkdtempSync(join(state, 'runtime-' + process.pid + '-'));
   const keyFile = join(work, 'header.key'),
     config = join(work, 'client.yaml');
@@ -124,7 +126,7 @@ export async function openBridge(paths: Paths, grant: Grant, serviceKey: string,
   let pending: Promise<void> | undefined;
   const timer = setInterval(() => {
     if (!pending && valid())
-      pending = Promise.allSettled([events.tick(), results.tick()])
+      pending = Promise.allSettled([events.tick(), results.tick(), sessions?.tick()])
         .then((items) => {
           if (items.some((r) => r.status === 'rejected'))
             console.warn('Dot event source unavailable.');
@@ -143,6 +145,7 @@ export async function openBridge(paths: Paths, grant: Grant, serviceKey: string,
       await pending;
       events.close();
       results.close();
+      sessions?.close();
       source.close();
       rmSync(work, { recursive: true, force: true });
     },

@@ -3,7 +3,9 @@ import { waitingRoles } from '../native-writer.js';
 import { commitments } from './ledger.js';
 import { requestUsage, usageNote } from './usage.js';
 import { sessionList } from './permissions.js';
-import { assignmentPolicy } from './assignments.js';
+import { sessionTargets } from './sessions.js';
+import { turnRef } from './session-turns.js';
+import { assignmentPolicy, policyScope } from './assignments.js';
 import { matchesTarget, type Grant } from './binding.js';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
@@ -64,6 +66,40 @@ export class StatusSource {
       )
       .get(this.group);
     return group && { paused: !!group.paused, last: Number(group.last) };
+  }
+
+  // Standalone notices have a separate cursor and do not depend on the
+  // assignment queue. No path, task key or response text enters a webhook.
+  sessionPosition() {
+    if (!this.canRequestPermissions || !this.position()) return;
+    const row = this.db.prepare('SELECT max(seq) AS last FROM dot_session_events').get();
+    return { paused: false, last: Number(row?.last ?? 0) };
+  }
+
+  nextSession(after: number, last: number) {
+    if (!this.binding || !this.spool || !this.canRequestPermissions) return;
+    const rows = this.db
+      .prepare(
+        `SELECT e.seq,e.at,e.kind,e.execution,t.target,t.identity
+      FROM dot_session_events e JOIN dot_session_turns t ON t.execution=e.execution
+      JOIN executions x ON x.id=e.execution
+      WHERE e.seq>? AND e.seq<=? AND t.scope=?
+        AND (e.kind='finished' OR json_extract(x.json,'$.status')='running') ORDER BY e.seq`,
+      )
+      .iterate(after, last, policyScope(this.binding));
+    for (const row of rows) {
+      const target = sessionTargets(this.spool, this.binding, String(row.target))[0];
+      if (!target || target.identity !== row.identity) continue;
+      return {
+        seq: Number(row.seq),
+        timestamp: String(row.at),
+        data: {
+          project: this.project,
+          turn: turnRef(String(row.execution)),
+          status: String(row.kind),
+        },
+      };
+    }
   }
 
   get canRequestPermissions() {
