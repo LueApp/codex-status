@@ -3,7 +3,7 @@ import { nativeWriterBusy, writerWait } from './native-writer.js';
 import { LiveQuestions } from './dot/live-questions.js';
 import { DotInbox } from './dot/inbox.js';
 import { laptopSession } from './dot/sessions.js';
-import type { DotInput } from './dot/binding.js';
+import { DotError, type DotInput } from './dot/binding.js';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
@@ -189,7 +189,12 @@ export class Coordination {
       this.db.exec('ALTER TABLE coord_messages ADD COLUMN dotPermission INTEGER');
     if (!columns.some((c) => c.name === 'reporting'))
       this.db.exec('ALTER TABLE coord_messages ADD COLUMN reporting TEXT');
-    this.runs.guardWorkspace = (input, cwd, managed, standaloneDot = false) => {
+    const guardWorkspace: NonNullable<Executions['guardWorkspace']> = (
+      input,
+      cwd,
+      managed,
+      standaloneDot = false,
+    ) => {
       if (input.workspaceHandoff) {
         this.takeWorkspace(input.workspaceHandoff, input, cwd);
         return;
@@ -232,6 +237,18 @@ export class Coordination {
         false,
         standaloneDot,
       );
+    };
+    this.runs.guardWorkspace = (input, cwd, managed, standaloneDot) => {
+      try {
+        guardWorkspace(input, cwd, managed, standaloneDot);
+      } catch (error) {
+        // This guard runs before reservation. Never export writer identities or paths.
+        if (standaloneDot && error instanceof WorkspaceHeld)
+          throw new DotError(
+            'Launch not started (workspace-held). The workspace is protected by a coordinator or another writer. Use a separate authorized worktree. Do not change permissions or switch folders automatically.',
+          );
+        throw error;
+      }
     };
     this.timer = setInterval(
       () =>

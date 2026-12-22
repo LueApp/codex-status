@@ -388,7 +388,11 @@ export async function laptopSession(
   let record: ExecutionRecord;
   if (input.op === 'get_session_status' || input.op === 'answer_session_question') {
     const row = db.prepare('SELECT json FROM executions WHERE id=?').get(id);
-    if (!row) throw new DotError('No session recorded for this target and key.', 404);
+    if (!row)
+      throw new DotError(
+        'No session recorded for this target and key. If delivery was uncertain, recheck the same key before retrying identical input.',
+        404,
+      );
     record = JSON.parse(String(row.json));
   } else {
     if (!enabled) throw new DotError('Execution is disabled on this laptop.', 403);
@@ -436,7 +440,7 @@ export async function laptopSession(
     } catch (error) {
       if (error instanceof DotError) throw error;
       if (error instanceof ExecutionCapacityError || error instanceof ExecutionSessionConflictError)
-        throw new DotError(error.message);
+        throw new DotError('Launch not started. ' + error.message);
       if (error instanceof Error && error.message === 'Request ID conflict')
         throw new DotError(
           'Session key already used with different input. Check get_session_status.',
@@ -555,9 +559,13 @@ export async function laptopSession(
       ? resultDetails(result)
       : pending && !prompt
         ? 'Answer this private question in Codex Status.'
-        : record.status === 'ended'
-          ? 'Final reply unavailable. Check the task in Codex Status.'
-          : 'Open the task in Codex Status for the full log and Stop.',
+        : record.status === 'starting' && !record.turnStarted
+          ? 'Reserved. Turn start pending. Check get_session_status with the original target and key.'
+          : !record.turnStarted
+            ? 'Turn start unconfirmed. Inspect the original task in Codex Status. Do not launch a replacement.'
+            : record.status === 'ended'
+              ? 'Final reply unavailable. Check the task in Codex Status.'
+              : 'Open the task in Codex Status for the full log and Stop.',
   };
 }
 

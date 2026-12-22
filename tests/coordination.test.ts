@@ -2225,6 +2225,7 @@ test('Dot standalone New task uses one locally approved checkout, no coordinator
     const [first, again] = await Promise.all([start(), start()]);
     assert.equal(first.key, ref.key, JSON.stringify(first));
     assert.equal(again.key, ref.key, JSON.stringify(again));
+    assert.equal(first.turn, again.turn);
     assert.equal(runs().length, 1);
     const record = await f.ended(runs()[0].id);
     assert.equal(record.status, 'ended', record.error ?? '');
@@ -2266,8 +2267,12 @@ test('Dot standalone New task uses one locally approved checkout, no coordinator
     bridge = undefined;
     await f.restart();
     bridge = await openBridge(paths, grant, key);
+    // Simulate a lost launch response. Recover by key after both services
+    // restart, then replay the identical request without creating a new task.
+    assert.deepEqual(await status(), result);
     assert.deepEqual(await start(), result);
     assert.equal(runs().length, 1);
+    assert.equal(runs()[0].taskId, record.taskId);
     assert.equal(f.events().length, 0);
     const file = join(state, 'session.json');
     chmodSync(file, 0o644);

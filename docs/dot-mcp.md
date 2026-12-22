@@ -100,6 +100,13 @@ Choose a short task key such as `review-1`. Keys can contain up to 64 letters, d
 
 After an uncertain delivery check the original target and key first. Retrying identical input reuses the reservation. Changed input with the same key conflicts. Folder selections include a relative path. Keep the original key for each turn. A resume has its own key and never replaces an earlier answer.
 
+### Recover a launch or a missed notification (0.48.0)
+
+- Keep the original target and key. A reservation or an HTTP timeout does not confirm a turn started. Read `get_session_status` after a gap, restart or late notification. Only `turnStarted: true` confirms a start. Inspect an unknown outcome locally. Never launch under a new key to recover a reply.
+- A `workspace-held` refusal happens before reservation. The writer guard still applies. Use a separate authorized worktree for new work after confirming the target. Never transfer a resume to another folder or raise permissions to work around a refusal.
+- Treat notices as hints. Match the original turn and deduplicate by event ID. For project results, save `resultCursor` before submission. Replay with `afterResult` and process each page in sequence order before advancing the checkpoint. Follow `moreResults`, discard repeated sequences and ignore late notices for older state. If `cursorReset` is true, restart scoped replay at 0 and reconcile the original request by key.
+- If `monitoring.unconfirmed` is true, keep the receipt and check watch status again. A watch failure never calls for a new launch. During an outage the two result watches back off to one retry every two minutes while their leases are valid. Expiry or a permanent callback rejection removes the callback credentials. Only a verified renewal at the same receiver within 24 hours can recover that position. After a longer gap or a receiver change, use the status tools above. Explicit unsubscribe clears the checkpoint.
+
 ### Follow a standalone turn in Dot
 
 Refresh the existing plugin once after upgrading if `answer_session_question` or `status.session_updated` is missing. Try a read-only task first.

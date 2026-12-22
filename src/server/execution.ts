@@ -250,10 +250,18 @@ export class Executions {
       const item: ExecutionRecord = JSON.parse(row.json as string);
       if (item.status === 'starting' || item.status === 'running') {
         item.status = 'unknown';
-        this.save(item);
-        if (item.standaloneDot) sessionNotice(store.db, item.id, 'finished');
+        this.saveTerminal(item);
       }
     }
+  }
+  // A crash between saving the outcome and appending the notice would
+  // permanently hide the finish from a reconnecting subscription.
+  private saveTerminal(record: ExecutionRecord, save = () => this.save(record)) {
+    if (!record.standaloneDot) return save();
+    this.store.transaction(() => {
+      save();
+      sessionNotice(this.store.db, record.id, 'finished');
+    });
   }
   private save(record: ExecutionRecord) {
     this.store.db
@@ -554,7 +562,7 @@ export class Executions {
       });
     } catch {
       record.status = 'failed';
-      saveOutcome();
+      this.saveTerminal(record, saveOutcome);
       this.changed();
       return record;
     }
@@ -765,8 +773,7 @@ export class Executions {
           : redact(diagnostic).slice(-4000) ||
             'Codex could not start. Check its login and project directory on the service machine.';
       if (nativeRequestAuthorized && !record.completionObserved) record.status = 'unknown';
-      saveOutcome();
-      if (standalone) sessionNotice(this.store.db, record.id, 'finished');
+      this.saveTerminal(record, saveOutcome);
       this.changed();
     };
     child.on('error', () => finish(null, child.pid === undefined));

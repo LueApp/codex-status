@@ -128,8 +128,11 @@ export class StatusSource {
           ? commitments(this.db, this.binding, beforeRequest)
           : undefined;
       const results = [];
-      let resultCursor = afterResult ?? group.last;
-      if (this.binding && afterResult !== undefined) {
+      // A checkpoint beyond the restored log would hide every new result
+      // until the old sequence was reached. Require explicit scoped replay.
+      const cursorReset = afterResult !== undefined && afterResult > group.last;
+      let resultCursor = cursorReset ? 0 : (afterResult ?? group.last);
+      if (this.binding && afterResult !== undefined && !cursorReset) {
         while (results.length < 10) {
           const r = this.nextResult(resultCursor, group.last);
           if (!r) break;
@@ -142,6 +145,7 @@ export class StatusSource {
         ...(this.binding
           ? {
               resultCursor,
+              ...(cursorReset ? { cursorReset: true } : {}),
               liveQuestionKeys:
                 !group.paused && !task && !offset && this.canRequestPermissions
                   ? this.liveRequests(this.binding)

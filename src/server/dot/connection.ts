@@ -21,6 +21,16 @@ export type Paths = z.infer<typeof files>;
 
 export function localCall(port: number, key: string) {
   return async (input: DotInput) => {
+    const launch = input.op === 'start_session' || input.op === 'resume_session';
+    const uncertain = (fallback: string) =>
+      new RpcError(
+        -32000,
+        launch
+          ? 'Launch unconfirmed. Check get_session_status with the original target and key. Never start a replacement.'
+          : input.op === 'submit'
+            ? 'Submission unconfirmed. Check get_project_request with the original key. Find recent keys in get_project_status. Do not submit again.'
+            : fallback,
+      );
     let response: Response;
     try {
       response = await fetch('http://127.0.0.1:' + port + '/api/coordination/dot', {
@@ -37,18 +47,27 @@ export function localCall(port: number, key: string) {
         ),
       });
     } catch {
-      throw new RpcError(-32000, 'Service unreachable. Check the original key before retrying.');
+      throw uncertain('Service unreachable. Check the original key before retrying.');
     }
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
-      throw new RpcError(
-        -32000,
-        [400, 403, 404, 409].includes(response.status) && typeof body?.error === 'string'
-          ? body.error
-          : 'Local service unavailable. Check the original request key.',
-      );
+      if ([400, 403, 404, 409].includes(response.status) && typeof body?.error === 'string')
+        throw new RpcError(-32000, body.error);
+      throw uncertain('Local service unavailable. Check the original request key.');
     }
-    return response.json();
+    // A dropped response body is as ambiguous as a network timeout. Never
+    // repeat mutations or treat an incomplete receipt as a successful launch.
+    const receipt = await response.json().catch(() => null);
+    if (
+      !receipt ||
+      (input.op === 'submit' && (receipt.key !== input.key || receipt.project !== input.project)) ||
+      (launch &&
+        (receipt.target !== input.target ||
+          receipt.key !== input.key ||
+          typeof receipt.turnStarted !== 'boolean'))
+    )
+      throw uncertain('Incomplete service reply. Check the original request key.');
+    return receipt;
   };
 }
 

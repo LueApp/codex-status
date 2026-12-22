@@ -198,6 +198,7 @@ async function discovery(t: TestContext) {
     spoolPath,
     dir,
     runs,
+    store,
   };
 }
 
@@ -641,4 +642,118 @@ test('sensitive task metadata and unsafe milestone tails never become descriptio
   assert.equal(page.sessions[0].title, 'Explore table indexing');
   assert.ok(!JSON.stringify(page).includes('canary'));
   assert.equal((await list({ query: 'canary' })).sessions.length, 0);
+});
+
+test('Dot reports a protected workspace before reservation without exposing owner or path', async (t) => {
+  const { call, db, cwd, dir, spoolPath, grant, runs, folder } = await discovery(t);
+  writeFileSync(
+    folderFile(spoolPath),
+    JSON.stringify(prepareFolders(grant, dir, 'workspace-write')),
+  );
+  db.prepare('INSERT INTO coord_workspace_owners VALUES(?,?,?,?)').run(
+    grant.group,
+    grant.coordinator,
+    cwd,
+    cwd,
+  );
+  const guard = runs.guardWorkspace!;
+  runs.guardWorkspace = (...args) => {
+    guard(...args);
+    throw Error('Fixture must not launch');
+  };
+  const target = await folder(cwd);
+  const ref = { target, key: 'protected-root' };
+  const result = await call('start_session', {
+    ...ref,
+    prompt: 'Review',
+    permission: 'workspace-write',
+  });
+  assert.match(result.error.message, /not started.*workspace.*separate.*worktree/i);
+  assert.ok(!JSON.stringify(result).includes(dir));
+  assert.ok(!JSON.stringify(result).includes(grant.coordinator));
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM executions').get()!.n, 0);
+  assert.ok((await call('get_session_status', ref)).error);
+  runs.guardWorkspace = () => {
+    throw Error('private failure ' + dir);
+  };
+  const opaque = await call('start_session', {
+    ...ref,
+    prompt: 'Review',
+    permission: 'workspace-write',
+  });
+  assert.match(opaque.error.message, /unconfirmed.*get_session_status/);
+  assert.ok(!JSON.stringify(opaque).includes(dir));
+});
+
+test('restart cannot commit a standalone terminal state without its recoverable notice', async (t) => {
+  const { db, run, runs, store } = await discovery(t);
+  run(randomUUID(), 'running', { standaloneDot: true, turnStarted: true });
+  db.exec("UPDATE executions SET json=json_set(json,'$.id',id)");
+  db.exec(
+    "CREATE TRIGGER simulated_failure BEFORE INSERT ON dot_session_events BEGIN SELECT RAISE(ABORT,'fixture interrupted'); END",
+  );
+  assert.throws(() => new Executions(store, runs.config), /fixture interrupted/);
+  db.exec('DROP TRIGGER simulated_failure');
+  new Executions(store, runs.config);
+  new Executions(store, runs.config);
+  const rows = db
+    .prepare(
+      "SELECT e.kind,json_extract(x.json,'$.status') status FROM dot_session_events e JOIN executions x ON x.id=e.execution",
+    )
+    .all();
+  assert.deepEqual(
+    rows.map((row) => [row.kind, row.status]),
+    [['finished', 'unknown']],
+  );
+});
+
+test('MCP replays ordered grant-scoped results across pages and flags a future cursor', async (t) => {
+  const { db, call, grant } = await discovery(t);
+  const insert = db.prepare(
+    "INSERT INTO coord_messages(gid,key,kind,task,revision,sender,recipient,returnTo,payload,state,enqueued) VALUES(?,?,?,?,1,?,?,?,?,'ended',?)",
+  );
+  const write = (key: string, own: boolean, time: number) => {
+    insert.run(
+      grant.group,
+      'dot:' + key,
+      'dot',
+      key,
+      'dot',
+      grant.coordinator,
+      'dot',
+      JSON.stringify({ grant: own ? grant.id : randomUUID(), brief: 'private' }),
+      time,
+    );
+    insert.run(
+      grant.group,
+      'result:' + key,
+      'dot-result',
+      key,
+      grant.coordinator,
+      'dot',
+      grant.coordinator,
+      JSON.stringify({ status: 'completed', text: own ? 'done' : 'unrelated' }),
+      time,
+    );
+  };
+  const cursor = (await call('get_project_status', {})).resultCursor;
+  for (let i = 0; i < 12; i++) write('item-' + i, true, 100 - i);
+  write('foreign', false, 200);
+  const page = (afterResult: number) => call('get_project_status', { afterResult });
+  const head = await page(cursor);
+  assert.equal(head.results.length, 10);
+  assert.ok(head.moreResults);
+  const tail = await page(head.resultCursor);
+  assert.equal(tail.moreResults, false);
+  assert.deepEqual(
+    [...head.results, ...tail.results].map((row) => row.key),
+    Array.from({ length: 12 }, (_, i) => 'item-' + i),
+  );
+  assert.deepEqual((await page(cursor)).results, head.results);
+  assert.deepEqual((await page(tail.resultCursor)).results, []);
+  const stale = await page(tail.resultCursor + 100);
+  assert.equal(stale.cursorReset, true);
+  assert.equal(stale.resultCursor, 0);
+  write('new', true, 1);
+  assert.equal((await page(tail.resultCursor)).results[0].key, 'new');
 });

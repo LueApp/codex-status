@@ -103,6 +103,7 @@ export class Events {
   private readonly db: DatabaseSync;
   private busy = false;
   private generation = 0;
+  private lease = 0;
   constructor(
     private readonly source: StatusSource,
     path: string,
@@ -137,13 +138,8 @@ export class Events {
       return;
     }
     if (s.expires <= this.now()) {
-      this.clear();
-      // No credentials or delivery after expiry. Only a fresh, verified subscription
-      // from this same receiver may recover its undelivered result notes.
-      if (this.name !== attention && this.now() < s.expires + 24 * hour)
-        this.db
-          .prepare('INSERT OR REPLACE INTO resume VALUES(1,?,?,?,?)')
-          .run(this.owner, s.id, s.after, s.expires + 24 * hour);
+      // Expiry during a verification challenge must not invalidate that renewal.
+      this.retire(s, s.expires);
       return;
     }
     if (s.old && this.now() >= s.rotateUntil!) {
@@ -152,6 +148,22 @@ export class Events {
       this.save(s);
     }
     return s;
+  }
+  // Drop credentials and retain only the last confirmed position. Only the
+  // same verified receiver can consume it. Explicit unsubscribe still erases it.
+  private retire(s: Watch, at: number) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.exec('DELETE FROM watch; DELETE FROM resume');
+      if (this.name !== attention && this.now() < at + 24 * hour)
+        this.db
+          .prepare('INSERT INTO resume VALUES(1,?,?,?,?)')
+          .run(this.owner, s.id, s.after, at + 24 * hour);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
   private save(s: Watch) {
     this.db
@@ -237,6 +249,7 @@ export class Events {
       sub.rotateUntil = this.now() + 60000;
     }
     this.save(sub);
+    this.lease++;
     this.db.exec('DELETE FROM resume');
     this.log('Subscription verified for ' + this.source.project);
     return { id, refreshBefore: new Date(expires).toISOString(), cursor: null, truncated: false };
@@ -265,6 +278,8 @@ export class Events {
       }
       if (pos.last === s.after) return;
       if (this.name === updates && pos.paused) return;
+      // Avoid joining task history and recomputing usage during backoff.
+      if (this.name !== attention && s.pending && this.now() < s.retryAt) return;
       const item =
         !pos.paused &&
         (this.name === sessionUpdates
@@ -296,6 +311,7 @@ export class Events {
         data: item.data,
         cursor: null,
       };
+      const lease = this.lease;
       const keys = s.old ? [s.secret, s.old] : [s.secret];
       let status = 0;
       try {
@@ -304,19 +320,26 @@ export class Events {
       } catch {
         /* Network failure, never log URLs, payloads or keys. */
       }
+      // A late failure (especially 410) must not tear down a replacement
+      // lease, even when it uses the same URL and starts at the same cursor.
+      const ok = status >= 200 && status < 300;
+      if (!ok && lease !== this.lease) return;
       const latest = this.load();
       if (!latest || latest.id !== s.id || latest.after !== s.after) return;
       const attempts = (latest.pending === item.seq ? latest.attempts : 0) + 1;
-      const ok = status >= 200 && status < 300;
       const retry = status === 0 || status === 408 || status === 429 || status >= 500;
-      if (status === 410) {
+      if (!ok && !retry && this.name !== attention) {
+        this.retire(latest, this.now());
+      } else if (status === 410) {
         this.clear();
-      } else if (retry && attempts < 4) {
+      } else if (retry && (attempts < 4 || this.name !== attention)) {
         this.save({
           ...latest,
           pending: item.seq,
           attempts,
-          retryAt: this.now() + 2000 * 2 ** (attempts - 1),
+          // Results stay ordered and unacknowledged across outages. Keep
+          // backing off to at most one attempt every two minutes per watch.
+          retryAt: this.now() + Math.min(120000, 2000 * 2 ** Math.min(attempts - 1, 6)),
         });
       } else {
         this.save({ ...latest, after: item.seq, pending: undefined, attempts: 0, retryAt: 0 });
