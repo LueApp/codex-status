@@ -381,6 +381,7 @@ if (args[0] === 'app-server') {
                 op === 'submit'
                   ? useTool('submit', {
                       to: first,
+                      requestKey: fourth,
                       task: second,
                       revision: Number(third),
                       text: input,
@@ -407,8 +408,14 @@ if (args[0] === 'app-server') {
             const cmd = JSON.parse(prompt.split('\n')[0].slice('Dot project request '.length));
             if (cmd.brief.startsWith('DOT_FIXTURE_EDIT ')) {
               const recipient = cmd.brief.split(' ')[1];
-              helper(['submit', recipient, 'DOT-EDIT', '1'], 'FIXTURE_REPORT_DOT_EDIT');
-              helper(['dot-result', cmd.key, 'delegated', 'DOT-EDIT', '1'], 'Edit delegated.');
+              if (reportTool) {
+                if (!prompt.includes('requestKey ' + cmd.key))
+                  throw Error('Missing combined submission guidance');
+                helper(['submit', recipient, 'DOT-EDIT', '1', cmd.key], 'FIXTURE_REPORT_DOT_EDIT');
+              } else {
+                helper(['submit', recipient, 'DOT-EDIT', '1'], 'FIXTURE_REPORT_DOT_EDIT');
+                helper(['dot-result', cmd.key, 'delegated', 'DOT-EDIT', '1'], 'Edit delegated.');
+              }
             }
           }
           if (prompt.startsWith('FIXTURE_REPORT_DOT_EDIT')) {

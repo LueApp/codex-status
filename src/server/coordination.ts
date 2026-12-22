@@ -1481,6 +1481,8 @@ export class Coordination {
           throw new CoordinationError(
             'This task revision already has different instructions or recipient.',
           );
+        if (cmd.requestKey)
+          this.dot.linkSubmitted(g.id, cmd.requestKey, cmd.task, cmd.revision, true);
         return receipt(assignment);
       }
       if (cmd.revision !== (latest?.revision ?? 0) + 1)
@@ -1503,6 +1505,8 @@ export class Coordination {
           this.db
             .prepare('INSERT INTO coord_dependencies VALUES(?,?)')
             .run(created.seq, JSON.stringify(cmd.requires));
+        if (cmd.requestKey)
+          this.dot.linkSubmitted(g.id, cmd.requestKey, cmd.task, cmd.revision, false);
         return receipt(created);
       });
     }
@@ -2230,7 +2234,7 @@ export class Coordination {
         ...(links && !live && !mentioned.size
           ? {
               reply: this.dot.useTools(g.id)
-                ? 'Read dot_context if needed. Send dot_result with evidence for each request. Link delegations by task and revision. The service reports tokens automatically. Omit secrets, logs and private paths.'
+                ? 'Read dot_context if needed. Send dot_result with evidence for each request. Include requestKey on submit. Link create separately. The service reports tokens automatically. Omit secrets, logs and private paths.'
                 : 'For current requests, send a concise shareable note on stdin via dot-result KEY completed|blocked|question|failed. Link any new assignments with dot-result KEY delegated TASK REVISION.',
             }
           : {}),

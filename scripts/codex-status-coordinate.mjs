@@ -13,7 +13,8 @@ Use the absolute participant helper shown by the dashboard, from any directory.
   coordinate repair KEY
   coordinate attempts KEY [before-attempt]
   coordinate reports [before-sequence | after SEQUENCE]
-  coordinate submit THREAD TASK REVISION [routine|substantial [REQUIRES_JSON]] < instruction.txt
+  coordinate submit THREAD TASK REVISION [routine|substantial [REQUIRES_JSON [REQUEST_KEY]]] < instruction.txt
+For Dot, include REQUEST_KEY to link and notify in the same call. Use '' for REQUIRES_JSON without dependencies.
   coordinate steer THREAD EXECUTION TURN REQUEST_UUID < correction.txt
   coordinate report TASK REVISION < report.json
   coordinate dot-context [KEY | before SEQUENCE]
@@ -53,7 +54,7 @@ async function run() {
     profiles: [0],
     compact: [2],
     reports: [0, 1, 2],
-    submit: [3, 4, 5],
+    submit: [3, 4, 5, 6],
     steer: [4],
     report: [2],
     'resolve-question': [1],
@@ -98,6 +99,7 @@ async function run() {
       revision: Number(args[2]),
       reporting: args[3],
       requires: args[4] ? JSON.parse(args[4]) : undefined,
+      requestKey: args[5],
     });
   if (op === 'steer')
     Object.assign(body, { to: args[0], execution: args[1], turn: args[2], key: args[3] });

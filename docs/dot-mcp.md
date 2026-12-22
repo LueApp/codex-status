@@ -1,6 +1,6 @@
 # Connect one private project to Dot
 
-Codex Status 0.39.0 on Linux can route a software brief from a private custom MCP connection to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard remains the authority for queue, execution and acceptance state. An explicit coordinator note is the answer returned to Dot.
+Codex Status 0.40.0 on Linux can route a software brief from a private custom MCP connection to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard remains the authority for queue, execution and acceptance state. An explicit coordinator note is the answer returned to Dot.
 
 ## Use a connected project
 
@@ -18,6 +18,12 @@ Related routine worker reports can share a coordinator review. The extra collect
 With manual review, **Approve and queue** is a single decision on an active reviewed group with project write access for the coordinator, no full-access participants and no pending permission changes. Follow-ups and higher-risk requests keep a second confirmation. Review each brief before approving it.
 
 The card requires operator access, a matching project grant and an updated dashboard and service. If a PC is unavailable, reconnect before reviewing. For 0.32.0 or to inspect earlier activity, open **Overview → Manage enrollment**, select the group and inspect **Recent assignments and returns**. Permission changes still require the local dashboard.
+
+## Keep coordinator calls short
+
+In 0.40.0 the coordinator can pass the original Dot request key to the local `submit` helper. The service then queues the assignment, records the link and prepares the delegation notice in one transaction. This saves one separate `dot_result` call per linked submission. A retry with identical inputs returns the original receipt. A new assignment with an unavailable, closed or mismatched request is rolled back. Creating a new owner still requires its own delegation note.
+
+A follow-up carries the previous brief, saved decisions, latest note and assignment summary. The coordinator can request individual answer receipts with `dot_context`. This leaves the original records intact. Check the measured tokens after comparable tasks to evaluate the effect on overall usage.
 
 ## Check token usage in Dot
 
@@ -37,7 +43,7 @@ With automatic assignments enabled on a private reviewed connection, refresh the
 1. A worker with a live question sends it to the coordinator first. If a second worker is running on the same request, the service can wait up to seven seconds to review both questions together. Each question keeps its own decision ID. The coordinator checks the brief, saved decisions and workspace constraints. For example, if an assignment explicitly permits unstaged work, the coordinator can resolve a question about leaving files uncommitted.
 2. The coordinator can answer the live worker or pass an unresolved decision to Dot. A coordinator's own live question goes to Dot when the request is unambiguous. Dot should check the conversation for your existing instructions and ask you only for a missing decision.
 3. Reply in that conversation. Dot reads the original request, checks the question is still open and answers the same turn. Neither a new worker nor a second assignment is needed. A successful answer confirms delivery only. Wait for the coordinator's final result.
-4. You can also use **Overview → Input requested → Send answer** on an operator dashboard. If a review waits more than 30 seconds in the queue, the service can send a reminder to check this dashboard. The reminder waits while the coordinator reviews another live question or a worker’s question report. The 30 seconds start afresh when that review ends. The original question stays local until the coordinator escalates it. Async questions can expire while work continues.
+4. You can also use **Overview → Input requested → Send answer** on an operator dashboard. If a review waits more than 30 seconds in the queue, the service can send a reminder to check this dashboard. The timer restarts after any active coordinator turn, including initial delegation, a review, compaction or a dashboard resume. Work in another session does not suspend this reminder. The original question stays local until the coordinator escalates it. Async questions can expire while work continues.
 
 Only a live prompt linked to a single current request is eligible. The notification contains a request key and a reminder. After escalation, anyone with this private connection can read the eligible question and options and provide an answer. Treat this connection as trusted. Keep sensitive content out of questions and answers. Fields marked secret, detected sensitive text and unsupported prompts stay on the dashboard. The text checks cannot detect every sensitive value. Session permissions and execution approvals remain separate. Manual assignment review, paused projects and unrelated sessions do not use this answer path.
 

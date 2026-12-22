@@ -115,6 +115,15 @@ printf '%s\n' 'Also cover the empty input case in the approved change.' |
 "$coord" cancel TOR-001 2
 ```
 
+For an existing Dot request, supply `requestKey` to the local coordinator’s `submit` tool. The CLI accepts the same key after the dependency argument. Use an empty string for no dependencies.
+
+```sh
+printf '%s\n' 'Check the empty input case.' |
+  "$coord" submit "$worker" TOR-002 1 routine '' "$request_key"
+```
+
+This call links and notifies Dot in the assignment transaction. Skip a separate delegated note for this submission. Keep the same request key on retries. Existing two-call helpers and `create` can still link through `dot-result`.
+
 Retry the same submission with identical recipient, task, revision and text. A changed instruction needs a new revision. Cancellation applies to queued, undispatched assignments. It cannot undo edits. For an intentional correction to the owned current turn, copy its execution and turn from `inspect`. Generate a request UUID once and keep it across retries.
 
 ```sh
@@ -230,7 +239,7 @@ The helper posts JSON to the loopback-only `POST /api/coordination/agent` endpoi
 
 Assignments default to substantial reporting. Append `routine` to `submit THREAD TASK REVISION` or to the create command for a deterministic script or status inquiry. A substantial assignment retains the enabled milestone and progress instructions. A routine assignment requests the result, checks and evidence. The scheduler supplies the concise decision-and-next-action mode for coordinator returns.
 
-For ordinary ready/result messages the scheduler collects for 1.5 seconds from the first queued event, with a 750 ms scheduler tick and the usual capacity/ownership constraints. When a single routine report arrives and a second worker linked to the same Dot request is starting or running, the scheduler can collect both for one review. This delay ends when the peer finishes, another message arrives or the first report reaches 75 seconds. A reported question, blocker or execution notice bypasses this delay. A single live Dot question has its own seven-second collection window only while another worker on that request is starting or running. The second queued return releases that wait. Each decision still requires its own answer or escalation. A queued reminder gets a fresh 30 seconds once the coordinator finishes reviewing another live or reported question. A return batch includes at most 32 messages and 40 KiB of UTF-8 review text, plus the helper path and short launcher guidance. The exact batch freezes after capacity becomes available. For a task and revision, newer routine updates coalesce older undelivered ones. Acceptance and supersession retire unreserved routine returns. Full evidence remains available by sequence. Questions, blockers and execution failures retain their own records.
+For ordinary ready/result messages the scheduler collects for 1.5 seconds from the first queued event, with a 750 ms scheduler tick and the usual capacity/ownership constraints. When a single routine report arrives and a second worker linked to the same Dot request is starting or running, the scheduler can collect both for one review. This delay ends when the peer finishes, another message arrives or the first report reaches 75 seconds. A reported question, blocker or execution notice bypasses this delay. A single live Dot question has its own seven-second collection window only while another worker on that request is starting or running. The second queued return releases that wait. Each decision still requires its own answer or escalation. A queued reminder gets a fresh 30 seconds after any active turn in the coordinator session. Initial delegation, other reviews, compaction and manual resumes count. Stopped and unrelated sessions do not hold the timer. A return batch includes at most 32 messages and 40 KiB of UTF-8 review text, plus the helper path and short launcher guidance. The exact batch freezes after capacity becomes available. For a task and revision, newer routine updates coalesce older undelivered ones. Acceptance and supersession retire unreserved routine returns. Full evidence remains available by sequence. Questions, blockers and execution failures retain their own records.
 
 Codex’s automatic context compaction stays enabled as configured. A can queue an explicit native compaction for itself or a group participant at a task boundary:
 

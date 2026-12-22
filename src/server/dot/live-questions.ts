@@ -2,7 +2,6 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { AgentCommand, DecisionReceipt, MessageInfo } from '../../shared/coordination.js';
 import { answerValues, type QuestionAnswer, type QuestionControl } from '../../shared/questions.js';
 import { configuredRedactor } from '../../collector/redact.js';
-import { messageField } from '../coordination-payload.js';
 import type { Executions } from '../execution.js';
 import { digest, DotError, type DotInput, type Grant } from './binding.js';
 import type { DotInbox } from './inbox.js';
@@ -197,11 +196,11 @@ export class LiveQuestions {
     else if (
       this.db
         .prepare(
-          `SELECT 1 FROM coord_messages m JOIN executions e ON e.id=m.execution
-         JOIN coord_groups g ON g.id=m.gid AND g.coordinator=m.recipient
-       WHERE m.gid=? AND m.state IN ('starting','running')
-         AND ((m.kind='outcome' AND m.key GLOB 'live:*')
-           OR (m.kind='report' AND ${messageField('m', 'status')}='question'))
+          // All coordinator turns hold the same session, including initial
+          // delegation, routine reviews, compaction and dashboard resumes.
+          `SELECT 1 FROM coord_groups g JOIN executions e
+           ON json_extract(e.json,'$.sessionId')=g.coordinator
+       WHERE g.id=?
          AND json_extract(e.json,'$.status') IN ('starting','running')
          AND coalesce(json_extract(e.json,'$.stopRequested'),0)=0 LIMIT 1`,
         )

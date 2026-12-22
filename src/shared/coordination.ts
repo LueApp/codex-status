@@ -124,6 +124,7 @@ export const agentCommand = z.discriminatedUnion('op', [
   }),
   z.strictObject({
     op: z.literal('submit'),
+    requestKey: profileRef.optional(),
     requires: z.array(z.strictObject(ref)).min(1).max(8).optional(),
     reporting: z.enum(['substantial', 'routine']).optional(),
     to: z.uuid(),

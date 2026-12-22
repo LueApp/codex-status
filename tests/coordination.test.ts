@@ -3558,11 +3558,28 @@ test('Dot concurrent worker decisions retain distinct respondents across restart
     });
     await until(() => f.event(request, 1, 'dot')?.state === 'ended', 'request launched once');
     await f.manage('pause');
+    const delegations = () =>
+      f
+        .events()
+        .filter(
+          (m) => m.kind === 'dot-result' && JSON.parse(String(m.payload)).status === 'delegated',
+        );
+    assert.equal(delegations().length, 0);
     for (const [i, task] of ['RED', 'GREEN'].entries()) {
       const member = f.member(f.ids[i + 1]);
       assert.equal(member.role, 'worker');
-      await f.call(f.A, ['submit', member.thread, task, '1'], 'ASK_NATIVE_' + task);
-      await f.call(f.A, ['dot-result', request, 'delegated', task, '1'], 'Assigned');
+      const linked = (key: string) =>
+        f.call(
+          f.A,
+          ['submit', member.thread, task, '1', 'substantial', '', key],
+          'ASK_NATIVE_' + task,
+        );
+      await assert.rejects(linked('MISSING'), /request unavailable/);
+      assert.equal(f.event(task), undefined);
+      const receipt = await linked(request);
+      assert.deepEqual(await linked(request), receipt);
+      await assert.rejects(linked('MISSING'), /request unavailable/);
+      assert.equal(delegations().length, i + 1);
     }
     await f.manage('resume');
     await until(
@@ -3647,6 +3664,24 @@ test('Dot concurrent worker decisions retain distinct respondents across restart
     ])
       assert.ok(!JSON.stringify(saved).includes(value));
     assert.deepEqual((await board()).decisionHistory, history);
+    const { DotInbox } = await import('../src/server/dot/inbox.js');
+    const dot = new DotInbox(f.server.store.db, paths.spool, (g) => g === grant.group);
+    const followUp = dot.prompt({
+      gid: grant.group,
+      task: 'FOLLOW',
+      payload: JSON.stringify({
+        project: grant.project,
+        brief: 'Check again',
+        followUpTo: request,
+      }),
+    });
+    assert.match(followUp, /Exercise two independent questions/);
+    assert.match(followUp, /"answerReceipts":2/);
+    for (const q of [red, green]) {
+      assert.ok(followUp.includes(q.task));
+      assert.ok(!followUp.includes(q.decision));
+      assert.ok(!followUp.includes(q.session));
+    }
     assert.deepEqual((await f.call(f.A, ['dot-context', request])).decisionHistory, history);
     await f.call(f.A, ['dot-result', request, 'completed'], 'Both resumed.');
     await until(
@@ -3660,6 +3695,18 @@ test('Dot concurrent worker decisions retain distinct respondents across restart
     assert.equal(recovered.liveQuestions, undefined);
     assert.deepEqual(recovered.decisionHistory, history);
     assert.equal(recovered.result.status, 'completed');
+    const retry = await f.call(
+      f.A,
+      ['submit', f.ids[1], 'RED', '1', 'substantial', '', request],
+      'ASK_NATIVE_RED',
+    );
+    assert.equal(retry.seq, f.event('RED')!.seq);
+    await assert.rejects(
+      f.call(f.A, ['submit', f.ids[1], 'AFTER', '1', 'routine', '', request], 'closed'),
+      /not open/,
+    );
+    assert.equal(f.event('AFTER'), undefined);
+    assert.equal(delegations().length, 2);
     // Count each native turn once, including the combined live review.
     // Final worker outcomes can be collected together or separately.
     const turnCount = new Set(

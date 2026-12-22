@@ -544,7 +544,7 @@ test('Result watches refresh, expire without sending, and recover only for the s
   assert.equal(delivered.length, 2);
 });
 
-test('A queued live decision gets a fresh 30 seconds after another review finishes', async (t) => {
+test('A queued live decision gets 30 idle seconds after any coordinator turn including initial delegation', async (t) => {
   const f = await fixture(t);
   await f.assign('SECOND');
   const { db, group, a, w } = f;
@@ -576,12 +576,16 @@ test('A queued live decision gets a fresh 30 seconds after another review finish
   const insert =
     db.prepare(`INSERT INTO coord_messages(gid,key,kind,task,revision,sender,recipient,returnTo,payload,state,execution,enqueued)
     VALUES(?,?,'outcome',?,1,?,?,?,'{}',?,?,?)`);
-  db.prepare('INSERT INTO executions VALUES(?,?,?)').run(
-    'review',
-    '',
-    JSON.stringify({ status: 'running' }),
-  );
-  insert.run(group, 'live:first', 'FIRST', w, a, w, 'running', 'review', Date.now());
+  const running = (id: string, sessionId = a) =>
+    db
+      .prepare('INSERT INTO executions VALUES(?,?,?)')
+      .run(id, '', JSON.stringify({ status: 'running', sessionId }));
+  const finish = (id: string) =>
+    db.prepare("UPDATE executions SET json=json_set(json,'$.status','ended') WHERE id=?").run(id);
+  running('initial');
+  db.prepare(
+    "INSERT INTO coord_messages(gid,key,kind,task,revision,sender,recipient,returnTo,payload,state,execution,enqueued) VALUES(?,'dot:REQ','dot','REQ',1,'dot',?,?,'{}','running','initial',?)",
+  ).run(group, a, a, Date.now());
   live.tick(group, (q) => {
     insert.run(group, 'live:' + q.decision, q.task, w, a, w, 'queued', null, Date.now());
   });
@@ -591,26 +595,29 @@ test('A queued live decision gets a fresh 30 seconds after another review finish
       .all()
       .map((r) => r.key);
   const tick = () => live.tick(group, () => assert.fail('Duplicate review'));
-  t.mock.timers.tick(42_000);
+  // LAB-007: an operator alert was queued 30.027s after the question,
+  // only 290ms before dispatch. The initial coordinator was still working
+  // for most of this interval.
+  t.mock.timers.tick(27554);
+  tick();
+  finish('initial');
+  db.exec("UPDATE coord_messages SET state='ended' WHERE key='dot:REQ'");
+  t.mock.timers.tick(2473);
   tick();
   assert.deepEqual(alerts(), []);
-  db.exec("UPDATE coord_messages SET state='ended' WHERE key='live:first'");
-  tick();
-  // A report asking a decision also occupies the coordinator.
-  insert.run(group, 'reported', 'THIRD', w, a, w, 'running', 'third', Date.now());
-  db.prepare("UPDATE coord_messages SET kind='report',payload=? WHERE key='reported'").run(
-    JSON.stringify({ status: 'question' }),
-  );
-  db.prepare('INSERT INTO executions VALUES(?,?,?)').run(
-    'third',
-    '',
-    JSON.stringify({ status: 'running' }),
-  );
-  t.mock.timers.tick(31_000);
-  tick();
-  assert.deepEqual(alerts(), []);
-  db.exec("UPDATE coord_messages SET state='ended' WHERE key='reported'");
-  tick();
+  t.mock.timers.tick(290);
+  for (const id of ['review', 'dashboard-resume']) {
+    running(id);
+    tick();
+    t.mock.timers.tick(42_000);
+    tick();
+    assert.deepEqual(alerts(), []);
+    finish(id);
+    tick();
+  }
+  running('other', w);
+  running('stopping');
+  db.exec("UPDATE executions SET json=json_set(json,'$.stopRequested',1) WHERE id='stopping'");
   t.mock.timers.tick(29_999);
   tick();
   assert.deepEqual(alerts(), []);

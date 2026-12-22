@@ -124,9 +124,10 @@ if (lead) {
   );
   tool(
     'submit',
-    'Delegate to one enrolled worker. Reuse identical input for retries. Then link the task with dot_result.',
+    'Delegate to one enrolled owner. For Dot supply requestKey to link and notify in this same call. Retry only with identical input.',
     {
       to: z.uuid(),
+      requestKey: requestKey.optional(),
       requires,
       ...ref,
       text: z.string().trim().min(1).max(12000),
@@ -140,7 +141,8 @@ if (lead) {
         a.task,
         String(a.revision),
         a.reporting ?? 'substantial',
-        ...(a.requires ? [JSON.stringify(a.requires)] : []),
+        ...(a.requires || a.requestKey ? [a.requires ? JSON.stringify(a.requires) : ''] : []),
+        ...(a.requestKey ? [a.requestKey] : []),
       ],
       a.text,
     ],
