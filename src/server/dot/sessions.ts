@@ -44,23 +44,48 @@ export function prepareSession(b: Grant, name: string, cwd: string, maximum: Ses
     throw new DotError('Select a separate physical Git checkout root.');
   return targetSchema.parse({ scope: policyScope(b), name, cwd, maximum, identity: identity(cwd) });
 }
-export function sessionTarget(spool: string, b: Grant) {
-  if (b.mode !== 'review') return;
+type Target = z.infer<typeof targetSchema>;
+// 0.41 stored one object. Reading that file must never rewrite it or
+// regenerate session references and request IDs during an upgrade.
+const registry = z.union([
+  targetSchema.transform((t) => [t]),
+  z
+    .strictObject({ version: z.literal(2), targets: z.array(targetSchema) })
+    .transform((r) => r.targets),
+]);
+export function configuredTargets(spool: string): Target[] {
+  const file = sessionFile(spool);
+  privatePath(spool + '.dot', true);
   try {
-    const file = sessionFile(spool);
-    privatePath(spool + '.dot', true);
     privatePath(file);
-    const saved = targetSchema.parse(JSON.parse(readFileSync(file, 'utf8')));
-    if (
-      saved.scope === policyScope(b) &&
-      saved.name !== b.project &&
-      saved.cwd !== b.cwd &&
-      physicalDirectory(saved.cwd) === saved.cwd &&
-      identity(saved.cwd) === saved.identity
-    )
-      return saved;
+    const targets = registry.parse(JSON.parse(readFileSync(file, 'utf8')));
+    for (const field of ['name', 'cwd', 'identity'] as const)
+      if (new Set(targets.map((t) => t[field])).size !== targets.length)
+        throw Error('Duplicate session target name or checkout. Check the local settings.');
+    return targets;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+export function available(t: Target, b: Grant) {
+  if (b.mode !== 'review' || t.scope !== policyScope(b) || t.name === b.project || t.cwd === b.cwd)
+    return false;
+  try {
+    return physicalDirectory(t.cwd) === t.cwd && identity(t.cwd) === t.identity;
   } catch {
-    // Missing, replaced or no longer private. Never use a fallback directory.
+    // An unmounted or replaced checkout must not disable other projects.
+    return false;
+  }
+}
+export function sessionTargets(spool: string, b: Grant, name?: string): Target[] {
+  try {
+    return configuredTargets(spool).filter(
+      (t) => (name === undefined || t.name === name) && available(t, b),
+    );
+  } catch {
+    // A corrupt or non-private registry confers no authority.
+    return [];
   }
 }
 
@@ -77,7 +102,6 @@ function executionId(b: Grant, target: string, key: string) {
   ].join('-');
 }
 
-type Target = z.infer<typeof targetSchema>;
 const sessionRef = (t: Target, thread: string) =>
   'l-' + digest(JSON.stringify([t.scope, t.name, t.identity, thread])).slice(0, 32);
 
@@ -120,24 +144,25 @@ export async function laptopSession(
 ) {
   const b = authorize();
   const { spoolPath, machine, enabled, collectorId } = runs.config;
-  const target = sessionTarget(spoolPath, b);
   const modes = sessionPermission.options;
-  if (input.op === 'list_session_targets')
+  if (input.op === 'list_session_targets') {
+    const targets = enabled ? sessionTargets(spoolPath, b) : [];
     return {
       service: 'online',
-      unavailable: !enabled ? 'execution-disabled' : !target ? 'no-active-target' : undefined,
-      targets:
-        target && enabled
-          ? [
-              {
-                machine,
-                target: target.name,
-                permissions: modes.slice(0, modes.indexOf(target.maximum) + 1),
-              },
-            ]
-          : [],
+      unavailable: !enabled
+        ? 'execution-disabled'
+        : !targets.length
+          ? 'no-active-target'
+          : undefined,
+      targets: targets.map(({ name, maximum }) => ({
+        machine,
+        target: name,
+        permissions: modes.slice(0, modes.indexOf(maximum) + 1),
+      })),
     };
-  if (!target || target.name !== input.target)
+  }
+  const [target] = sessionTargets(spoolPath, b, input.target);
+  if (!target)
     throw new DotError(
       'Session target unavailable. Check list_session_targets. Do not submit to a different project.',
       403,
@@ -192,7 +217,7 @@ export async function laptopSession(
     });
     try {
       record = await runs.launch(request, undefined, (cwd) => {
-        const latest = sessionTarget(spoolPath, authorize());
+        const [latest] = sessionTargets(spoolPath, authorize(), input.target);
         if (
           cwd !== target.cwd ||
           !latest ||

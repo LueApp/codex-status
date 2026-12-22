@@ -1,12 +1,14 @@
-import { creationProfile, sessionPermission } from '../../shared/coordination.js';
+import { creationProfile, profileRef, sessionPermission } from '../../shared/coordination.js';
 import { approvedProfiles, physicalDirectory } from '../coordination-workspace.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   accessSync,
+  closeSync,
   constants,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -23,7 +25,7 @@ import { z } from 'zod';
 import { activeGrant, digest, grant, privatePath, resolveTarget, target } from './binding.js';
 import { files, localCall, runTunnel } from './connection.js';
 import { eligibleForAutomatic, policyFile, policyScope } from './assignments.js';
-import { prepareSession, sessionFile, sessionTarget } from './sessions.js';
+import { available, configuredTargets, prepareSession, sessionFile } from './sessions.js';
 
 process.umask(0o077);
 const home = homedir();
@@ -39,12 +41,12 @@ const marker = '# Managed by Codex Status Dot';
 const installed = join(home, '.local/lib/codex-status');
 const cli = join(installed, 'dist/server/dot/cli.js');
 const config = files.extend({ target });
-const help = `Codex Status Dot · one private project
+const help = `Codex Status Dot · one coordinator and multiple standalone projects
   prepare --project NAME --cwd ABSOLUTE_DIRECTORY [--client ABSOLUTE_TUNNEL_BINARY] [--replace-draft]
   status
   assignments --project NAME --policy automatic|review
   sessions --target NAME --cwd ABSOLUTE_GIT_ROOT [--max-permission read-only|workspace-write|full-access]
-  sessions --disable
+  sessions --disable [--target NAME]
   profiles [--effort LEVEL --tier fast|default] [--auto-base FULL_COMMIT_ID]
   connect [--trust-private-tunnel]
   stop
@@ -52,7 +54,8 @@ const help = `Codex Status Dot · one private project
   disconnect
 Connect prompts on your terminal. Never paste credentials into chat. By default the dashboard operator approves each brief.
 Automatic queues briefs from every caller on this private connection while all sessions are sandboxed. Permission changes still need review.
-Sessions allows all private callers to start and resume independent sessions in one checkout. The default maximum is read-only.
+Repeat sessions for each checkout. All private callers can start and resume independent sessions up to each local maximum (default read-only).
+Use sessions --disable --target NAME to remove one checkout. Without --target this disables all standalone checkouts.
 Full access disables the sandbox. Even read-only can read beyond the checkout. Output stays on the dashboard.
 The optional trust mode gives every caller of this private tunnel direct access to the saved coordinator's permissions.
 Stop suspends connectivity. Disconnect also withdraws the grant and deletes the local tunnel credentials.
@@ -65,6 +68,23 @@ function store(path: string, value: string) {
   const tmp = path + '.' + randomUUID();
   writeFileSync(tmp, value, { mode: 0o600, flag: 'wx' });
   renameSync(tmp, path);
+}
+// Serialize local read-modify-write operations. Hold an inherited lock on the
+// private directory because store() atomically replaces the registry inode.
+function withSessionLock(state: string, change: () => void) {
+  privatePath(state, true);
+  const fd = openSync(state, 'r');
+  try {
+    execFileSync('/usr/bin/flock', ['-w', '5', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd] });
+    change();
+  } finally {
+    closeSync(fd);
+  }
+}
+function saveTargets(spool: string, targets: ReturnType<typeof configuredTargets>) {
+  const file = sessionFile(spool);
+  if (!targets.length) rmSync(file, { force: true });
+  else store(file, JSON.stringify(targets.length === 1 ? targets[0] : { version: 2, targets }));
 }
 function read(path: string) {
   privatePath(path);
@@ -266,15 +286,16 @@ async function main() {
     if (existsSync(unitFile)) control('disable', '--now', unit);
     if (cmd === 'disconnect') {
       if (existsSync(state)) {
-        privatePath(state, true);
-        for (const file of [
-          grantFile,
-          policyFile(paths.spool),
-          sessionFile(paths.spool),
-          join(state, 'results.sqlite'),
-          join(state, 'attention.sqlite'),
-        ])
-          rmSync(file, { force: true });
+        withSessionLock(state, () => {
+          for (const file of [
+            grantFile,
+            policyFile(paths.spool),
+            sessionFile(paths.spool),
+            join(state, 'results.sqlite'),
+            join(state, 'attention.sqlite'),
+          ])
+            rmSync(file, { force: true });
+        });
       }
       for (const path of [secretFile, tunnelFile, serviceFile]) rmSync(path, { force: true });
     }
@@ -287,13 +308,21 @@ async function main() {
   }
   const current = activeGrant(paths.spool);
   if (cmd === 'sessions' && v.disable) {
-    if (v.target !== undefined || v.cwd !== undefined || v['max-permission'] !== undefined)
-      throw Error(help);
+    if (v.cwd !== undefined || v['max-permission'] !== undefined) throw Error(help);
+    const name = profileRef.optional().parse(v.target);
     if (existsSync(state)) {
-      privatePath(state, true);
-      rmSync(sessionFile(paths.spool), { force: true });
+      withSessionLock(state, () => {
+        if (!name) return saveTargets(paths.spool, []);
+        const saved = configuredTargets(paths.spool);
+        const keep = saved.filter((t) => t.name !== name);
+        if (keep.length === saved.length)
+          throw Error('No such standalone target. Check status for the exact name.');
+        saveTargets(paths.spool, keep);
+      });
     }
-    console.log('Standalone Dot starts disabled. Existing tasks are unchanged.');
+    console.log(
+      `Disabled standalone Dot access for ${name ?? 'all targets'}. Existing tasks are unchanged.`,
+    );
     return;
   }
   if (cmd === 'status') {
@@ -312,11 +341,16 @@ async function main() {
       Object.keys(approvedProfiles(paths.spool, b.group)).join(', ') || 'none',
     );
     if (current) {
-      const saved = sessionTarget(paths.spool, current);
-      console.log(
-        'Standalone session target',
-        saved ? saved.name + ' · maximum ' + saved.maximum : 'disabled',
-      );
+      const targets = configuredTargets(paths.spool);
+      if (!targets.length) console.log('Standalone session target disabled');
+      for (const saved of targets)
+        console.log(
+          'Standalone session target',
+          saved.name,
+          '· maximum',
+          saved.maximum,
+          available(saved, current) ? '· available' : '· unavailable',
+        );
       const info = await localCall(
         paths.port,
         read(serviceFile),
@@ -344,12 +378,23 @@ async function main() {
       throw Error(
         'Use sessions --target NAME --cwd ABSOLUTE_GIT_ROOT [--max-permission read-only|workspace-write|full-access] on the current connection.',
       );
-    const file = sessionFile(paths.spool);
     const maximum = sessionPermission.parse(v['max-permission'] ?? 'read-only');
-    const saved = JSON.stringify(prepareSession(current, v.target, v.cwd, maximum));
-    if (existsSync(file) && read(file) !== saved)
-      throw Error('An existing target is configured. Disable it before changing the checkout.');
-    store(file, saved);
+    const target = prepareSession(current, v.target, v.cwd, maximum);
+    withSessionLock(state, () => {
+      if (activeGrant(paths.spool)?.id !== current.id)
+        throw Error('Dot connection changed. Check status.');
+      const saved = configuredTargets(paths.spool);
+      const prior = saved.find((t) => t.name === target.name);
+      if (prior) {
+        if (JSON.stringify(prior) === JSON.stringify(target)) return;
+        throw Error(
+          'This name is in use. Disable only that target before changing the checkout or permission.',
+        );
+      }
+      if (saved.some((t) => t.cwd === target.cwd || t.identity === target.identity))
+        throw Error('This checkout is already registered. Use its existing target name.');
+      saveTargets(paths.spool, [...saved, target]);
+    });
     console.log(
       'Enabled standalone starts and resumes for all callers on this connection',
       v.target,

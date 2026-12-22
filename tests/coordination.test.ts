@@ -12,6 +12,7 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -2127,47 +2128,57 @@ test('Dot collects related routine results in one review but never waits past th
   }
 });
 
+function standaloneSetup(
+  f: Awaited<ReturnType<typeof fixture>>,
+  connection: () => Awaited<ReturnType<typeof openBridge>>,
+) {
+  const { paths, grant, key, state } = dotSetup(f);
+  const { project, group, coordinator, cwd, profileHash } = grant;
+  const dir = join(f.dir, '.config/codex-status/dot');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(
+    join(dir, 'project.json'),
+    JSON.stringify({ ...paths, target: { project, group, coordinator, cwd, profileHash } }),
+    { mode: 0o600 },
+  );
+  const config = (...args: string[]) =>
+    spawnSync(process.execPath, ['--import', 'tsx', 'src/server/dot/cli.ts', 'sessions', ...args], {
+      env: { ...process.env, HOME: f.dir },
+      encoding: 'utf8',
+    });
+  const call = async (name: string, args: object = {}) => {
+    const res = await fetch(connection().address + '/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-internal-auth': readFileSync(join(connection().work, 'header.key'), 'utf8'),
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      }),
+    });
+    const body = await res.json();
+    return body.error ? body : JSON.parse(body.result.content[0].text);
+  };
+  const list = () => call('list_session_targets');
+  return { paths, grant, key, state, project, config, call, list };
+}
+
 test('Dot standalone New task uses one locally approved checkout, no coordinator and one durable execution', async () => {
   const f = await fixture(2, 2);
   let bridge: Awaited<ReturnType<typeof openBridge>> | undefined;
   try {
-    const { paths, grant, key, state } = dotSetup(f);
-    const { project, group, coordinator, cwd, profileHash } = grant;
-    const dir = join(f.dir, '.config/codex-status/dot');
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    writeFileSync(
-      join(dir, 'project.json'),
-      JSON.stringify({ ...paths, target: { project, group, coordinator, cwd, profileHash } }),
-      { mode: 0o600 },
+    const { paths, grant, key, state, project, config, call, list } = standaloneSetup(
+      f,
+      () => bridge!,
     );
-    const config = (...args: string[]) =>
-      spawnSync(
-        process.execPath,
-        ['--import', 'tsx', 'src/server/dot/cli.ts', 'sessions', ...args],
-        { env: { ...process.env, HOME: f.dir }, encoding: 'utf8' },
-      );
     const checkout = join(f.dir, 'separate');
     mkdirSync(checkout);
     const target = 'urdf-raw';
     const enable = () => config('--target', target, '--cwd', checkout);
-    const call = async (name: string, args: object = {}) => {
-      const res = await fetch(bridge!.address + '/mcp', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-internal-auth': readFileSync(join(bridge!.work, 'header.key'), 'utf8'),
-        },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'tools/call',
-          params: { name, arguments: args },
-        }),
-      });
-      const body = await res.json();
-      return body.error ? body : JSON.parse(body.result.content[0].text);
-    };
-    const list = () => call('list_session_targets');
     const ref = { target, key: 'mr-35' };
     const prompt = 'Review the naming change in MR !35. Do not edit files.';
     const start = (extra: object = {}) => call('start_session', { ...ref, prompt, ...extra });
@@ -2386,6 +2397,138 @@ test('Dot standalone New task uses one locally approved checkout, no coordinator
       ).statusCode === 403,
     );
     assert.equal(f.events().length, 0);
+  } finally {
+    await bridge?.close();
+    await f.close();
+  }
+});
+
+test('Dot standalone projects keep independent permissions, sessions and request keys across restarts and selective removal', async () => {
+  const f = await fixture(2, 2);
+  let bridge: Awaited<ReturnType<typeof openBridge>> | undefined;
+  try {
+    const { paths, grant, key, state, config, call, list } = standaloneSetup(f, () => bridge!);
+    const repo = (name: string) => {
+      const dir = join(f.dir, name);
+      assert.equal(spawnSync('git', ['init', '-q', dir]).status, 0);
+      return dir;
+    };
+    const a = repo('first'),
+      b = repo('second');
+    const file = join(state, 'session.json');
+    const args = (name: string, cwd: string, maximum = 'read-only') => [
+      '--target',
+      name,
+      '--cwd',
+      cwd,
+      '--max-permission',
+      maximum,
+    ];
+    const admin = (...args: string[]) => {
+      const p = config(...args);
+      assert.equal(p.status, 0, p.stderr);
+    };
+    const ref = (target: string) => ({ target, key: 'shared' });
+    const status = (target: string) => call('get_session_status', ref(target));
+    const sessions = async (target: string) => (await call('list_sessions', { target })).sessions;
+    const launch = (target: string, permission = 'read-only') =>
+      call('start_session', { ...ref(target), permission, prompt: 'WAIT_FOR_STOP' });
+    const executions = () =>
+      f.server.store.db
+        .prepare('SELECT json FROM executions ORDER BY rowid')
+        .all()
+        .map((row) => JSON.parse(String(row.json)) as ExecutionRecord)
+        .filter((r) => r.standaloneDot);
+    const one = { target: 'alpha', permissions: ['read-only'], machine: 'fixture' };
+    const two = {
+      target: 'beta',
+      permissions: ['read-only', 'workspace-write'],
+      machine: 'fixture',
+    };
+    admin(...args('alpha', a));
+    const legacy = readFileSync(file, 'utf8');
+    assert.equal(JSON.parse(legacy).name, 'alpha');
+    bridge = await openBridge(paths, grant, key);
+    assert.deepEqual((await list()).targets, [one]);
+    assert.equal(readFileSync(file, 'utf8'), legacy);
+    assert.equal((await launch('alpha')).state, 'starting');
+    const first = executions()[0];
+    await f.control(first.id);
+    admin(...args('beta', b, 'workspace-write'));
+    admin(...args('beta', b, 'workspace-write'));
+    assert.equal(statSync(file).mode & 0o077, 0);
+    assert.deepEqual((await list()).targets, [one, two]);
+    // Neither a duplicate name nor a second alias can silently raise access.
+    for (const options of [
+      args('alpha', b),
+      args('alpha', a, 'full-access'),
+      args('copy', a),
+      ['--disable', '--target', 'missing'],
+    ])
+      assert.notEqual(config(...options).status, 0);
+    assert.ok((await launch('alpha', 'workspace-write')).error);
+    assert.ok((await launch('beta', 'full-access')).error);
+    assert.ok((await status('beta')).error);
+    assert.ok((await call('start_session', { key: 'unspecified', prompt: 'check' })).error);
+    assert.equal((await launch('beta', 'workspace-write')).state, 'starting');
+    const second = executions()[1];
+    await f.control(second.id);
+    await until(() => executions().every((r) => r.turnStarted), 'both independent turns started');
+    const left = await status('alpha'),
+      right = await status('beta');
+    assert.equal(left.permission, 'read-only');
+    assert.equal(right.permission, 'workspace-write');
+    assert.ok(left.session && right.session && left.session !== right.session);
+    assert.deepEqual(
+      executions().map((r) => r.cwd),
+      [a, b],
+    );
+    assert.equal((await launch('alpha')).session, left.session);
+    assert.equal((await launch('beta', 'workspace-write')).session, right.session);
+    assert.equal(executions().length, 2);
+    await f.stop(first.id);
+    await f.stop(second.id);
+    await bridge.close();
+    bridge = undefined;
+    await f.restart();
+    bridge = await openBridge(paths, grant, key);
+    assert.deepEqual((await list()).targets, [one, two]);
+    assert.deepEqual(
+      (await sessions('alpha')).map((r: any) => r.session),
+      [left.session],
+    );
+    assert.deepEqual(
+      (await sessions('beta')).map((r: any) => r.session),
+      [right.session],
+    );
+    const resume = (target: string, session: string) =>
+      call('resume_session', { target, session, prompt: 'Continue the review', key: 'next' });
+    assert.ok((await resume('alpha', right.session)).error);
+    assert.ok((await resume('beta', left.session)).error);
+    assert.equal(executions().length, 2);
+    const moved = a + '-saved';
+    renameSync(a, moved);
+    mkdirSync(a);
+    assert.deepEqual((await list()).targets, [two]);
+    assert.ok((await status('alpha')).error);
+    assert.equal((await status('beta')).session, right.session);
+    rmSync(a, { recursive: true });
+    renameSync(moved, a);
+    assert.deepEqual((await list()).targets, [one, two]);
+    admin('--disable', '--target', 'alpha');
+    assert.deepEqual((await list()).targets, [two]);
+    assert.ok((await resume('alpha', left.session)).error);
+    assert.ok((await status('alpha')).error);
+    assert.equal((await status('beta')).session, right.session);
+    assert.equal((await resume('beta', right.session)).mode, 'resume');
+    const continued = await f.ended(executions()[2].id);
+    assert.equal(continued.status, 'ended', continued.error ?? '');
+    assert.equal(continued.sessionId, f.rec(second.id)?.sessionId);
+    assert.equal(continued.cwd, b);
+    assert.equal(f.events().length, 0);
+    admin(...args('alpha', a));
+    admin('--disable');
+    assert.deepEqual((await list()).targets, []);
   } finally {
     await bridge?.close();
     await f.close();

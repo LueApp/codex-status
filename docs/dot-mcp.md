@@ -1,12 +1,12 @@
-# Connect one private project to Dot
+# Connect standalone projects and a coordinator to Dot
 
-Codex Status 0.41.0 on Linux can route a software brief from a private custom MCP connection to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard remains the authority for queue, execution and acceptance state. An explicit coordinator note is the answer returned to Dot.
+Codex Status 0.42.0 on Linux lets one private MCP connection start or resume independent sessions in multiple Git checkouts. For delegated work the connection routes briefs to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard tracks queue, execution and acceptance state. An explicit coordinator note is the answer returned to Dot.
 
 ## Start or resume a standalone laptop session
 
-Service 0.41.0 adds five tools to the private reviewed connection. Refresh the existing plugin in ChatGPT once after upgrading. Keep the laptop, Codex Status service, collector and tunnel online. Use `list_session_targets` to check this connection even if another app reports the laptop offline. An online response with `no-active-target` means the laptop answered but has no usable standalone checkout.
+Service 0.42.0 keeps your 0.41.0 checkout and permission limit. It uses the same five tools. If you are upgrading from an older plugin without those tools, refresh the existing plugin in ChatGPT once. Keep the laptop, Codex Status service, collector and tunnel online. Use `list_session_targets` to check this connection even if another app reports the laptop offline. An online response with `no-active-target` means the laptop answered but has no usable standalone checkout.
 
-Standalone access starts disabled. It is independent of automatic project queuing and worker profiles. It uses the existing connection for authentication, so the original project binding must remain valid. No assignment, worker, worktree or project subscription is created. **Every caller on the connection** can start and resume tasks in the configured checkout up to the selected maximum. The service launches those requests without another dashboard approval. Model usage can accrue.
+Standalone access starts disabled. It is independent of automatic project queuing and worker profiles. It uses the existing connection for authentication, so the original project binding must remain valid. No assignment, worker, worktree or project subscription is created. **Every caller on the connection** can start and resume tasks in each configured checkout up to its own maximum. The service launches those requests without another dashboard approval. Model usage can accrue.
 
 Run these commands on the laptop from the root of a separate Git checkout. Choose your own short name in place of `example`.
 
@@ -15,6 +15,15 @@ bridge="$HOME/.local/lib/codex-status/dist/server/dot/cli.js"
 node "$bridge" sessions --target example --cwd "$(pwd -P)" --max-permission read-only
 node "$bridge" status
 ```
+
+Add another checkout on the same laptop by running the following from its Git root in the same shell. Use a distinct name for each checkout. Choose `workspace-write` only for a project where edits are wanted.
+
+```sh
+node "$bridge" sessions --target second --cwd "$(pwd -P)" --max-permission workspace-write
+node "$bridge" status
+```
+
+Ask Dot to list the targets, then name the exact target for each task. Both stay available at once. Each target has its own request keys and session references. A missing or replaced checkout drops out of the list while the others stay available. Codex Status never switches projects on a failed lookup.
 
 | Local maximum | Choices available to Dot on each turn |
 | --- | --- |
@@ -42,7 +51,7 @@ Then ask Dot to continue.
 
 Use a key of up to 64 letters, digits, dots, underscores or hyphens beginning with a letter or digit. Limit prompts to 4,000 characters and omit credentials. After an uncertain delivery check the same key first. Retrying identical input reuses the reservation. Changed input with the same key conflicts. Standalone status does not forward transcripts, native session IDs, directory paths or final answers to Dot. Project notifications apply only to coordinator requests.
 
-One standalone checkout can be configured at a time. To change the directory or maximum, first run `node "$bridge" sessions --disable` and then repeat setup. Disabling removes remote access to standalone starts, resumes and status. Disconnecting also removes the setting. Use the dashboard to stop an already running task.
+To remove just `example`, run `node "$bridge" sessions --disable --target example`. To change its directory or maximum, remove that target first and then register it again. An identical registration is safe to repeat. **Omitting `--target` from `sessions --disable` removes every standalone target.** Disconnecting also clears them all. Removing access prevents remote starts, resumes and status checks for that target. Use the dashboard to stop an already running task.
 
 ## Use a connected project
 
