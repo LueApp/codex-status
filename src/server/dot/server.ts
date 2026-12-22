@@ -79,7 +79,7 @@ export type Bridge = {
   valid: () => boolean;
 };
 const turnAdvice =
-  'Choose a unique stable key for each turn. Default read-only. Use workspace-write only for authorized edits. Full-access disables the sandbox and requires an explicit user request. Never send credentials. After uncertainty check get_session_status with the same target and key.';
+  'Choose a short, unique task key such as review-1 for each turn. Default read-only. Use workspace-write only for authorized edits. Full-access disables the sandbox and requires an explicit user request. Never send credentials. After uncertainty check get_session_status with the same target and key.';
 const sessionDescriptions = {
   list_session_targets:
     'Check the laptop service for named targets and folder browsing. If browsing is enabled use list_session_folders for other folders, even with no named targets. Desktop availability is independent.',
@@ -327,6 +327,13 @@ export function adapter(source: StatusSource, token: string, events?: Events, br
               op: name,
               project: source.project,
             });
+            if ('key' in data && data.key.includes(token))
+              throw new RpcError(
+                -32602,
+                'Use a task label instead of a credential for the session request key.',
+              );
+            if ('prompt' in data && data.prompt.includes(token))
+              throw new RpcError(-32602, 'Remove credentials from the session prompt.');
             const receipt = await bridge.call(data);
             return { content: [{ type: 'text', text: JSON.stringify(receipt) }] };
           }

@@ -119,6 +119,30 @@ function executionId(b: Grant, target: string, key: string) {
 const sessionRef = (t: Target, thread: string) =>
   'l-' + digest(JSON.stringify([t.scope, t.name, t.identity, thread])).slice(0, 32);
 
+// A date-stamped task label can have the same length as a 32-byte token.
+// Allow ordinary multi-part labels only in the key field. The prompt, known
+// credentials and configured redaction rules never get this exception.
+const opaqueToken = /\b[A-Za-z0-9_-]{43}\b|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/;
+const taskLabel = /^(?:[a-z0-9]+(?:[-_][a-z0-9]+){2,}|[A-Z0-9]+(?:[-_][A-Z0-9]+){2,})$/;
+
+function checkTurnInput(b: Grant, key: string, prompt: string) {
+  const redact = configuredRedactor();
+  if (redact(prompt) !== prompt || opaqueToken.test(prompt))
+    throw new DotError(
+      'Remove credentials or token-like values from the session prompt. No turn started.',
+      400,
+    );
+  if (
+    redact(key) !== key ||
+    digest(key) === b.tokenHash ||
+    (opaqueToken.test(key) && !(key.length === 43 && taskLabel.test(key)))
+  )
+    throw new DotError(
+      'The session request key looks like a credential. Use a short task label such as review-1. No turn started.',
+      400,
+    );
+}
+
 // Include ordinary sessions even before the collector's first catalog sync.
 // Reject an enrolled participant, subagent or conflicting directory record.
 function candidates(db: DatabaseSync, collector: string, machine: string, target: Target) {
@@ -235,9 +259,7 @@ export async function laptopSession(
     const permission = input.permission ?? 'read-only';
     if (modes.indexOf(permission) > modes.indexOf(target.maximum))
       throw new DotError('Permission exceeds the local maximum for this session target.', 403);
-    const redact = configuredRedactor();
-    if ([input.prompt, key].some((s) => redact(s) !== s || /\b[A-Za-z0-9_-]{43}\b/.test(s)))
-      throw new DotError('Remove credentials before starting a session.', 400);
+    checkTurnInput(b, key, input.prompt);
     const resolveSession = () => {
       if (input.op !== 'resume_session') return;
       const matches = saved().filter((s) => s.session === input.session);

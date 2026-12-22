@@ -2559,11 +2559,14 @@ test('Dot standalone folder picker starts and resumes in unregistered folders wi
     };
     const browse = (path?: string, offset?: number) =>
       call('list_session_folders', { path, offset });
+    const reviewKey = 'codex-status-architecture-review-2026-12-22';
+    assert.equal(reviewKey.length, 43);
     const launch = (target: string, permission?: string) =>
       call('start_session', {
         target,
-        key: 'plain',
-        prompt: 'Inspect the requested folder',
+        key: reviewKey,
+        prompt:
+          'Use Codex Status to start a new read-only session in /home/dev/projects/codex-status. Review the project architecture and identify three potential improvements. Do not modify any files. Tell me when the session starts.',
         permission,
       });
     const runs = () =>
@@ -2622,14 +2625,37 @@ test('Dot standalone folder picker starts and resumes in unregistered folders wi
     assert.ok((await launch(target, 'workspace-write')).error);
     assert.ok((await launch(target.replace('测试 A', 'checkout'))).error);
     assert.ok((await launch(notes)).error);
+    // Never echo the rejected field, even when a key is otherwise a valid label.
+    const opaque = 'Ab3x'.repeat(10) + '9Qz';
+    for (const [field, value] of [
+      ['key', opaque],
+      ['key', 'sk-' + reviewKey.slice(3)],
+      ['prompt', 'Bearer fake-bearer-value'],
+      ['prompt', 'Review ' + opaque],
+      ['prompt', 'Review ' + reviewKey],
+      ['prompt', 'Check ' + key],
+    ]) {
+      const rejected = await call('start_session', {
+        target,
+        key: 'check-1',
+        prompt: 'Review architecture',
+        [field]: value,
+      });
+      assert.match(
+        rejected.error.message,
+        field === 'key' ? /session request key/ : /session prompt/,
+      );
+      assert.ok(!JSON.stringify(rejected).includes(value));
+    }
     assert.equal(runs().length, 0);
     const result = await launch(target);
     assert.equal(result.state, 'starting', JSON.stringify(result));
+    assert.equal(result.key, reviewKey);
     const finished = await f.ended(runs()[0].id);
     assert.equal(finished.status, 'ended', finished.error ?? '');
     assert.equal(finished.cwd, notes);
     assert.equal(finished.runSettings?.skipGitRepoCheck, true);
-    const session = (await call('get_session_status', { target, key: 'plain' })).session;
+    const session = (await call('get_session_status', { target, key: reviewKey })).session;
     assert.ok(session);
     assert.equal((await launch(target)).session, session);
     assert.equal(runs().length, 1);
@@ -2640,7 +2666,12 @@ test('Dot standalone folder picker starts and resumes in unregistered folders wi
     assert.equal((await browse(notes)).target, target);
     assert.equal((await call('list_sessions', { target })).sessions[0].session, session);
     const resume = (target: string) =>
-      call('resume_session', { target, session, key: 'again', prompt: 'Continue here' });
+      call('resume_session', {
+        target,
+        session,
+        key: reviewKey.replaceAll('-', '_'),
+        prompt: 'Continue here',
+      });
     assert.ok((await resume((await browse(repo)).target)).error);
     assert.equal((await resume(target)).mode, 'resume');
     assert.equal((await f.ended(runs()[1].id)).sessionId, finished.sessionId);

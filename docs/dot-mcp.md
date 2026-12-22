@@ -70,7 +70,9 @@ Then ask Dot to continue.
 | `resume_session` | Supply the same fields with a fresh key and the exact `session` reference from a status or list response. Busy sessions and changed directories can prevent launch. |
 | `get_session_status` | Supply the original `target` and `key`. A reservation can be `starting` before a turn begins. Check `turnStarted`, `state`, `needsInput` and `exitCode`. Find the output, questions and Stop control on the task in Codex Status. |
 
-Use a key of up to 64 letters, digits, dots, underscores or hyphens beginning with a letter or digit. Limit prompts to 4,000 characters and omit credentials. After an uncertain delivery check the same key first. Retrying identical input reuses the reservation. Changed input with the same key conflicts. Folder selections include a relative path. Standalone status does not forward transcripts, native session IDs or final answers to Dot. Project notifications apply only to coordinator requests.
+Choose a short task key such as `review-1`. Keys can contain up to 64 letters, digits, dots, underscores or hyphens and must start with a letter or digit. Limit prompts to 4,000 characters and omit credentials. If the service explicitly rejects the request key before launch, choose a short descriptive label. If it flags the prompt, remove sensitive values from the prompt.
+
+After an uncertain delivery check the original target and key first. Retrying identical input reuses the reservation. Changed input with the same key conflicts. Folder selections include a relative path. Standalone status does not forward transcripts, native session IDs or final answers to Dot. Project notifications apply only to coordinator requests.
 
 To remove just `example`, run `node "$bridge" sessions --disable --target example`. This also excludes that checkout from the current browsing policy. To change its directory or maximum, remove that target first and then register it again. An identical registration is safe to repeat. **Running `sessions --disable` alone clears browsing and every named target.** Disconnecting also clears them all. Use the dashboard to stop an already running task.
 
