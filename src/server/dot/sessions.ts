@@ -19,6 +19,7 @@ import {
 import { answerValues } from '../../shared/questions.js';
 import { privateText, shareable, questionView } from './live-questions.js';
 import { recoverLegacyReply, replyPage } from './session-results.js';
+import { resultGuidance } from './reporting.js';
 import { turnRef } from './session-turns.js';
 import { policyScope } from './assignments.js';
 import { browseFolders, folderPolicy, identity, selectFolder } from './folders.js';
@@ -418,15 +419,20 @@ export async function laptopSession(
     needsInput: !!pending,
     exitCode: record.exitCode,
     title: record.mode === 'new' ? title : undefined,
-    details:
-      result?.nextOffset !== undefined
-        ? 'Continue get_session_status with this target and key and resultOffset equal to result.nextOffset. Join pages without separators. Count usage once.'
-        : result?.incomplete
-          ? 'Only the saved prefix is available. Check the original session on the laptop.'
-          : pending && !prompt
-            ? 'Answer this private question in Codex Status.'
-            : record.status === 'ended' && !result
-              ? 'Final reply unavailable. Check the task in Codex Status.'
-              : 'Open the task in Codex Status for the full log and Stop.',
+    details: result
+      ? resultDetails(result)
+      : pending && !prompt
+        ? 'Answer this private question in Codex Status.'
+        : record.status === 'ended'
+          ? 'Final reply unavailable. Check the task in Codex Status.'
+          : 'Open the task in Codex Status for the full log and Stop.',
   };
+}
+
+function resultDetails(result: ReturnType<typeof replyPage>) {
+  if (result.nextOffset !== undefined)
+    return 'Continue get_session_status with this target and key and resultOffset equal to result.nextOffset. Join pages internally without separators. Wait for the last page before replying.';
+  if (result.incomplete)
+    return 'Tell the user this result is incomplete. Summarize only the available text. Check the original session on the laptop.';
+  return resultGuidance;
 }

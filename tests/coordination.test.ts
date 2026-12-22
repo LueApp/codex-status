@@ -2240,6 +2240,8 @@ test('Dot standalone New task uses one locally approved checkout, no coordinator
     assert.equal(result.turnStarted, true);
     assert.equal(result.state, 'ended');
     assert.equal(result.exitCode, 0);
+    assert.match(result.details, /short summary/i);
+    assert.equal(result.result.text, 'Fixture response');
     for (const value of [checkout, record.sessionId, record.id, key, prompt])
       assert.ok(!JSON.stringify(result).includes(value));
     assert.ok((await start({ prompt: 'Different task' })).error);
@@ -2735,6 +2737,25 @@ test('Dot standalone turn results, questions, notifications and per-turn permiss
       });
     configure('read-only');
     bridge = await open();
+    const { instructions } = (await rpc('initialize', { protocolVersion: '2025-11-25' })).result;
+    const { tools } = (await rpc('tools/list', {})).result;
+    const { events } = (await rpc('events/list', {})).result;
+    const guidance = [
+      instructions,
+      ...['get_session_status', 'get_project_request'].map(
+        (name) => tools.find((t: { name: string }) => t.name === name).description,
+      ),
+      ...['status.session_updated', 'status.request_updated'].map(
+        (name) => events.find((e: { name: string }) => e.name === name).description,
+      ),
+    ];
+    for (const message of guidance) {
+      assert.match(message, /by default.*short summary/i);
+      assert.match(message, /conclusion.*checks.*blockers.*token usage once.*next action/i);
+      assert.match(message, /full reply only when the user explicitly asks/i);
+      assert.doesNotMatch(message, /report the complete reply/i);
+    }
+    assert.match(instructions, /result\.nextOffset.*resultOffset.*internally/i);
     const sub = await rpc('events/subscribe', {
       name: 'status.session_updated',
       arguments: { project: grant.project },
@@ -2780,6 +2801,9 @@ test('Dot standalone turn results, questions, notifications and per-turn permiss
     const last = await page(middle.result.nextOffset);
     assert.equal(last.result.nextOffset, undefined);
     assert.equal(last.result.truncated, false);
+    for (const part of [read, middle])
+      assert.match(part.details, /resultOffset.*internally.*last page/i);
+    assert.match(last.details, /short summary.*full reply only/i);
     assert.equal(last.result.text, '🦀tail');
     assert.equal(last.turn, read.turn);
     assert.deepEqual(last.usage, read.usage);
@@ -2959,7 +2983,8 @@ test('Dot standalone legacy recovery requires the original completed turn and th
       { ...turn, items: [{ ...final(prefix + ' wrong item'), phase: 'commentary' }] },
     ]) {
       save(wrong);
-      const partial = (await status()).result;
+      const { result: partial, details } = await status();
+      assert.match(details, /incomplete.*only the available text/i);
       assert.equal(partial.text, prefix);
       assert.equal(partial.incomplete, true);
       assert.equal(partial.nextOffset, undefined);

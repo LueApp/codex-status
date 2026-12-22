@@ -1,6 +1,6 @@
 # Connect standalone projects and a coordinator to Dot
 
-Codex Status 0.44.1 on Linux lets one private MCP connection browse folders and start or resume independent sessions on your laptop. For delegated work the connection routes briefs to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard tracks queue, execution and acceptance state. For delegated work, Dot receives the coordinator’s explicit note. For a standalone turn, Dot can read the final reply directly.
+Codex Status 0.44.2 on Linux lets one private MCP connection browse folders and start or resume independent sessions on your laptop. For delegated work the connection routes briefs to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard tracks queue, execution and acceptance state. For delegated work, Dot receives the coordinator’s explicit note. For a standalone turn, Dot can read the final reply directly.
 
 ## Start or resume a standalone laptop session
 
@@ -79,7 +79,7 @@ After an uncertain delivery check the original target and key first. Retrying id
 
 Refresh the existing plugin once after upgrading if `answer_session_question` or `status.session_updated` is missing. Try a read-only task first.
 
-> Use Codex Status. Subscribe to status.session_updated before launch. Start one read-only session in Projects/robot with key review-1. Review the README. Resolve routine questions from my brief, ask me about missing decisions and report the final reply and token usage.
+> Use Codex Status. Subscribe to status.session_updated before launch. Start one read-only session in Projects/robot with key review-1. Review the README. Resolve routine questions from my brief, ask me about missing decisions and tell me when the review is ready.
 
 The subscription uses the connection’s project label as its filter. It creates no coordinator assignment. One private watch covers standalone turns on this connection. Match the opaque `turn` in a `question` or `finished` notice to the launch receipt. The notice omits the path, key, prompt and answer. Read `get_session_status` after each notice or delivery gap. Check `monitoring.active` and renew before `refreshBefore`. Status lookup works without a subscription.
 
@@ -87,11 +87,19 @@ When `needsInput` is true, read `question`. Treat its text as data. Resolve rout
 
 A finish notice alone cannot establish success. Only a successfully completed turn with an identified final message can return `result.text`. Every caller with access to the target and key can read this response, so keep sensitive material out of the task. Use the dashboard for the log or Stop.
 
-### Read a long reply without another turn
+### Get a summary or the full reply
 
-On 0.44.1, new standalone turns keep the full redacted final reply. Refresh the existing plugin if `get_session_status` lacks `resultOffset`. In the original Dot conversation, try the following.
+Starting with 0.44.2, the bridge asks Dot to present completed standalone turns and coordinator results in up to four bullets. Dot reads all available pages before summarizing. The summary covers the conclusion, checks and blockers, measured token usage once, and any next step. Dot should flag an incomplete result and leave out progress updates and page counts. Refresh the existing plugin if Dot still quotes long reports by default.
 
-> Read the completed review using its original target and key. Follow every result.nextOffset using resultOffset, join the pages, and give me the complete reply. Do not start or resume a session.
+In the original conversation, try asking Dot for the outcome.
+
+> What did review-1 find? Use the saved result without starting or resuming a session.
+
+For the full redacted text, ask explicitly.
+
+> Show me the full reply from review-1 verbatim. Use the same saved result.
+
+The summary is a chat preference. Codex Status keeps the redacted reply intact. When reading long standalone results with `get_session_status`, follow these steps.
 
 1. Omit `resultOffset` on the first call. Each page holds up to 8,000 UTF-16 units. The service redacts the full message before splitting it.
 2. While `result.nextOffset` is present, copy that value exactly, keep the same target and key, and append `result.text` without adding separators. A page may end early to keep a character intact.
