@@ -37,7 +37,10 @@ export function sessionSummary(
   redact: (text: string) => string,
 ): SavedSession {
   const preview = redact(userPrompt(typeof raw.preview === 'string' ? raw.preview : '', true));
-  const name = redact(userPrompt(typeof raw.name === 'string' ? raw.name : ''));
+  const originalName = typeof raw.name === 'string' ? raw.name : '';
+  const name = redact(userPrompt(originalName));
+  // Only attest a complete, unchanged name. A preview can also produce a plausible title.
+  const nativeName = name && name.length <= 500 && name === originalName.trim();
   const spawn = raw.source?.subAgent?.thread_spawn;
   const parent = raw.parentThreadId ?? spawn?.parent_thread_id;
   const nickname = raw.agentNickname ?? spawn?.agent_nickname;
@@ -56,6 +59,7 @@ export function sessionSummary(
   return sessionSchema.parse({
     id: raw.id,
     title: sessionTitle(name || subagent?.nickname || subagent?.path, preview),
+    ...(nativeName ? { titleSource: 'native' } : {}),
     preview: preview.slice(0, 1000),
     project: redact(
       basename(typeof raw.cwd === 'string' ? raw.cwd : '') || 'Unknown project',

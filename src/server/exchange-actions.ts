@@ -268,6 +268,7 @@ export class ExchangeActions {
     if (!keep) {
       session.preview = '';
       session.title = 'Untitled session';
+      delete session.titleSource;
     }
     const named = db
       .prepare('SELECT name FROM session_names WHERE collector=? AND id=?')

@@ -47,6 +47,14 @@ export const sessionArgs = {
   }),
   list_sessions: z.strictObject({
     target: sessionTarget,
+    query: z
+      .string()
+      .max(100)
+      .regex(/^[^\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]+$/u)
+      .trim()
+      .min(1)
+      .optional()
+      .describe('Literal, case-insensitive text in a visible session title within this target.'),
     offset: z.int().nonnegative().optional(),
   }),
   start_session: z.strictObject(turn),

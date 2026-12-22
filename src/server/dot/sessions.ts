@@ -155,15 +155,22 @@ function candidates(db: DatabaseSync, collector: string, machine: string, target
     .prepare(
       `
     WITH latest AS (
-      SELECT json_extract(json,'$.sessionId') AS thread,max(rowid) AS last
+      SELECT json_extract(json,'$.sessionId') AS thread,max(rowid) AS last,
+        min(CASE WHEN json_extract(json,'$.mode')='new' AND json_extract(json,'$.cwd')=?
+            AND json_extract(json,'$.coordination') IS NULL THEN json_extract(json,'$.createdAt') END) AS started
       FROM executions WHERE json_extract(json,'$.sessionId') IS NOT NULL GROUP BY thread
     ), local AS (
       SELECT id AS thread, json AS saved FROM sessions WHERE collector=?
     ), all_threads AS (SELECT thread FROM local UNION SELECT thread FROM latest)
     SELECT t.thread, max(coalesce(json_extract(s.saved,'$.updatedAt'),''),
-       coalesce(json_extract(e.json,'$.createdAt'),'')) AS updated
+       coalesce(json_extract(e.json,'$.createdAt'),'')) AS updated,
+       coalesce(n.name, CASE WHEN json_extract(s.saved,'$.titleSource')='native'
+         THEN json_extract(s.saved,'$.title') END) AS name,
+       coalesce(nullif(json_extract(s.saved,'$.createdAt'),'1970-01-01T00:00:00.000Z'),l.started) AS created,
+       json_extract(e.json,'$.status') AS state
     FROM all_threads t LEFT JOIN local s USING(thread)
     LEFT JOIN latest l USING(thread) LEFT JOIN executions e ON e.rowid=l.last
+    LEFT JOIN session_names n ON n.collector=? AND n.id=t.thread
     WHERE (s.thread IS NULL OR (json_extract(s.saved,'$.machine')=?
         AND json_extract(s.saved,'$.cwd')=? AND json_extract(s.saved,'$.archived')=0
         AND json_extract(s.saved,'$.subagent') IS NULL))
@@ -171,12 +178,52 @@ function candidates(db: DatabaseSync, collector: string, machine: string, target
       AND NOT EXISTS (SELECT 1 FROM coord_members m WHERE m.thread=t.thread AND m.hash IS NOT NULL)
     ORDER BY updated DESC,t.thread`,
     )
-    .all(collector, machine, target.cwd, target.cwd);
-  return rows.flatMap(({ thread, updated }) =>
+    .all(target.cwd, collector, collector, machine, target.cwd, target.cwd);
+  return rows.flatMap(({ thread, updated, name, created, state }) =>
     typeof thread === 'string' && z.uuid().safeParse(thread).success
-      ? [{ thread, session: sessionRef(target, thread), updatedAt: updated }]
+      ? [{ thread, session: sessionRef(target, thread), updatedAt: updated, name, created, state }]
       : [],
   );
+}
+
+// Fork labels can copy a prompt-derived task title into session_names. Also
+// withhold private renames rather than falling back to a superseded name.
+function visibleTitle(name: unknown, redact: (text: string) => string) {
+  if (typeof name !== 'string' || !name.trim() || name.trim().startsWith('Fork · ')) return;
+  if (
+    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>\\]|[^\s@]+@[^\s@]+/u.test(name) ||
+    /[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}|\b[a-f0-9]{32,}\b/i.test(name) ||
+    privateText(name, redact)
+  )
+    return;
+  // Screen the whole name before limiting it. Search exactly what Dot can see.
+  const chars = Array.from(name.trim().replace(/\s+/gu, ' '));
+  return chars.length > 100 ? chars.slice(0, 99).join('') + '…' : chars.join('');
+}
+
+const executionState = z.enum(['starting', 'running', 'ended', 'failed', 'stopped', 'unknown']);
+const timestamp = z.iso.datetime();
+const topic = (text: string) => text.normalize().toLowerCase().replace(/\s+/gu, ' ');
+
+function sessionPage(rows: ReturnType<typeof candidates>, query?: string, offset = 0) {
+  const redact = configuredRedactor();
+  const search = query && topic(query);
+  const sessions = [];
+  let matched = 0;
+  for (const row of rows) {
+    const title = visibleTitle(row.name, redact);
+    if (search && (!title || !topic(title).includes(search))) continue;
+    if (matched++ < offset) continue;
+    if (sessions.length === 20) return { sessions, nextOffset: offset + 20 };
+    sessions.push({
+      session: row.session,
+      updatedAt: row.updatedAt,
+      title,
+      createdAt: timestamp.safeParse(row.created).data,
+      state: executionState.safeParse(row.state).data,
+    });
+  }
+  return { sessions };
 }
 
 export async function laptopSession(
@@ -239,15 +286,10 @@ export async function laptopSession(
     );
   const saved = () => candidates(db, collectorId, machine, target);
   if (input.op === 'list_sessions') {
-    const offset = input.offset ?? 0;
-    const rows = saved();
     return {
       machine,
       target: target.name,
-      sessions: rows
-        .slice(offset, offset + 20)
-        .map(({ session, updatedAt }) => ({ session, updatedAt })),
-      nextOffset: rows.length > offset + 20 ? offset + 20 : undefined,
+      ...sessionPage(saved(), input.query, input.offset),
     };
   }
   const { key } = input;

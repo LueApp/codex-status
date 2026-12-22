@@ -1,6 +1,6 @@
 # Connect standalone projects and a coordinator to Dot
 
-Codex Status 0.44.2 on Linux lets one private MCP connection browse folders and start or resume independent sessions on your laptop. For delegated work the connection routes briefs to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard tracks queue, execution and acceptance state. For delegated work, Dot receives the coordinator’s explicit note. For a standalone turn, Dot can read the final reply directly.
+Codex Status 0.45.0 on Linux lets one private MCP connection browse folders and start or resume independent sessions on your laptop. For delegated work the connection routes briefs to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard tracks queue, execution and acceptance state. For delegated work, Dot receives the coordinator’s explicit note. For a standalone turn, Dot can read the final reply directly.
 
 ## Start or resume a standalone laptop session
 
@@ -57,7 +57,13 @@ Try this in Dot after setup.
 
 > List session targets. Start one independent read-only session on example with key review-1. Review the current diff and explain the risks. Check the launch using the same key. Do not submit a project assignment.
 
-Then ask Dot to continue.
+To find a session by topic on 0.45.0, refresh the plugin if `list_sessions` lacks `query`. For example, ask Dot to find a session before continuing it.
+
+> Find the session about Dot integration in my codex-status folder. If several match, show their names and dates so I can choose.
+
+Anyone on the private connection can see eligible dashboard renames and explicit native names within the selected folder. Native names appear after the upgraded collector scans the folder. Prompt previews, automatic fork labels and names flagged as sensitive stay private. Older or unnamed entries may have only dates and a reference. Rename a session in Codex Status to give it a searchable name.
+
+To continue by a known task key, ask Dot to use the saved session.
 
 > Resume the same session from review-1 in example with key review-2 and read-only permission. Explain the first finding in more detail.
 
@@ -65,7 +71,7 @@ Then ask Dot to continue.
 | --- | --- |
 | `list_session_targets` | Takes no arguments. Check the live service, named targets and `browse` availability. |
 | `list_session_folders` | Omit `path` for the root or pass a relative path or an absolute path under it. Pass `nextOffset` as `offset` for the next 50 folders. A scan stops after 1,000 entries. If `truncated` is true, use a known path directly. Copy the selected folder’s exact `target` for the other tools. |
-| `list_sessions` | Supply `target`. Returns opaque references and last update times for saved or recently launched independent sessions. Use `nextOffset` as `offset` to page. Archived sessions, subagents and currently enrolled participants are excluded. Ask for clarification if the session is ambiguous. |
+| `list_sessions` | Supply one exact `target` and optionally `query` (1–100 characters, literal case-insensitive substring of the visible title). Results keep `session` and `updatedAt` and may include `title`, `createdAt` and `state` of the latest recorded execution. Filtering precedes pagination. Keep the target and query and pass `nextOffset` as `offset`. Archived sessions, subagents and enrolled participants remain excluded. Ask the user to choose if ambiguous. |
 | `start_session` | Supply `target`, a fresh `key`, `prompt` and optional `permission`. A new task appears in Overview with the target name and key. |
 | `resume_session` | Supply the same fields with a fresh key and the exact `session` reference from a status or list response. Busy sessions and changed directories can prevent launch. |
 | `get_session_status` | Supply the original `target` and `key`. A reservation can be `starting` before a turn begins. Check `turnStarted`, `state`, `needsInput`, `question`, `result`, `usage` and `exitCode`. To continue a long reply, copy `result.nextOffset` into the next call’s `resultOffset`. |

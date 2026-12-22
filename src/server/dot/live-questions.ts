@@ -56,9 +56,9 @@ const credential =
 const location = /(?:^|[\s"'`(:=])(?:~?\/|[a-z]:\\)|:\/\//i;
 const operatorAction =
   /\b(?:permissions?|full[ -]access|unsandboxed|sudo|bypass|disable (?:the )?sandbox|approv(?:e|al)|purchas(?:e|es)|payments?|deploy(?:ment)?|publish|delete|erase|overwrite|force[ -]push)\b/i;
-export function privateText(text: string) {
+export function privateText(text: string, redact = configuredRedactor()) {
   return (
-    configuredRedactor()(text) !== text ||
+    redact(text) !== text ||
     credential.test(text) ||
     location.test(text) ||
     operatorAction.test(text)

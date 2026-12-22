@@ -47,6 +47,8 @@ export type WorkerActivity = z.infer<typeof workerActivitySchema>;
 export const sessionSchema = z.object({
   id: sessionIdSchema,
   title: z.string().max(500),
+  // Missing on older scans and when the dashboard derived the title from a prompt.
+  titleSource: z.literal('native').optional(),
   preview: z.string().max(1000),
   project: z.string().max(500),
   cwd: z.string().max(4000).nullable().optional(),
