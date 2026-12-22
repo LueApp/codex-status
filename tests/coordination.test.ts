@@ -56,7 +56,7 @@ function invoke(helper: string, args: string[], stdin = '', cwd = tmpdir()) {
     child.stdin.end(stdin);
   });
 }
-async function fixture(capacity: number, count: number) {
+async function fixture(capacity: number, count: number, workers = 1) {
   const dir = mkdtempSync(join(tmpdir(), 'coordination-')),
     bin = join(dir, 'bin');
   mkdirSync(bin);
@@ -138,7 +138,7 @@ async function fixture(capacity: number, count: number) {
   }
   const participants = ids.map((thread, i) => ({
     thread,
-    role: i === 0 ? 'coordinator' : i === 1 ? 'worker' : 'integration',
+    role: i === 0 ? 'coordinator' : i <= workers ? 'worker' : 'integration',
   }));
   const catalog = await server.app.inject({ url: '/api/coordination/candidates', headers });
   assert.equal(catalog.statusCode, 200, catalog.body);
@@ -3363,19 +3363,7 @@ test('Upgraded Dot dashboards and result replay tolerate plain-text assignments'
   }
 });
 
-test('Dot live decisions go to the coordinator first, then back to the exact waiting turn', async () => {
-  const f = await fixture(3, 2);
-  const { grant, paths, key } = dotSetup(f);
-  const { policyFile, policyScope } = await import('../src/server/dot/assignments.js');
-  writeFileSync(policyFile(paths.spool), policyScope(grant), { mode: 0o600 });
-  const observed: any[] = [];
-  const bridge = await openBridge(paths, grant, key, async (_, packet) => {
-    const data = JSON.parse(packet.body);
-    if (data.type === 'verification')
-      return { status: 200, body: JSON.stringify({ challenge: data.challenge }) };
-    observed.push(data);
-    return { status: 200, body: '' };
-  });
+function decisionClient(bridge: Awaited<ReturnType<typeof openBridge>>) {
   async function rpc(method: string, params: object) {
     const res = await fetch(bridge.address + '/mcp', {
       method: 'POST',
@@ -3391,6 +3379,23 @@ test('Dot live decisions go to the coordinator first, then back to the exact wai
     const r = await rpc('tools/call', { name, arguments: args });
     return r.error ? r : JSON.parse(r.result.content[0].text);
   }
+  return { rpc, call };
+}
+
+test('Dot live decisions go to the coordinator first, then back to the exact waiting turn', async () => {
+  const f = await fixture(3, 2);
+  const { grant, paths, key } = dotSetup(f);
+  const { policyFile, policyScope } = await import('../src/server/dot/assignments.js');
+  writeFileSync(policyFile(paths.spool), policyScope(grant), { mode: 0o600 });
+  const observed: any[] = [];
+  const bridge = await openBridge(paths, grant, key, async (_, packet) => {
+    const data = JSON.parse(packet.body);
+    if (data.type === 'verification')
+      return { status: 200, body: JSON.stringify({ challenge: data.challenge }) };
+    observed.push(data);
+    return { status: 200, body: '' };
+  });
+  const { rpc, call } = decisionClient(bridge);
   const request = 'LIVE';
   const read = (key = request) => call('get_project_request', { key });
   const answer = (decision: string, answers: object[], key = request) =>
@@ -3431,6 +3436,10 @@ test('Dot live decisions go to the coordinator first, then back to the exact wai
     assert.equal(live.length, 1);
     const local = JSON.parse(String(live[0].payload)).liveQuestion;
     assert.ok((await answer(local, [{ option: 1 }])).error);
+    const [direct] = (await read()).decisionHistory;
+    assert.equal(direct.via, 'coordinator');
+    assert.equal(direct.decision, local);
+    assert.equal(direct.reportedRespondent, null);
     await assign('FORWARD', 'ASK_NATIVE');
     await until(() => notices().length === 1, 'lead escalated');
     assert.deepEqual((await call('get_project_status')).liveQuestionKeys, [request]);
@@ -3470,6 +3479,11 @@ test('Dot live decisions go to the coordinator first, then back to the exact wai
     await f.manage('resume');
     const receipts = await Promise.all([answer(decision, answers), answer(decision, answers)]);
     assert.equal(receipts.filter((v) => v.answered).length, 1);
+    const recorded = receipts.find((v) => v.answered).receipt;
+    assert.equal(recorded.via, 'dot');
+    assert.equal(recorded.reportedRespondent, null);
+    assert.equal(recorded.session, q.session);
+    assert.deepEqual((await read()).decisionHistory, [recorded, direct]);
     await until(() => f.event('FORWARD')?.state === 'ended', 'same worker resumed');
     assert.equal((await read()).liveQuestions, undefined);
     assert.ok((await answer(decision, answers)).error);
@@ -3484,6 +3498,161 @@ test('Dot live decisions go to the coordinator first, then back to the exact wai
     assert.ok((await answer(own.decision, answers)).error);
     assert.ok((await answer(own.decision, answers, lead)).answered);
     await until(() => f.event(lead, 1, 'dot')?.state === 'ended', 'lead resumed');
+    const history = (await read(lead)).decisionHistory;
+    assert.equal(history.length, 1);
+    assert.equal(history[0].role, 'coordinator');
+    assert.equal(history[0].decision, own.decision);
+    assert.deepEqual((await read()).decisionHistory, [recorded, direct]);
+  } finally {
+    await bridge.close();
+    await f.close();
+  }
+});
+
+test('Dot concurrent worker decisions retain distinct respondents across restart and grant changes', async () => {
+  const f = await fixture(3, 3, 2);
+  const { paths, key, grant, state } = dotSetup(f);
+  const { policyFile, policyScope } = await import('../src/server/dot/assignments.js');
+  writeFileSync(policyFile(paths.spool), policyScope(grant), { mode: 0o600 });
+  const open = () =>
+    openBridge(paths, grant, key, async () => {
+      throw Error('Unexpected callback');
+    });
+  let bridge = await open();
+  const request = 'MULTI';
+  const board = async () =>
+    (
+      await f.server.app.inject({ url: '/api/coordination?dot=' + grant.group, headers: f.headers })
+    ).json().dot;
+  try {
+    const { rpc, call } = decisionClient(bridge);
+    const tools = (await rpc('tools/list', {})).result.tools;
+    const schema = tools.find((t: any) => t.name === 'answer_project_question').inputSchema;
+    assert.deepEqual(schema.properties.respondent.enum, ['dot', 'user']);
+    assert.ok(!schema.required.includes('respondent'));
+    const read = () => call('get_project_request', { key: request });
+    await call('submit_project_task', {
+      key: request,
+      brief: 'Exercise two independent questions.',
+    });
+    await until(() => f.event(request, 1, 'dot')?.state === 'ended', 'request launched once');
+    await f.manage('pause');
+    for (const [i, task] of ['RED', 'GREEN'].entries()) {
+      const member = f.member(f.ids[i + 1]);
+      assert.equal(member.role, 'worker');
+      await f.call(f.A, ['submit', member.thread, task, '1'], 'ASK_NATIVE_' + task);
+      await f.call(f.A, ['dot-result', request, 'delegated', task, '1'], 'Assigned');
+    }
+    await f.manage('resume');
+    await until(
+      () => f.events().filter((m) => m.kind === 'dot-live' && m.state === 'recorded').length === 2,
+      'two simultaneous escalations',
+    );
+    const initial = await read();
+    assert.equal(initial.liveQuestions.length, 2);
+    const [red, green] = ['RED', 'GREEN'].map((task) =>
+      initial.liveQuestions.find((q: any) => q.task === task),
+    );
+    assert.notEqual(red.decision, green.decision);
+    assert.notEqual(red.session, green.session);
+    const workers = (await board()).workers;
+    for (const live of [red, green]) {
+      assert.equal(live.session, workers.find((w: any) => w.task === live.task).session);
+      assert.equal(f.rec(String(f.event(live.task)!.execution))?.status, 'running');
+    }
+    const answer = (
+      decision: string,
+      respondent: string,
+      option: number,
+      text: string,
+      extra = {},
+    ) =>
+      call('answer_project_question', {
+        key: request,
+        decision,
+        respondent,
+        answers: [{ option }, { text }],
+        ...extra,
+      });
+    assert.ok((await answer(red.decision, 'coordinator', 1, 'red trace')).error);
+    assert.ok((await answer(red.decision, 'user', 1, 'red trace', { via: 'dashboard' })).error);
+    assert.deepEqual((await read()).decisionHistory, []);
+    // Reply to GREEN first and replay it with a conflicting attribution.
+    const first = await answer(green.decision, 'user', 0, 'green trace');
+    assert.ok(first.answered);
+    assert.ok((await answer(green.decision, 'dot', 0, 'green trace')).error);
+    const middle = await read();
+    assert.deepEqual(middle.liveQuestions, [red]);
+    assert.deepEqual(middle.decisionHistory, [first.receipt]);
+    const second = await answer(red.decision, 'dot', 1, 'red trace');
+    assert.ok(second.answered);
+    for (const task of ['RED', 'GREEN']) {
+      await until(() => f.event(task)?.state === 'ended', task + ' received its own answer');
+      assert.equal(f.rec(String(f.event(task)!.execution))?.exitCode, 0);
+    }
+    assert.equal(f.events().filter((m) => m.kind === 'assignment').length, 2);
+    assert.equal(f.events().filter((m) => m.kind === 'dot').length, 1);
+    const history = [second.receipt, first.receipt];
+    for (const [i, q] of [red, green].entries()) {
+      assert.deepEqual(history[i], {
+        key: request,
+        task: q.task,
+        role: 'worker',
+        session: q.session,
+        revision: 1,
+        decision: q.decision,
+        via: 'dot',
+        reportedRespondent: i ? 'user' : 'dot',
+        answeredAt: history[i].answeredAt,
+      });
+      assert.ok(Number.isSafeInteger(history[i].answeredAt));
+    }
+    const saved = f.server.store.db.prepare('SELECT * FROM coord_dot_answers').all();
+    assert.equal(saved.length, 2);
+    for (const value of [
+      ...f.ids,
+      'red trace',
+      'green trace',
+      'Which format?',
+      'token',
+      paths.spool,
+    ])
+      assert.ok(!JSON.stringify(saved).includes(value));
+    assert.deepEqual((await board()).decisionHistory, history);
+    assert.deepEqual((await f.call(f.A, ['dot-context', request])).decisionHistory, history);
+    await f.call(f.A, ['dot-result', request, 'completed'], 'Both resumed.');
+    await until(
+      () => f.events().every((m) => !['starting', 'running', 'queued'].includes(String(m.state))),
+      'coordinator idle',
+    );
+    await bridge.close();
+    await f.restart();
+    bridge = await open();
+    const recovered = await decisionClient(bridge).call('get_project_request', { key: request });
+    assert.equal(recovered.liveQuestions, undefined);
+    assert.deepEqual(recovered.decisionHistory, history);
+    assert.equal(recovered.result.status, 'completed');
+    if (process.env.CODEX_STATUS_DOT_BROWSER === '1') {
+      const { chromium, expect } = await import('@playwright/test');
+      const browser = await chromium.launch({ headless: true });
+      try {
+        const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+        await page.goto(f.port);
+        await page.getByLabel('Dashboard password').fill(f.config.viewerPassword);
+        await page.getByRole('button', { name: 'Open dashboard' }).click();
+        const card = page.getByRole('region', { name: 'Dot · ' + grant.project });
+        await card.getByRole('button', { name: 'View requests' }).click();
+        await expect(card.getByText('Recent live answers')).toBeVisible();
+        await expect(card.getByText(/RED · r1 · Dot \(self-reported\)/)).toBeVisible();
+        await card.getByText(/GREEN · r1 · User \(reported by Dot\)/).click();
+        await expect(card.getByText(green.decision)).toBeVisible();
+        assert.ok(await card.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+      } finally {
+        await browser.close();
+      }
+    }
+    writeFileSync(join(state, 'grant.json'), JSON.stringify({ ...grant, id: randomUUID() }));
+    assert.deepEqual((await board()).decisionHistory, []);
   } finally {
     await bridge.close();
     await f.close();
@@ -3569,6 +3738,10 @@ test('Dot live decisions retain dashboard priority when capacity is full and kee
       'queued review retired',
     );
     assert.equal(reviews()[0].execution, null);
+    const [receipt] = (await request('request')).json().decisionHistory;
+    assert.equal(receipt.via, 'dashboard');
+    assert.equal(receipt.decision, decision);
+    assert.equal(receipt.reportedRespondent, null);
     await assert.rejects(
       f.call(f.A, ['resolve-question', decision], JSON.stringify(answers)),
       /closed/,
@@ -3581,6 +3754,7 @@ test('Dot live decisions retain dashboard priority when capacity is full and kee
     assert.equal(reviews().length, 1);
     assert.equal(alerts().length, 1);
     await f.stop(sensitive.executionId);
+    assert.deepEqual((await request('request')).json().decisionHistory, [receipt]);
   } finally {
     spool.close();
     await f.close();

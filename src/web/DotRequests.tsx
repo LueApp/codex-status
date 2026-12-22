@@ -1,5 +1,10 @@
 import { useId, useState } from 'react';
-import type { DotOverview, DotReview, SessionPermission } from '../shared/coordination.js';
+import type {
+  DecisionReceipt,
+  DotOverview,
+  DotReview,
+  SessionPermission,
+} from '../shared/coordination.js';
 import { StopButton } from './StopButton.js';
 import { useApiClient } from './ApiContext.js';
 import { useCoordinationRead } from './useCoordinationRead.js';
@@ -27,6 +32,14 @@ const stateLabels: Record<string, string> = {
 };
 function label(status: string) {
   return stateLabels[status] ?? status.charAt(0).toUpperCase() + status.slice(1);
+}
+
+function respondentLabel(answer: DecisionReceipt) {
+  if (answer.via === 'coordinator') return 'Coordinator';
+  if (answer.via === 'dashboard') return 'Dashboard operator';
+  if (answer.reportedRespondent === 'user') return 'User (reported by Dot)';
+  if (answer.reportedRespondent === 'dot') return 'Dot (self-reported)';
+  return 'Via Dot · respondent unspecified';
 }
 
 export function DotOverviewCard({
@@ -325,6 +338,27 @@ export function DotRequests({
                 </p>
               )}
               {item.decision && <p>{item.decision}</p>}
+            </details>
+          ))}
+        </div>
+      )}
+      {!!dot.decisionHistory?.length && (
+        <div className="dot-results">
+          <h4>Recent live answers</h4>
+          {dot.decisionHistory.map((answer) => (
+            <details key={answer.decision}>
+              <summary>
+                <bdi>{answer.task}</bdi> · r{answer.revision} · {respondentLabel(answer)}{' '}
+                <time dateTime={new Date(answer.answeredAt).toISOString()}>
+                  {new Date(answer.answeredAt).toLocaleString()}
+                </time>
+              </summary>
+              <p>
+                Request <bdi>{answer.key}</bdi> · Asked by {label(answer.role)}{' '}
+                {answer.session.slice(-6)}
+                <br />
+                Decision <code>{answer.decision}</code>
+              </p>
             </details>
           ))}
         </div>

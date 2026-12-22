@@ -86,7 +86,10 @@ if (args[0] === 'app-server') {
     if (request.id === undefined) return;
     if (request.id === 'live-decision' && !request.method) {
       const a = request.result?.answers;
-      const ok = a.format?.answers?.[0] === 'JSON' && a.case?.answers?.[0] === 'red trace';
+      const green = activePrompt.startsWith('ASK_NATIVE_GREEN');
+      const ok =
+        a.format?.answers?.[0] === (green ? 'CSV' : 'JSON') &&
+        a.case?.answers?.[0] === (green ? 'green trace' : 'red trace');
       send({
         method: 'turn/completed',
         params: { threadId, turn: { id: activeTurn, status: ok ? 'completed' : 'failed' } },
@@ -420,8 +423,14 @@ if (args[0] === 'app-server') {
             prompt.startsWith('Review these worker returns.') &&
             prompt.includes('"dotRequests"')
           ) {
-            const message = JSON.parse(prompt.split('\n')[1]);
-            if (message.body?.liveQuestion && ['AUTO-DECIDE', 'FORWARD'].includes(message.task)) {
+            for (const line of prompt.split('\n').slice(1)) {
+              if (!line.startsWith('{"seq":')) continue;
+              const message = JSON.parse(line);
+              if (
+                !message.body?.liveQuestion ||
+                !['AUTO-DECIDE', 'FORWARD', 'RED', 'GREEN'].includes(message.task)
+              )
+                continue;
               const { decision } = message.body.liveQuestion;
               const reply =
                 message.task === 'AUTO-DECIDE'
@@ -429,6 +438,7 @@ if (args[0] === 'app-server') {
                   : useTool('escalate_question', { decision });
               if (reply.isError) throw Error('Unable to route worker question');
             }
+            const message = JSON.parse(prompt.split('\n')[1]);
             if (message.task === 'DOT-EDIT') {
               helper(['accept', message.task, '1'], '');
               helper(

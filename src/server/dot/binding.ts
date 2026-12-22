@@ -4,7 +4,12 @@ import { lstatSync, readFileSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { profileSchema, profileRef, permissionTarget } from '../../shared/coordination.js';
+import {
+  dotRespondent,
+  profileSchema,
+  profileRef,
+  permissionTarget,
+} from '../../shared/coordination.js';
 import { physicalDirectory, writerRoot } from '../coordination-workspace.js';
 
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -48,6 +53,7 @@ export const dotInput = z.discriminatedUnion('op', [
     key: profileRef,
     decision: decisionRef,
     answers: decisionAnswers,
+    respondent: dotRespondent.optional(),
   }),
   z.strictObject({ op: z.literal('request'), project: profileRef, key: profileRef }),
   z.strictObject({ op: z.literal('check'), project: profileRef }),

@@ -175,6 +175,20 @@ export interface DotOverview {
   stops?: number;
   latest?: { key: string; status: string };
 }
+// The service authenticates the channel. Only Dot can tell whether it
+// made a choice itself or relayed an explicit reply in its conversation.
+export const dotRespondent = z.enum(['dot', 'user']);
+export interface DecisionReceipt {
+  key: string;
+  decision: string;
+  task: string;
+  revision: number;
+  role: string;
+  session: string;
+  via: 'coordinator' | 'dot' | 'dashboard';
+  reportedRespondent: z.infer<typeof dotRespondent> | null;
+  answeredAt: number;
+}
 export interface GroupView {
   dot?: {
     project?: string;
@@ -207,6 +221,7 @@ export interface GroupView {
       eta?: string;
     }[];
     results?: { seq: number; key: string; status: string; text: string; at: number }[];
+    decisionHistory?: DecisionReceipt[];
   };
   groups?: { id: string; coordinator: string; title: string }[];
   profiles?: {

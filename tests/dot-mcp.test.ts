@@ -462,15 +462,18 @@ test('Result watches refresh, expire without sending, and recover only for the s
         : undefined,
   } as unknown as StatusSource;
   const delivered: string[] = [];
+  const challenges: string[] = [];
   const open = () =>
     new Events(
       source,
       join(f.dir, 'results.sqlite'),
       'issuer',
-      async (_, packet) => {
+      async (receiver, packet) => {
         const data = JSON.parse(packet.body);
-        if (data.type === 'verification')
+        if (data.type === 'verification') {
+          challenges.push(receiver.href);
           return { status: 200, body: JSON.stringify({ challenge: data.challenge }) };
+        }
         delivered.push(data.eventId);
         return { status: 200, body: '' };
       },
@@ -488,6 +491,22 @@ test('Result watches refresh, expire without sending, and recover only for the s
   const fresh = await watch.subscribe(sub);
   assert.equal(fresh.id, e.id);
   clock += 2000;
+  // Model a new callback arriving after a service restart.
+  // The original lease is still valid and a failed replacement must not extend it.
+  watch.close();
+  watch = open();
+  const changed = {
+    ...sub,
+    delivery: { ...sub.delivery, url: 'https://test.chatgpt.com/different', secret: secret() },
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await assert.rejects(watch.subscribe(changed), {
+      code: -32602,
+      message: 'Stop the existing subscription first',
+    });
+    assert.deepEqual(watch.monitoring(), { active: true, refreshBefore: fresh.refreshBefore });
+  }
+  assert.deepEqual(challenges, [sub.delivery.url]);
   await watch.tick();
   assert.equal(delivered.length, 1);
   clock += 10000;
@@ -504,11 +523,8 @@ test('Result watches refresh, expire without sending, and recover only for the s
   clock += 20000;
   tail++;
   await watch.tick();
-  const changed = {
-    ...sub,
-    delivery: { ...sub.delivery, url: 'https://test.chatgpt.com/different' },
-  };
   await watch.subscribe(changed);
+  assert.equal(challenges.at(-1), changed.delivery.url);
   await watch.tick();
   assert.equal(delivered.length, 2);
   clock += 20000;

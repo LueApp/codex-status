@@ -614,7 +614,8 @@ export async function buildApp(config: AppConfig) {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const submission = questionAnswer.parse(req.body);
     try {
-      await executions.answer(id, submission);
+      if (coordination) await coordination.dashboardAnswer(id, submission);
+      else await executions.answer(id, submission);
       return { answered: true };
     } catch (error) {
       return reply.code(409).send({ error: (error as Error).message });

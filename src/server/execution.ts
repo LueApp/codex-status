@@ -108,31 +108,41 @@ export class Executions {
     }
     return pending;
   }
-  async answer(id: string, submission: QuestionAnswer) {
+  async answer(id: string, submission: QuestionAnswer, confirmed?: () => void) {
     const entry = this.controls.get(id);
     const question = entry?.questions.get(submission.token);
     if (!entry || entry.record.stopRequested || !question || question.finish)
       throw new Error('This question is no longer available to answer.');
     if (!answerValues(question.prompt.questions, submission))
       throw new Error('Provide a valid answer to each question.');
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(
-          () => reject(new Error('The collector did not confirm the answer.')),
-          10000,
-        );
-        question.finish = (accepted) => {
-          clearTimeout(timer);
-          if (accepted) resolve();
-          else reject(new Error('This question is no longer available to answer.'));
-        };
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        // The collector correlates replies by question token. Keep a tracked
+        // submission reserved so a late acknowledgement cannot credit a retry.
+        if (!confirmed && question.finish === finish) delete question.finish;
+        reject(new Error('The collector did not confirm the answer.'));
+      }, 10000);
+      const finish = (accepted: boolean) => {
+        if (question.finish !== finish) return;
+        clearTimeout(timer);
+        delete question.finish;
+        if (!accepted) return reject(new Error('This question is no longer available to answer.'));
+        try {
+          confirmed?.();
+          resolve();
+        } catch {
+          reject(new Error('Answer received but the decision receipt could not be saved.'));
+        }
+      };
+      question.finish = finish;
+      try {
         entry.child.send({ type: 'answer', submission }, (error) => {
-          if (error) question.finish?.(false);
+          if (error) finish(false);
         });
-      });
-    } finally {
-      delete question.finish;
-    }
+      } catch {
+        finish(false);
+      }
+    });
   }
   async stop(id: string) {
     const entry = this.controls.get(id);

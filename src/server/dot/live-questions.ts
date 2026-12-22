@@ -1,12 +1,15 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { AgentCommand, MessageInfo } from '../../shared/coordination.js';
+import type { AgentCommand, DecisionReceipt, MessageInfo } from '../../shared/coordination.js';
 import { answerValues, type QuestionAnswer, type QuestionControl } from '../../shared/questions.js';
 import { configuredRedactor } from '../../collector/redact.js';
 import type { Executions } from '../execution.js';
-import { digest, DotError, type Grant } from './binding.js';
+import { digest, DotError, type DotInput, type Grant } from './binding.js';
 import type { DotInbox } from './inbox.js';
+import { sessionReference } from './permissions.js';
 
 type Live = {
+  request: number;
+  session: string;
   decision: string;
   key: string;
   role: string;
@@ -23,11 +26,12 @@ type Review = Extract<AgentCommand, { op: 'resolve-question' | 'escalate-questio
 // Keep the runner's token on this machine. Decision IDs have no authority on
 // their own, and a replacement prompt in the same turn has a different ID.
 function view(q: Live) {
-  const { decision, key, task, role, revision, prompt } = q;
+  const { decision, key, task, role, session, revision, prompt } = q;
   return {
     decision,
     key,
     role,
+    session,
     task,
     revision,
     blocking: prompt.blocking,
@@ -113,20 +117,34 @@ export class LiveQuestions {
       )
         continue;
       const role = record.coordination!.role;
-      if (
-        !this.db
-          .prepare(
-            'SELECT 1 FROM coord_members WHERE gid=? AND thread=? AND role=? AND hash IS NOT NULL',
-          )
-          .get(group, record.sessionId, role)
-      )
-        continue;
+      const member = this.db
+        .prepare(
+          'SELECT profile FROM coord_members WHERE gid=? AND thread=? AND role=? AND hash IS NOT NULL',
+        )
+        .get(group, record.sessionId, role);
+      if (!member) continue;
       const keys = rows.map((r) => this.requestKey(b, r));
       const key = keys[0];
-      if (!key || keys.some((k) => k !== key) || !this.dot.openForDecisions(b, key)) continue;
+      if (!key || keys.some((k) => k !== key)) continue;
+      const request = this.dot.decisionRequest(b, key);
+      if (!request) continue;
+      const session = sessionReference(b, {
+        thread: record.sessionId,
+        role,
+        profile: String(member.profile),
+      });
       const decision =
         'q-' + digest(JSON.stringify([b.id, key, record.id, prompt.token])).slice(0, 32);
-      items.push({ decision, key, role, task: head.task, revision: head.revision, prompt });
+      items.push({
+        request,
+        session,
+        decision,
+        key,
+        role,
+        task: head.task,
+        revision: head.revision,
+        prompt,
+      });
     }
     return items;
   }
@@ -159,7 +177,7 @@ export class LiveQuestions {
     const key = (operator ? 'operator:' : 'ask:') + q.decision;
     const text = operator
       ? 'A live question still needs review. Check Input requested in Codex Status.'
-      : 'Live decision pending. Read liveQuestions with get_project_request now. Use the brief and prior decisions first. Ask the user only if needed. Reply with answer_project_question, never a new assignment. Ignore expired questions.';
+      : 'Live decision pending. Read liveQuestions with get_project_request now. Use the brief and prior decisions first. Ask the user only if needed. Reply with answer_project_question, never a new assignment. If supported, set respondent to dot for your choice or user for a direct reply. Ignore expired questions.';
     const result = this.db
       .prepare(
         `INSERT INTO coord_messages(gid,key,kind,task,revision,sender,recipient,returnTo,payload,state,enqueued)
@@ -255,26 +273,65 @@ export class LiveQuestions {
       this.notify(group, q);
       return { decision: q.decision, escalated: true };
     }
-    return this.send(q, cmd.answers);
+    return this.send(q, cmd.answers, 'coordinator');
   }
-  answer(group: string, key: string, decision: string, answers: QuestionAnswer['answers']) {
+  answer(
+    group: string,
+    { key, decision, answers, respondent }: Extract<DotInput, { op: 'answer' }>,
+  ) {
     const q = this.current(group).find((v) => v.key === key && v.decision === decision);
     if (!q || !this.sent(group, q))
       throw new DotError('Question unavailable. Read the original request again.');
-    return this.send(q, answers);
+    return this.send(q, answers, 'dot', respondent);
   }
-  private async send(q: Live, answers: QuestionAnswer['answers']) {
+  // Keep the dashboard usable for unrelated and sensitive prompts. Only a
+  // currently shareable, unambiguous Dot decision may produce a shared receipt.
+  dashboardAnswer(id: string, submission: QuestionAnswer) {
+    const row = this.db.prepare('SELECT gid FROM coord_messages WHERE execution=? LIMIT 1').get(id);
+    const q =
+      row &&
+      this.current(String(row.gid)).find(
+        (candidate) =>
+          candidate.prompt.executionId === id && candidate.prompt.token === submission.token,
+      );
+    return this.runs.answer(id, submission, q ? () => this.record(q, 'dashboard') : undefined);
+  }
+  private record(
+    q: Live,
+    via: DecisionReceipt['via'],
+    reportedRespondent: DecisionReceipt['reportedRespondent'] = null,
+  ) {
+    const { request, key, decision, task, revision, role, session } = q;
+    const answeredAt = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO coord_dot_answers(request, decision, task, revision, role, session, via, reportedRespondent, answeredAt)
+       VALUES(?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(request, decision, task, revision, role, session, via, reportedRespondent, answeredAt);
+    this.changed();
+    return { key, decision, task, revision, role, session, via, reportedRespondent, answeredAt };
+  }
+  private async send(
+    q: Live,
+    answers: QuestionAnswer['answers'],
+    via: 'dot' | 'coordinator',
+    respondent?: DecisionReceipt['reportedRespondent'],
+  ) {
     const { token, executionId, questions } = q.prompt;
     if (
       !answerValues(questions, { answers }) ||
       answers.some((a) => 'text' in a && privateText(a.text))
     )
       throw new DotError('Choose a listed option or supply allowed non-sensitive text.', 400);
+    let receipt: DecisionReceipt | undefined;
     try {
-      await this.runs.answer(executionId, { token, answers });
+      await this.runs.answer(executionId, { token, answers }, () => {
+        receipt = this.record(q, via, respondent);
+      });
     } catch {
       throw new DotError('Answer not confirmed. Recheck the live question before taking action.');
     }
-    return { key: q.key, decision: q.decision, answered: true };
+    return { key: q.key, decision: q.decision, answered: true, receipt };
   }
 }

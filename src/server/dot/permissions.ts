@@ -20,7 +20,7 @@ type Row = {
 
 // The immutable enrollment, exact grant, and role define a session reference. No native
 // thread IDs, paths or participant credentials are returned to the tunnel.
-function reference(b: Grant, m: Member) {
+export function sessionReference(b: Grant, m: Member) {
   return 's-' + digest(JSON.stringify([b.id, b.group, m.thread, m.role, m.profile])).slice(0, 24);
 }
 function members(db: DatabaseSync, b: Grant) {
@@ -31,7 +31,7 @@ function members(db: DatabaseSync, b: Grant) {
     .all(b.group) as Member[];
 }
 function find(db: DatabaseSync, b: Grant, session: string) {
-  const selected = members(db, b).filter((m) => reference(b, m) === session);
+  const selected = members(db, b).filter((m) => sessionReference(b, m) === session);
   if (selected.length !== 1) throw new DotError('Session unavailable. Refresh project sessions.');
   return selected[0];
 }
@@ -43,7 +43,7 @@ export function effective(p: Profile, permission: SessionPermission): Profile {
   };
 }
 export function permissionInfo(db: DatabaseSync, b: Grant, m: Member): PermissionInfo {
-  const session = reference(b, m);
+  const session = sessionReference(b, m);
   const approved = db
     .prepare(
       "SELECT seq,permission FROM coord_dot_permissions WHERE gid=? AND session=? AND state='approved' ORDER BY seq DESC LIMIT 1",

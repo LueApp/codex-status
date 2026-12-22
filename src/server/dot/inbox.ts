@@ -6,6 +6,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { configuredRedactor } from '../../collector/redact.js';
 import type {
   AgentCommand,
+  DecisionReceipt,
   DotOverview,
   GroupView,
   MessageInfo,
@@ -62,14 +63,32 @@ export class DotInbox {
     const b = this.binding();
     if (b?.group === group && assignmentPolicy(this.db, this.spool, b) === 'automatic') return b;
   }
-  openForDecisions(b: Grant, key: string) {
+  decisionRequest(b: Grant, key: string) {
     const m = this.find(b.group, key);
     return (
       !!m?.execution &&
       JSON.parse(m.payload).grant === b.id &&
       !terminal.includes(this.result(m)?.status ?? '') &&
-      !this.db.prepare('SELECT 1 FROM coord_dot_stops WHERE request=?').get(m.seq)
+      !this.db.prepare('SELECT 1 FROM coord_dot_stops WHERE request=?').get(m.seq) &&
+      m.seq
     );
+  }
+  private decisions(b: Grant, request?: number) {
+    // Always join to the original grant, including after a reconnect or an
+    // enrollment change. Neither question content nor runner tokens are stored.
+    return this.db
+      .prepare(
+        `SELECT d.task AS key,a.decision,a.task,a.revision,a.role,a.session,a.via,a.reportedRespondent,a.answeredAt
+         FROM coord_dot_answers a JOIN coord_messages d ON d.seq=a.request
+         WHERE d.gid=? AND d.kind='dot' AND ${messageField('d', 'grant')}=?
+         ${request === undefined ? '' : 'AND a.request=?'}
+         ORDER BY a.seq DESC LIMIT ${request === undefined ? 10 : 32}`,
+      )
+      .all(
+        b.group,
+        b.id,
+        ...(request === undefined ? [] : [request]),
+      ) as unknown as DecisionReceipt[];
   }
   useTools(group: string) {
     const b = this.binding();
@@ -99,9 +118,14 @@ export class DotInbox {
     if (!b || group !== b.group) throw new DotError('No connected Dot project.');
     const page = commitments(this.db, b, before, key);
     if (key) {
-      if (!page.items.length || !this.find(group, key)?.execution)
+      const request = this.find(group, key);
+      if (!page.items.length || !request?.execution)
         throw new DotError('Request unavailable.', 404);
-      return { ...page.items[0], assignments: linkedTasks(this.db, b, key) };
+      return {
+        ...page.items[0],
+        assignments: linkedTasks(this.db, b, key),
+        decisionHistory: this.decisions(b, request.seq),
+      };
     }
     return {
       items: page.items.map(({ key, status, parent, checkpoint }) => ({
@@ -384,6 +408,7 @@ export class DotInbox {
       assignmentPolicy: b?.group === gid ? assignmentPolicy(this.db, this.spool, b) : undefined,
       stops: currentOnly && b ? this.stopRequests(b) : undefined,
       backlog: currentOnly && b ? commitments(this.db, b, before) : undefined,
+      decisionHistory: b?.group === gid ? this.decisions(b) : undefined,
       results:
         b?.group === gid
           ? (this.db
@@ -438,6 +463,7 @@ export class DotInbox {
       waitingForWriter: m.state === 'queued' && m.detail === writerWait ? 'coordinator' : undefined,
       execution: m.execution,
       result: this.result(m) ?? null,
+      decisionHistory: this.decisions(b, m.seq),
       stopRequest: this.stopRequests(b).some((s) => s.seq === m.seq)
         ? 'awaiting-dashboard-stop'
         : undefined,

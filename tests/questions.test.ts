@@ -11,6 +11,35 @@ import { Spool } from '../src/collector/spool.js';
 import type { Task } from '../src/shared/events.js';
 import { RunQuestions } from '../src/collector/run-questions.js';
 import { ActiveSessionRpc } from '../src/collector/app-server.js';
+import { Executions } from '../src/server/execution.js';
+
+test('a delayed collector confirmation credits only the original respondent once', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const token = randomUUID();
+  const question = {
+    prompt: { questions: [{ question: 'Choose', options: null }] },
+    finish: undefined as ((ok: boolean) => void) | undefined,
+  };
+  const channel = { record: {}, questions: new Map([[token, question]]), child: { send() {} } };
+  const run = { controls: new Map([['run', channel]]) } as unknown as Executions;
+  const credited: string[] = [];
+  const answer = (sender: string) =>
+    Executions.prototype.answer.call(run, 'run', { token, answers: [{ text: 'Example' }] }, () =>
+      credited.push(sender),
+    );
+  const failed = answer('declined');
+  question.finish!(false);
+  await assert.rejects(failed, /no longer available/);
+  const delayed = answer('original');
+  const confirm = question.finish!;
+  t.mock.timers.tick(10001);
+  await assert.rejects(delayed, /did not confirm/);
+  await assert.rejects(answer('retry'), /no longer available/);
+  assert.deepEqual(credited, []);
+  confirm(true);
+  confirm(true);
+  assert.deepEqual(credited, ['original']);
+});
 
 test('native requests are scoped to the active turn, can be withdrawn, and never reuse dashboard tokens', async () => {
   const rpc = new ActiveSessionRpc();

@@ -3491,7 +3491,7 @@ pre.command {
   overflow-wrap: anywhere;
   max-height: none;
 }
-.dot-results details { border-top: 1px solid #dce7e2; }
+.dot-results details { border-top: 1px solid #dce7e2; overflow-wrap: anywhere; }
 .dot-results summary { cursor: pointer; padding: 12px 0; font-weight: 600; }
 .dot-results time { font-weight: 400; font-size: 12px; color: #556868; }
 .dot-results p { white-space: pre-wrap; }

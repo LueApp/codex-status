@@ -1,6 +1,6 @@
 # Connect one private project to Dot
 
-Codex Status 0.37.0 on Linux can route a software brief from a private custom MCP connection to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard remains the authority for queue, execution and acceptance state. An explicit coordinator note is the answer returned to Dot.
+Codex Status 0.38.0 on Linux can route a software brief from a private custom MCP connection to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard remains the authority for queue, execution and acceptance state. An explicit coordinator note is the answer returned to Dot.
 
 ## Use a connected project
 
@@ -21,7 +21,7 @@ The card requires operator access, a matching project grant and an updated dashb
 
 ## When someone needs a decision
 
-With automatic assignments enabled on a private reviewed connection, refresh the existing plugin in Dot after upgrading to 0.37.0. Check that `answer_project_question` appears. Keep using the same conversation. For notifications, have Dot monitor `status.request_updated` through the final result. Leave the service and tunnel running.
+With automatic assignments enabled on a private reviewed connection, refresh the existing plugin in Dot after upgrading to 0.38.0. Check that `answer_project_question` lists the optional `respondent` field. Keep using the same conversation. For notifications, have Dot monitor `status.request_updated` through the final result. Leave the service and tunnel running.
 
 1. A worker with a live question sends it to the coordinator first. The coordinator checks the brief, saved decisions and workspace constraints. For example, if an assignment explicitly permits unstaged work, the coordinator can resolve a question about leaving files uncommitted.
 2. The coordinator can answer the live worker or pass an unresolved decision to Dot. A coordinator's own live question goes to Dot when the request is unambiguous. Dot should check the conversation for your existing instructions and ask you only for a missing decision.
@@ -31,6 +31,20 @@ With automatic assignments enabled on a private reviewed connection, refresh the
 Only a live prompt linked to a single current request is eligible. The notification contains a request key and a reminder. After escalation, anyone with this private connection can read the eligible question and options and provide an answer. Treat this connection as trusted. Keep sensitive content out of questions and answers. Fields marked secret, detected sensitive text and unsupported prompts stay on the dashboard. The text checks cannot detect every sensitive value. Session permissions and execution approvals remain separate. Manual assignment review, paused projects and unrelated sessions do not use this answer path.
 
 If a worker **reports** a question at the end of its turn, the coordinator can resolve it and send that worker the next revision. If the decision reaches Dot, check the request before sending a linked follow-up. Never replay an unanswered notification as an assignment.
+
+### Check who answered
+
+Open **Overview → Dot → View requests → Recent live answers** to see up to ten recent confirmations. Expand a row for the request, asking session and decision reference. In Dot, use `get_project_request` with the original key. Its `decisionHistory` contains the latest 32 receipts for that request, newest first. The coordinator can also read them with `dot_context`. The service records a receipt after the collector confirms delivery. Check the worker result separately for successful resumption.
+
+| Recorded channel (`via`) | How to interpret the receipt |
+| --- | --- |
+| `coordinator` | The enrolled coordinator used its question helper. |
+| `dashboard` | An authenticated dashboard operator answered the linked question. |
+| `dot` | The private connection delivered the answer. Dot can report who decided using `respondent`. |
+
+Use `respondent: "dot"` for a choice Dot made from the brief or saved preferences. Use `respondent: "user"` only to relay an explicit reply to the current decision. For mixed or unknown sources, omit the field. The receipt stores this claim as `reportedRespondent`. A missing label stays unspecified. Codex Status cannot verify the human identity behind a reply in Dot. A label never grants permission.
+
+With overlapping questions, match each live `decision` to its session, task and revision before answering. After a timeout, read the same request again. Check both the live questions and the recorded receipts before taking further action. Receipts contain no question text, answer values or native session IDs. Questions kept private on the dashboard and decisions from before this upgrade have no shared receipts.
 
 ## Prepare once
 
@@ -94,7 +108,7 @@ In **Overview → Review requests**, check the project, inspect the entire brief
 | --- | --- |
 | `get_project_status` | Project defaults to the connected project. Optional task and offset select assignments. Check `liveQuestionKeys` for escalations. Use `open` and `nextBefore` with `beforeRequest` for older unresolved requests. Only the operator and coordinator can see private briefs and checkpoints through the dashboard and local helper. On a reviewed connection, set `includeSessions` to true to list permission choices, scoped session references, current version, latest assignment and pending proposal. Returns current assignment revisions, delivery, worker report status, recorded acceptance and next offset. The first general page includes recent request keys. |
 | `submit_project_task` | Supply a brief (up to 4,000 characters). Project and key are optional. An exact retry uses the same project, trimmed brief and optional `followUpTo` parent key. Changing the brief makes a new request. Reusing an explicit key with changed input conflicts. Use a fresh explicit key for a deliberate repeat. Five approval or active requests can be outstanding. |
-| `answer_project_question` | Use the exact original `key` and `decision` from `get_project_request.liveQuestions`. For each field in order, supply the listed zero-based option or text if allowed, such as `[{"option":0},{"text":"Use the short trace"}]`. Recheck the request on stale or uncertain delivery. |
+| `answer_project_question` | Use the exact original `key` and `decision` from `get_project_request.liveQuestions`. For each field in order, supply the listed zero-based option or text if allowed, such as `[{"option":0},{"text":"Use the short trace"}]`. Include the [respondent](#check-who-answered) when known. Recheck the request on stale or uncertain delivery. |
 | `cancel_project_task` | Supply the original task key. Withdraws a pending or queued brief before dispatch. A single linked running turn prompts the operator to stop it. Ambiguous targets need dashboard inspection. |
 | `request_session_permission` | Reviewed connections only. Supply project, a stable key, the returned session and version, and permission. Only proposes a change. |
 | `get_project_request` | Supply project and key for a task or permission request. Check the original receipt and latest shared result after a timeout, missed event or restart. Never retry an uncertain execution automatically. |
@@ -116,6 +130,18 @@ The effective values are `read-only`, `workspace-write` and `full-access`. They 
 Changes persist across service restarts and `stop` / `start`. Restore the previous choice from the same control. Disconnecting retires the connection-specific choices, so subsequent assignments use the original enrollment. Queued work bound to a revoked choice requires inspection. The service retains the decisions in its local database. Reference values change when a new connection is created. Dot never receives native IDs, local paths or operator credentials through this interface.
 
 ## Operations and recovery
+
+### Dot could not start monitoring
+
+If Dot reports a subscription failure before submission, leave the assignment unsent. In the same Dot conversation, ask for `get_project_status` and check `monitoring.active`, `monitoring.refreshBefore` (UTC) and the original request key.
+
+- If the request exists, use `get_project_request` to follow it. Avoid resubmission.
+- An active watch on the laptop may belong to an earlier task. It survives a restart. A different callback cannot replace it before expiry. If Dot still controls the watch, reuse it for the same conversation or stop it after its work has finished. Otherwise wait until the reported deadline and check again. Renewal moves the deadline.
+- Once inactive, ask Dot to subscribe to `status.request_updated` once. Confirm success in that conversation and an active watch with a new deadline on the laptop before submitting the original request once. If subscription fails again, record the time and the monitoring state. Leave the assignment unsent.
+
+An occupied watch requires no service restart, plugin refresh or new tunnel credentials. Use `afterResult` to review any gap in updates.
+
+### Check the connection
 
 ```sh
 bridge="$HOME/.local/lib/codex-status/dist/server/dot/cli.js"
