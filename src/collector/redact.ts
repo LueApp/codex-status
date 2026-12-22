@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 export function makeRedactor(extraPatterns: string[] = [], secrets: string[] = []) {
@@ -27,7 +28,14 @@ export function configuredRedactor(env = process.env) {
   const secrets = Object.entries(env)
     .filter(([name]) => /token|secret|password|api_key/i.test(name))
     .map(([, value]) => value ?? '');
-  return makeRedactor(patterns, secrets);
+  const redact = makeRedactor(patterns, secrets);
+  // Only callers caching sanitized metadata need to compute this fingerprint.
+  return Object.assign(redact, {
+    policyHash: () =>
+      createHash('sha256')
+        .update(JSON.stringify([patterns, secrets]))
+        .digest('hex'),
+  });
 }
 export function sanitize<T>(value: T, redact: (text: string) => string): T {
   if (typeof value === 'string') return redact(value) as T;

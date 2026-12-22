@@ -54,7 +54,9 @@ export const sessionArgs = {
       .trim()
       .min(1)
       .optional()
-      .describe('Literal, case-insensitive text in a visible session title within this target.'),
+      .describe(
+        'Literal, case-insensitive text in a visible session title or summary within this target.',
+      ),
     offset: z.int().nonnegative().optional(),
   }),
   start_session: z.strictObject(turn),

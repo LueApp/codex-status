@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { setImmediate as yieldToService } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { configuredRedactor } from '../../collector/redact.js';
@@ -23,6 +24,8 @@ import { resultGuidance } from './reporting.js';
 import { turnRef } from './session-turns.js';
 import { policyScope } from './assignments.js';
 import { browseFolders, folderPolicy, identity, selectFolder } from './folders.js';
+import { sharesDescriptions } from './discovery-policy.js';
+import { descriptions, searchText, visibleTitle } from './session-descriptions.js';
 import { digest, DotError, privatePath, type Grant, type SessionInput } from './binding.js';
 
 // The tunnel identifies the caller. A separate, local opt-in identifies the
@@ -150,77 +153,143 @@ function checkTurnInput(b: Grant, key: string, prompt: string) {
 
 // Include ordinary sessions even before the collector's first catalog sync.
 // Reject an enrolled participant, subagent or conflicting directory record.
-function candidates(db: DatabaseSync, collector: string, machine: string, target: Target) {
+function* candidates(db: DatabaseSync, collector: string, machine: string, target: Target) {
   const rows = db
     .prepare(
       `
     WITH latest AS (
       SELECT json_extract(json,'$.sessionId') AS thread,max(rowid) AS last,
-        min(CASE WHEN json_extract(json,'$.mode')='new' AND json_extract(json,'$.cwd')=?
+        max(CASE WHEN json_extract(json,'$.cwd') <> $cwd OR json_extract(json,'$.coordination') IS NOT NULL
+                 THEN 1 ELSE 0 END) AS mixed,
+        min(CASE WHEN json_extract(json,'$.mode')='new' AND json_extract(json,'$.cwd')=$cwd
             AND json_extract(json,'$.coordination') IS NULL THEN json_extract(json,'$.createdAt') END) AS started
       FROM executions WHERE json_extract(json,'$.sessionId') IS NOT NULL GROUP BY thread
     ), local AS (
-      SELECT id AS thread, json AS saved FROM sessions WHERE collector=?
+      SELECT id AS thread, json AS saved FROM sessions WHERE collector=$collector
     ), all_threads AS (SELECT thread FROM local UNION SELECT thread FROM latest)
     SELECT t.thread, max(coalesce(json_extract(s.saved,'$.updatedAt'),''),
-       coalesce(json_extract(e.json,'$.createdAt'),'')) AS updated,
+       coalesce(json_extract(e.json,'$.createdAt'),''),
+       coalesce(json_extract(task.json,'$.activityAt'),'')) AS updated,
+       task.id AS taskId, json_extract(task.json,'$.status') AS taskStatus,
+       d.execution IS NOT NULL AS viaDot,
+       NOT coalesce(l.mixed,0) AND (d.execution IS NULL OR
+         (d.scope=$scope AND d.target=$target AND d.identity=$identity)) AS canDerive,
        coalesce(n.name, CASE WHEN json_extract(s.saved,'$.titleSource')='native'
          THEN json_extract(s.saved,'$.title') END) AS name,
        coalesce(nullif(json_extract(s.saved,'$.createdAt'),'1970-01-01T00:00:00.000Z'),l.started) AS created,
        json_extract(e.json,'$.status') AS state
     FROM all_threads t LEFT JOIN local s USING(thread)
     LEFT JOIN latest l USING(thread) LEFT JOIN executions e ON e.rowid=l.last
-    LEFT JOIN session_names n ON n.collector=? AND n.id=t.thread
-    WHERE (s.thread IS NULL OR (json_extract(s.saved,'$.machine')=?
-        AND json_extract(s.saved,'$.cwd')=? AND json_extract(s.saved,'$.archived')=0
+    LEFT JOIN session_names n ON n.collector=$collector AND n.id=t.thread
+    LEFT JOIN dot_session_turns d ON d.execution=e.id
+    LEFT JOIN tasks task ON task.id=json_extract(e.json,'$.taskId') AND task.collector=$collector
+      AND json_extract(task.json,'$.threadId')=t.thread AND json_extract(task.json,'$.machine')=$machine
+      AND json_extract(task.json,'$.workingDirectory')=$cwd AND json_extract(task.json,'$.demo')=0
+      AND json_extract(task.json,'$.coordination') IS NULL
+      AND json_extract(task.json,'$.activityAt')>=json_extract(e.json,'$.createdAt')
+      AND (d.execution IS NULL OR (d.scope=$scope AND d.target=$target AND d.identity=$identity))
+    WHERE (s.thread IS NULL OR (json_extract(s.saved,'$.machine')=$machine
+        AND json_extract(s.saved,'$.cwd')=$cwd AND json_extract(s.saved,'$.archived')=0
         AND json_extract(s.saved,'$.subagent') IS NULL))
-      AND (e.id IS NULL OR (json_extract(e.json,'$.cwd')=? AND json_extract(e.json,'$.coordination') IS NULL))
+      AND (e.id IS NULL OR (json_extract(e.json,'$.cwd')=$cwd AND json_extract(e.json,'$.coordination') IS NULL))
       AND NOT EXISTS (SELECT 1 FROM coord_members m WHERE m.thread=t.thread AND m.hash IS NOT NULL)
     ORDER BY updated DESC,t.thread`,
     )
-    .all(target.cwd, collector, collector, machine, target.cwd, target.cwd);
-  return rows.flatMap(({ thread, updated, name, created, state }) =>
-    typeof thread === 'string' && z.uuid().safeParse(thread).success
-      ? [{ thread, session: sessionRef(target, thread), updatedAt: updated, name, created, state }]
-      : [],
-  );
-}
-
-// Fork labels can copy a prompt-derived task title into session_names. Also
-// withhold private renames rather than falling back to a superseded name.
-function visibleTitle(name: unknown, redact: (text: string) => string) {
-  if (typeof name !== 'string' || !name.trim() || name.trim().startsWith('Fork · ')) return;
-  if (
-    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>\\]|[^\s@]+@[^\s@]+/u.test(name) ||
-    /[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}|\b[a-f0-9]{32,}\b/i.test(name) ||
-    privateText(name, redact)
-  )
-    return;
-  // Screen the whole name before limiting it. Search exactly what Dot can see.
-  const chars = Array.from(name.trim().replace(/\s+/gu, ' '));
-  return chars.length > 100 ? chars.slice(0, 99).join('') + '…' : chars.join('');
+    .iterate({
+      cwd: target.cwd,
+      collector,
+      machine,
+      scope: target.scope,
+      target: target.name,
+      identity: target.identity,
+    });
+  for (const {
+    thread,
+    updated,
+    name,
+    created,
+    state,
+    taskId,
+    taskStatus,
+    viaDot,
+    canDerive,
+  } of rows) {
+    if (typeof thread !== 'string' || !z.uuid().safeParse(thread).success) continue;
+    yield {
+      thread,
+      session: sessionRef(target, thread),
+      updatedAt: updated,
+      name,
+      created,
+      state,
+      taskStatus,
+      viaDot: viaDot === 1,
+      canDerive: canDerive === 1,
+      taskId: typeof taskId === 'string' ? taskId : null,
+    };
+  }
 }
 
 const executionState = z.enum(['starting', 'running', 'ended', 'failed', 'stopped', 'unknown']);
+const taskStatus = z.enum([
+  'running',
+  'needs_input',
+  'completed',
+  'review',
+  'failed',
+  'interrupted',
+  'stopped',
+]);
 const timestamp = z.iso.datetime();
-const topic = (text: string) => text.normalize().toLowerCase().replace(/\s+/gu, ' ');
 
-function sessionPage(rows: ReturnType<typeof candidates>, query?: string, offset = 0) {
-  const redact = configuredRedactor();
-  const search = query && topic(query);
+export async function sessionPage(
+  db: DatabaseSync,
+  collector: string,
+  machine: string,
+  target: Target,
+  share: boolean,
+  query?: string,
+  offset = 0,
+  redact = configuredRedactor(),
+) {
+  const rows = candidates(db, collector, machine, target);
+  const describe = share ? descriptions(db, collector, redact) : undefined;
+  const search = query && searchText(query);
   const sessions = [];
-  let matched = 0;
+  let matched = 0,
+    scanned = 0;
+  // A sparse topic can require more than one page of metadata. Yield in
+  // small batches and fail closed if the service changed rows in between.
+  const changes = search && describe ? db.prepare('SELECT total_changes() AS n') : undefined;
   for (const row of rows) {
+    // Unfiltered pages never need to backfill earlier rows or the lookahead.
+    if (!search && matched++ < offset) continue;
+    if (!search && sessions.length === 20) return { sessions, nextOffset: offset + 20 };
+    if (changes && ++scanned > 64) {
+      const before = changes.get()!.n;
+      await yieldToService();
+      if (before !== changes.get()!.n)
+        throw new DotError('Catalog changed during search. Retry list_sessions.');
+      scanned = 1;
+    }
     const title = visibleTitle(row.name, redact);
-    if (search && (!title || !topic(title).includes(search))) continue;
-    if (matched++ < offset) continue;
-    if (sessions.length === 20) return { sessions, nextOffset: offset + 20 };
+    const info =
+      describe && row.canDerive && (row.name == null || title)
+        ? describe(row.session, row.thread, row.taskId, row.viaDot, title)
+        : { title };
+    if (search) {
+      if (![info.title, info.summary].some((field) => field && searchText(field).includes(search)))
+        continue;
+      if (matched++ < offset) continue;
+      if (sessions.length === 20) return { sessions, nextOffset: offset + 20 };
+    }
     sessions.push({
       session: row.session,
       updatedAt: row.updatedAt,
-      title,
+      ...info,
       createdAt: timestamp.safeParse(row.created).data,
       state: executionState.safeParse(row.state).data,
+      status: taskStatus.safeParse(row.taskStatus).data,
     });
   }
   return { sessions };
@@ -286,11 +355,31 @@ export async function laptopSession(
     );
   const saved = () => candidates(db, collectorId, machine, target);
   if (input.op === 'list_sessions') {
-    return {
+    const descriptionSharing = sharesDescriptions(spoolPath, target);
+    const redact = configuredRedactor();
+    const page = await sessionPage(
+      db,
+      collectorId,
       machine,
-      target: target.name,
-      ...sessionPage(saved(), input.query, input.offset),
-    };
+      target,
+      descriptionSharing,
+      input.query,
+      input.offset,
+      redact,
+    );
+    // A share or folder can be revoked during a long search. Never return a
+    // previous page under a new grant, folder identity or redaction policy.
+    const [current] = sessionTargets(spoolPath, authorize(), input.target);
+    if (
+      !current ||
+      current.scope !== target.scope ||
+      current.cwd !== target.cwd ||
+      current.identity !== target.identity ||
+      sharesDescriptions(spoolPath, current) !== descriptionSharing ||
+      configuredRedactor().policyHash() !== redact.policyHash()
+    )
+      throw new DotError('Discovery access changed. Refresh the folder and retry.', 403);
+    return { descriptionSharing, machine, target: target.name, ...page };
   }
   const { key } = input;
   const id = executionId(b, target.name, key);
@@ -309,7 +398,8 @@ export async function laptopSession(
     checkTurnInput(b, key, input.prompt);
     const resolveSession = () => {
       if (input.op !== 'resume_session') return;
-      const matches = saved().filter((s) => s.session === input.session);
+      const matches = [];
+      for (const row of saved()) if (row.session === input.session) matches.push(row);
       if (matches.length !== 1)
         throw new DotError('Refresh list_sessions and choose an exact standalone session.', 403);
       return matches[0].thread;

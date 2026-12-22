@@ -25,8 +25,24 @@ import { z } from 'zod';
 import { activeGrant, digest, grant, privatePath, resolveTarget, target } from './binding.js';
 import { files, localCall, runTunnel } from './connection.js';
 import { eligibleForAutomatic, policyFile, policyScope } from './assignments.js';
-import { available, configuredTargets, prepareSession, sessionFile } from './sessions.js';
-import { folderFile, folderPolicy, prepareFolders, storedFolders } from './folders.js';
+import {
+  available,
+  configuredTargets,
+  prepareSession,
+  sessionFile,
+  sessionTargets,
+  sessionPage,
+} from './sessions.js';
+import {
+  folderFile,
+  folderPolicy,
+  prepareFolders,
+  storedFolders,
+  selectFolder,
+} from './folders.js';
+
+import { configuredRedactor } from '../../collector/redact.js';
+import { descriptionFile, descriptionScope } from './discovery-policy.js';
 
 process.umask(0o077);
 const home = homedir();
@@ -49,6 +65,7 @@ const help = `Codex Status Dot · one coordinator and multiple standalone projec
   sessions --target NAME --cwd ABSOLUTE_GIT_ROOT [--max-permission read-only|workspace-write|full-access]
   sessions --browse [--cwd ABSOLUTE_ROOT] [--max-permission read-only|workspace-write|full-access]
   sessions --disable [--target NAME|--browse]
+  discovery --cwd ABSOLUTE_DIRECTORY --preview|--share|--disable
   profiles [--effort LEVEL --tier fast|default] [--auto-base FULL_COMMIT_ID]
   connect [--trust-private-tunnel]
   stop
@@ -59,6 +76,8 @@ Automatic queues briefs from every caller on this private connection while all s
 Repeat sessions for each checkout. All private callers can start and resume independent sessions up to each local maximum (default read-only).
 Sessions --browse allows all private callers to list visible subfolders and run sessions there, including outside Git. Defaults to Home and read-only.
 Use sessions --disable --target NAME to remove one checkout, --disable --browse for browsing, or --disable alone for both.
+Discovery --share exposes short derived titles and summaries from indexed previews, task titles and milestones
+to every caller on this private connection for this exact folder. It does not grant session access.
 Full access disables the sandbox. Even read-only can read beyond the checkout. Each turn defaults to read-only.
 Private callers with the target and key can read the redacted final reply and usage, and answer eligible live questions.
 Use the dashboard for sensitive questions, the full log and Stop.
@@ -85,6 +104,11 @@ function withSessionLock(state: string, change: () => void) {
   } finally {
     closeSync(fd);
   }
+}
+function descriptionFiles(state: string) {
+  return readdirSync(state)
+    .filter((n) => /^descriptions-[a-f0-9]{64}$/.test(n))
+    .map((n) => join(state, n));
 }
 function saveTargets(spool: string, targets: ReturnType<typeof configuredTargets>) {
   const file = sessionFile(spool);
@@ -209,6 +233,8 @@ async function main() {
       browse: { type: 'boolean' },
       'max-permission': { type: 'string' },
       disable: { type: 'boolean' },
+      share: { type: 'boolean' },
+      preview: { type: 'boolean' },
       cwd: { type: 'string' },
       client: { type: 'string' },
       'trust-private-tunnel': { type: 'boolean' },
@@ -227,8 +253,12 @@ async function main() {
     (cmd !== 'assignments' && cmd !== 'prepare' && v.project !== undefined) ||
     (v.browse && v.target !== undefined) ||
     (cmd !== 'sessions' &&
-      (v.target !== undefined || v['max-permission'] !== undefined || v.disable || v.browse)) ||
-    (cmd !== 'sessions' && cmd !== 'prepare' && v.cwd !== undefined) ||
+      (v.target !== undefined || v['max-permission'] !== undefined || v.browse)) ||
+    (v.disable && cmd !== 'sessions' && cmd !== 'discovery') ||
+    ((v.preview || v.share) && cmd !== 'discovery') ||
+    (cmd === 'discovery' &&
+      (!v.cwd?.startsWith('/') || [v.share, v.disable, v.preview].filter(Boolean).length !== 1)) ||
+    (cmd !== 'sessions' && cmd !== 'discovery' && cmd !== 'prepare' && v.cwd !== undefined) ||
     (cmd !== 'prepare' && (v.client || v['replace-draft']))
   )
     throw Error(help);
@@ -296,6 +326,7 @@ async function main() {
         withSessionLock(state, () => {
           for (const file of [
             grantFile,
+            ...descriptionFiles(state),
             policyFile(paths.spool),
             sessionFile(paths.spool),
             folderFile(paths.spool),
@@ -316,6 +347,61 @@ async function main() {
     return;
   }
   const current = activeGrant(paths.spool);
+  if (cmd === 'discovery') {
+    const cwd = resolve(v.cwd!);
+    const selection = () => {
+      if (
+        !current ||
+        activeGrant(paths.spool)?.id !== current.id ||
+        policyScope(current) !== policyScope({ ...current, ...b }) ||
+        physicalDirectory(cwd) !== cwd
+      )
+        throw Error('Check the active connection and physical directory.');
+      const named = sessionTargets(paths.spool, current).find((t) => t.cwd === cwd);
+      const browse = folderPolicy(paths.spool, current);
+      const selected =
+        named ??
+        (browse &&
+          sessionTargets(paths.spool, current, selectFolder(browse, current, cwd).name)[0]);
+      if (!selected || selected.cwd !== cwd) throw Error('Select an authorized session folder.');
+      return selected;
+    };
+    if (v.preview) {
+      const selected = selection();
+      const env = parseEnv(readFileSync(join(root, 'service.env'), 'utf8'));
+      if (env.REDACTION_FILE) env.REDACTION_FILE = resolve(installed, env.REDACTION_FILE);
+      const db = new DatabaseSync(paths.dashboard, { readOnly: true, timeout: 2000 });
+      try {
+        db.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF');
+        const preview = await sessionPage(
+          db,
+          env.LOCAL_COLLECTOR_ID ?? 'local',
+          env.MACHINE_NAME ?? 'local-machine',
+          selected,
+          true,
+          undefined,
+          0,
+          configuredRedactor({ ...process.env, ...env }),
+        );
+        console.log(JSON.stringify(preview, null, 2));
+      } finally {
+        db.close();
+      }
+      return;
+    }
+    withSessionLock(state, () => {
+      const file = descriptionFile(paths.spool, cwd);
+      if (v.disable) return rmSync(file, { force: true });
+      store(file, descriptionScope(selection()));
+    });
+    console.log(
+      v.disable
+        ? 'Stopped sharing derived session descriptions in'
+        : 'Sharing derived session titles and summaries with every caller on this private connection in',
+      cwd,
+    );
+    return;
+  }
   if (cmd === 'sessions' && v.disable) {
     if (v.cwd !== undefined || v['max-permission'] !== undefined) throw Error(help);
     const name = profileRef.optional().parse(v.target);
@@ -323,13 +409,19 @@ async function main() {
       withSessionLock(state, () => {
         if (!name) {
           rmSync(folderFile(paths.spool), { force: true });
-          if (!v.browse) saveTargets(paths.spool, []);
+          if (!v.browse) {
+            for (const file of descriptionFiles(state)) rmSync(file, { force: true });
+            saveTargets(paths.spool, []);
+          }
           return;
         }
         const saved = configuredTargets(paths.spool);
         const keep = saved.filter((t) => t.name !== name);
         if (keep.length === saved.length)
           throw Error('No such standalone target. Check status for the exact name.');
+        rmSync(descriptionFile(paths.spool, saved.find((t) => t.name === name)!.cwd), {
+          force: true,
+        });
         // A revoked named checkout cannot silently become a browsable target.
         const file = folderFile(paths.spool);
         if (existsSync(file)) {
