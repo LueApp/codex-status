@@ -237,21 +237,19 @@ test('review rejects running launches, waiting updates, stale tabs, wrong collec
     f.spool.db.prepare('UPDATE runs SET active=1 WHERE id=?').run(f.taskId);
     assert.equal((await f.request(action)).statusCode, 409);
     f.spool.finish(f.taskId);
-    f.pc.store.db
-      .prepare('INSERT INTO executions VALUES (?,?,?)')
-      .run(
-        'pending',
-        'test',
-        JSON.stringify({
-          id: 'pending',
-          mode: 'resume',
-          sessionId: task.threadId,
-          status: 'starting',
-          taskId: null,
-          createdAt: new Date().toISOString(),
-          exitCode: null,
-        }),
-      );
+    f.pc.store.db.prepare('INSERT INTO executions VALUES (?,?,?)').run(
+      'pending',
+      'test',
+      JSON.stringify({
+        id: 'pending',
+        mode: 'resume',
+        sessionId: task.threadId,
+        status: 'starting',
+        taskId: null,
+        createdAt: new Date().toISOString(),
+        exitCode: null,
+      }),
+    );
     assert.equal(
       (await f.request(action)).statusCode,
       409,
@@ -339,4 +337,34 @@ test('a later Codex turn reopens a done task, and review buttons respect capabil
   } finally {
     await f.close();
   }
+});
+
+test('a held or misbound review cannot append a decision or replay a different event', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const expectedSeq = f.pc.store.task(f.taskId)!.lastSeq;
+  const done = { id: randomUUID(), action: 'done', expectedSeq };
+  const event = f.spool.enqueue(f.taskId, { kind: 'review', action: 'done' });
+  f.pc.store.ingest('local', [event]);
+  await f.spool.deliver('local', async ([e], batchId) => ({
+    version: 1,
+    code: 'event-identity',
+    eventId: e.id,
+    taskId: e.taskId,
+    seq: e.seq,
+    batchId,
+  }));
+  const request = { ...done, action: 'reopen', expectedSeq: expectedSeq + 1 };
+  assert.equal((await f.request(request)).statusCode, 409);
+  assert.equal(f.spool.db.prepare('SELECT count(*) n FROM task_reviews').get()?.n, 0);
+  assert.equal(f.spool.stats().queued, 1);
+  assert.equal(f.pc.store.task(f.taskId)?.status, 'completed');
+  assert.ok(f.spool.retry('local', f.taskId, f.spool.holds('local')[0].batchId));
+  f.flush();
+  assert.equal((await f.request(request)).statusCode, 200);
+  f.spool.db
+    .prepare("UPDATE task_reviews SET event=json_set(event,'$.taskId',?)")
+    .run(randomUUID());
+  assert.equal((await f.request(request)).statusCode, 409);
+  assert.equal(f.pc.store.task(f.taskId)?.lastSeq, expectedSeq + 2);
 });

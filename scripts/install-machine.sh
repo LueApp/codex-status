@@ -35,7 +35,9 @@ const quote=s=>'"'+s.replaceAll('\\','\\\\').replaceAll('"','\\"').replaceAll('%
 // These directives take a single literal path, not a quoted command-line word.
 const unitPath=s=>s.replaceAll('%','%%');
 for(const [name,entry,env,args] of [['codex-status','server/main.js','service.env',''],['codex-status-collector','collector/cli.js','collector.env',' daemon']]){
-const unit=`[Unit]\nDescription=Codex Status ${name.endsWith('collector')?'collector':'local service'}\nAfter=network-online.target\n\n[Service]\nType=simple\nWorkingDirectory=${unitPath(app)}\nEnvironmentFile=${unitPath(config+'/'+env)}\nEnvironmentFile=-${unitPath(config+'/network.env')}\nEnvironment=${quote('PATH='+process.env.PATH)}\nExecStart=${quote(node)} ${quote(app+'/dist/'+entry)}${args}\nRestart=on-failure\nRestartSec=5\nUMask=0077\n\n[Install]\nWantedBy=default.target\n`;
+// A joint restart stops the old collector first and starts the new server first.
+const after=name.endsWith('collector')?'network-online.target codex-status.service':'network-online.target';
+const unit=`[Unit]\nDescription=Codex Status ${name.endsWith('collector')?'collector':'local service'}\nAfter=${after}\n\n[Service]\nType=simple\nWorkingDirectory=${unitPath(app)}\nEnvironmentFile=${unitPath(config+'/'+env)}\nEnvironmentFile=-${unitPath(config+'/network.env')}\nEnvironment=${quote('PATH='+process.env.PATH)}\nExecStart=${quote(node)} ${quote(app+'/dist/'+entry)}${args}\nRestart=on-failure\nRestartSec=5\nUMask=0077\n\n[Install]\nWantedBy=default.target\n`;
 writeFileSync(units+'/'+name+'.service',unit,{mode:0o600});}
 NODE
 if [[ "${CODEX_STATUS_NO_SERVICE:-0}" == 1 ]]; then

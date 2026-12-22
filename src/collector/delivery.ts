@@ -1,3 +1,4 @@
+import { rejectionSchema } from '../shared/delivery.js';
 import { Spool } from './spool.js';
 export interface DeliveryConfig {
   url: string;
@@ -25,7 +26,7 @@ export class Delivery {
     if (!!config.cfClientId !== !!config.cfClientSecret)
       throw new Error('Set both Cloudflare service token fields');
   }
-  async post(path: string, body: unknown) {
+  async post(path: string, body: unknown, allowConflict = false) {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${this.config.token}`,
@@ -42,7 +43,8 @@ export class Delivery {
       redirect: 'error',
       signal: AbortSignal.timeout(10000),
     });
-    if (!response.ok) throw new Error(`Backend HTTP ${response.status}`); // Never include response bodies or credentials.
+    if (!response.ok && !(allowConflict && response.status === 409))
+      throw new Error(`Backend HTTP ${response.status}`); // Never include response bodies or credentials.
     return response;
   }
   async heartbeat() {
@@ -52,18 +54,17 @@ export class Delivery {
     });
   }
   async flush() {
-    const batch = this.spool.batch();
-    if (!batch.length) return 0;
-    const response = await this.post('/api/ingest/events', { events: batch });
-    const body: unknown = await response.json();
-    const acknowledged = (body as { acknowledged?: unknown })?.acknowledged;
-    if (
-      !Array.isArray(acknowledged) ||
-      acknowledged.length !== batch.length ||
-      batch.some((e) => !acknowledged.includes(e.id))
-    )
-      throw new Error('Backend acknowledgment mismatch');
-    this.spool.ack(batch.map((e) => e.id));
-    return batch.length;
+    return this.spool.deliver(this.config.id, async (batch, batchId) => {
+      const response = await this.post('/api/ingest/events', { events: batch, batchId }, true);
+      const body = await response.json().catch(() => null);
+      if (response.status === 409) {
+        const rejection = rejectionSchema.safeParse(body?.rejection);
+        if (!rejection.success || body.acknowledged !== undefined || body.accepted !== undefined)
+          throw new Error('Backend HTTP 409');
+        return rejection.data;
+      }
+      if (body?.rejection !== undefined) throw new Error('Backend acknowledgment mismatch');
+      return { acknowledged: body?.acknowledged };
+    });
   }
 }

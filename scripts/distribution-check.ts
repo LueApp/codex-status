@@ -88,6 +88,11 @@ try {
   const units = ['codex-status.service', 'codex-status-collector.service'].map((name) =>
     join(dir, 'units', name),
   );
+  assert.match(
+    readFileSync(units[1], 'utf8'),
+    /^After=.*\bcodex-status\.service\b/m,
+    'A joint update must stop the collector first and start it after the server',
+  );
   for (const unit of units) {
     const paths = readFileSync(unit, 'utf8')
       .split('\n')

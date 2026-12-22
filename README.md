@@ -320,6 +320,21 @@ Redaction runs locally before uploading and before output truncation. It handles
 
 The spool reserves pending creation/latest events and evicts oldest intermediate events at capacity; dropped counts and sequence gaps are visible. UUIDs/sequences persist before upload. Only committed ingestion is acknowledged; duplicate IDs are checked by digest and ownership, and older events cannot overwrite newer summaries. SQLite uses WAL/full synchronization. Retries use bounded backoff/jitter. A wrapper renews its local lease every five seconds; after 45 seconds without it, the daemon reports interruption without resuming/restarting a task. Metadata/deduplication records remain indefinitely; physical SQLite files include index/WAL overhead beyond JSON caps.
 
+### Delivery holds (0.47.0+)
+
+A verified task ownership, creation or event identity conflict rolls back the whole upload. The collector checks the server's rejection against the upload ID, task, event and sequence. It holds only that task in SQLite and picks the next batch from the remaining queue. A mismatch between a local queue key and its event is held before upload. A hold never stops or restarts Codex.
+
+**Machines** shows the hold count after the next heartbeat. On the original PC, a local operator can inspect the task ID, reason and sequence. Check that the collector ID, server, spool and dashboard database belong together. After correcting the underlying mismatch, choose **Retry delivery** for that task. The spool owner can also use these commands with the original collector configuration.
+
+```sh
+npm run collector -- status
+npm run collector -- retry-delivery --task TASK_UUID --hold BATCH_UUID
+```
+
+Use the current `taskId` and `batchId` from the same hold. Retry keeps the original IDs and sequence. A repeated conflict creates a new hold. An unresolved collision needs operator investigation. Never delete or renumber the queued events. Held tasks and sent events awaiting acknowledgment survive restart and count against both queue limits. If only protected rows remain, writes that would exceed capacity fail explicitly. A crashed upload can take up to 30 seconds to become eligible again.
+
+Upgrade the server and all processes sharing a spool together. Older collectors do not honor holds. Older servers still accept uploads but cannot identify the offending event. Untyped conflicts, missing creation, invalid requests, authentication failures, network errors and unknown responses retain the batch for normal retries and can still delay delivery.
+
 ## Codex error details and compaction failures
 
 Service **0.7.3+** preserves the App Server's nested error message in the timeline and final failure outcome. Codex's own reconnect attempts appear as notices. A missing compaction endpoint (HTTP 404) stops wrapper retries and reports an instruction to upgrade Codex CLI; transient failures retain bounded retries.

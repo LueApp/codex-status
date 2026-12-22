@@ -5,7 +5,7 @@ import { ActiveSessionRpc, CATALOG_RESPONSE_LIMIT } from '../collector/app-serve
 import { directoryChoice } from '../collector/resume-directory.js';
 import { sessionSummary } from '../collector/catalog.js';
 import { configuredRedactor } from '../collector/redact.js';
-import { SessionOwned, Spool } from '../collector/spool.js';
+import { ReviewConflict, SessionOwned, Spool } from '../collector/spool.js';
 import { userPrompt } from '../shared/titles.js';
 import type {
   ExchangeChange,
@@ -13,10 +13,10 @@ import type {
   ExchangeRequest,
   ExchangeResult,
 } from '../shared/exchange-actions.js';
-import type { Task, TaskEvent } from '../shared/events.js';
+import type { Task } from '../shared/events.js';
 import type { Executions } from './execution.js';
 import { restoreTask, type TurnBoundary } from './restore-task.js';
-import type { Store } from './store.js';
+import { IngestConflict, MissingCreation, type Store } from './store.js';
 
 export class ExchangeConflict extends Error {}
 const changed = 'The conversation changed. Refresh history and select the exchange again.';
@@ -166,34 +166,47 @@ export class ExchangeActions {
         return await this.commit(rpc, input, turns, through + 1, redact, false);
       }
       if (preview.revertIssue) throw new ExchangeConflict(preview.revertIssue);
-      if (preview.stopExecution) {
-        if (preview.stopExecution !== input.stopExecution) throw new ExchangeConflict(changed);
-        await this.runs.stop(preview.stopExecution);
-        for (let i = 0; i < 80 && this.pending(sessionId); i++) await wait(100);
-      }
-      if (this.pending(sessionId))
-        throw new ExchangeConflict('Wait for Stop to finish, then refresh history.');
       const spool = new Spool(config.spoolPath);
       let reserved = false;
       try {
-        const taskId = spool.reserveEdit(sessionId);
-        reserved = true;
-        if (taskId) {
-          // Stop can finish before normal delivery. Ingest queued events with
-          // their original IDs so the eventual collector retry is harmless.
-          const rows = spool.db
-            .prepare('SELECT json FROM queue WHERE task=? ORDER BY seq')
-            .all(taskId);
-          this.store.ingest(
-            collectorId,
-            rows.map((row) => JSON.parse(String(row.json)) as TaskEvent),
-          );
+        // Check the entire pending prefix before Stop, then check it again
+        // under the edit reservation before changing either history.
+        const check = (taskId: string) => {
+          const events = spool.pendingForEdit(taskId);
+          const saved = this.store.task(taskId);
+          const next = this.store.checkEvents(collectorId, events).at(-1)?.task ?? saved;
           if (
-            this.store.task(taskId)?.lastSeq !==
-            spool.db.prepare('SELECT seq FROM runs WHERE id=?').get(taskId)?.seq
+            (saved?.threadId && saved.threadId !== sessionId) ||
+            events.some((e) => e.data.kind === 'thread' && e.data.threadId !== sessionId) ||
+            !next ||
+            next.collectorId !== collectorId ||
+            next.threadId !== sessionId ||
+            next.demo ||
+            next.lastSeq !== spool.db.prepare('SELECT seq FROM runs WHERE id=?').get(taskId)?.seq
           )
             throw new ExchangeConflict('Task events are still syncing. Refresh history and retry.');
+          return events;
+        };
+        const claimed = spool.threadClaim(sessionId)?.task;
+        if (preview.stopExecution) {
+          if (!claimed || preview.stopExecution !== input.stopExecution)
+            throw new ExchangeConflict(changed);
+          check(claimed);
+          const live = this.store.db
+            .prepare(
+              "SELECT 1 FROM executions WHERE id=? AND json_extract(json,'$.taskId')=? AND json_extract(json,'$.sessionId')=?",
+            )
+            .get(preview.stopExecution, claimed, sessionId);
+          if (!live) throw new ExchangeConflict(changed);
+          await this.runs.stop(preview.stopExecution);
+          for (let i = 0; i < 80 && this.pending(sessionId); i++) await wait(100);
         }
+        if (this.pending(sessionId))
+          throw new ExchangeConflict('Wait for Stop to finish, then refresh history.');
+        const taskId = spool.reserveEdit(sessionId);
+        reserved = true;
+        if (taskId !== claimed) throw new ExchangeConflict(changed);
+        if (taskId) this.store.transaction(() => this.store.ingest(collectorId, check(taskId)));
         const resumed = await rpc.request('thread/resume', {
           threadId: sessionId,
           excludeTurns: true,
@@ -207,9 +220,18 @@ export class ExchangeActions {
           final.preview.stopExecution
         )
           throw new ExchangeConflict(changed);
+        if (taskId) check(taskId);
         if (index === 0) spool.markReset(sessionId);
         return await this.commit(rpc, input, final.turns, index, redact, !!archived);
       } catch (error) {
+        if (
+          error instanceof IngestConflict ||
+          error instanceof MissingCreation ||
+          error instanceof ReviewConflict
+        )
+          throw new ExchangeConflict(
+            'Check task delivery on the original machine before reverting.',
+          );
         if (error instanceof SessionOwned) throw new ExchangeConflict(error.message);
         throw error;
       } finally {

@@ -10,6 +10,21 @@ import {
   type Task,
   type TaskEvent,
 } from '../shared/events.js';
+import type { Rejection } from '../shared/delivery.js';
+
+export class IngestConflict extends Error {
+  constructor(
+    readonly code: Rejection['code'],
+    readonly event: TaskEvent,
+  ) {
+    super('Task delivery conflict');
+  }
+  rejection(batchId: string): Rejection {
+    const { taskId, id: eventId, seq } = this.event;
+    return { version: 1, code: this.code, batchId, taskId, eventId, seq };
+  }
+}
+export class MissingCreation extends Error {}
 
 export class Store {
   db: DatabaseSync;
@@ -65,9 +80,12 @@ export class Store {
     }
   }
   task(id: string): Task | null {
-    const row = this.db.prepare('SELECT json FROM tasks WHERE id=?').get(id) as
-      { json: string } | undefined;
-    return row ? JSON.parse(row.json) : null;
+    const row = this.db.prepare('SELECT collector,json FROM tasks WHERE id=?').get(id);
+    if (!row) return null;
+    const task: Task = JSON.parse(String(row.json));
+    if (task.id !== id || task.collectorId !== row.collector)
+      throw new Error('Inconsistent stored task identity');
+    return task;
   }
   revision() {
     return Number(this.db.prepare("SELECT value FROM meta WHERE key='revision'").get()!.value);
@@ -92,27 +110,53 @@ export class Store {
       throw error;
     }
   }
+  // Read-only preflight also used by local review and history edits. The
+  // writer repeats it inside the transaction before applying any changes.
+  checkEvents(collectorId: string, events: TaskEvent[]) {
+    const tasks = new Map<string, Task>();
+    const ids = new Map<string, string>(),
+      slots = new Map<string, string>();
+    const pending = [];
+    const lookup = this.db.prepare(
+      'SELECT id,task,seq,digest FROM events WHERE id=? OR (task=? AND seq=?)',
+    );
+    for (const e of [...events].sort((a, b) => a.taskId.localeCompare(b.taskId) || a.seq - b.seq)) {
+      const task = tasks.get(e.taskId) ?? this.task(e.taskId);
+      if (task && task.collectorId !== collectorId) throw new IngestConflict('task-owner', e);
+      const json = JSON.stringify(e);
+      const digest = createHash('sha256').update(json).digest('hex');
+      const slot = e.taskId + ':' + e.seq;
+      if (ids.has(e.id) || slots.has(slot)) {
+        if (ids.get(e.id) !== digest || slots.get(slot) !== e.id)
+          throw new IngestConflict('event-identity', e);
+        continue;
+      }
+      ids.set(e.id, digest);
+      slots.set(slot, e.id);
+      const existing = lookup.get(e.id, e.taskId, e.seq);
+      if (existing) {
+        if (
+          existing.id !== e.id ||
+          existing.task !== e.taskId ||
+          existing.seq !== e.seq ||
+          existing.digest !== digest
+        )
+          throw new IngestConflict('event-identity', e);
+        continue;
+      }
+      if (task && e.data.kind === 'created') throw new IngestConflict('task-created', e);
+      if (!task && e.data.kind !== 'created')
+        throw new MissingCreation('Task creation must arrive first');
+      const next = reduceTask(task, e, collectorId);
+      tasks.set(e.taskId, next);
+      pending.push({ e, json, digest, task: next });
+    }
+    return pending;
+  }
   ingest(collectorId: string, events: TaskEvent[]) {
     return this.transaction(() => {
-      let accepted = 0;
-      for (const e of [...events].sort(
-        (a, b) => a.taskId.localeCompare(b.taskId) || a.seq - b.seq,
-      )) {
-        let task = this.task(e.taskId);
-        if (task && task.collectorId !== collectorId)
-          throw new Error('Task belongs to another collector');
-        const json = JSON.stringify(e);
-        const digest = createHash('sha256').update(json).digest('hex');
-        const existing = this.db
-          .prepare('SELECT id,digest FROM events WHERE id=? OR (task=? AND seq=?)')
-          .get(e.id, e.taskId, e.seq);
-        if (existing) {
-          if (existing.id !== e.id || existing.digest !== digest)
-            throw new Error('Event identity conflict');
-          continue;
-        }
-        if (task && e.data.kind === 'created') throw new Error('Task already exists');
-        task = reduceTask(task, e, collectorId);
+      const pending = this.checkEvents(collectorId, events);
+      for (const { e, json, digest, task } of pending) {
         this.db
           .prepare('INSERT INTO events VALUES (?,?,?,?,?)')
           .run(e.id, e.taskId, e.seq, digest, json);
@@ -125,10 +169,9 @@ export class Store {
         this.db
           .prepare('UPDATE events SET json=NULL WHERE task=? AND seq < ?')
           .run(task.id, Math.max(1, task.lastSeq - this.retainedEvents + 1));
-        accepted++;
       }
-      if (accepted) this.changed();
-      return accepted;
+      if (pending.length) this.changed();
+      return pending.length;
     });
   }
   heartbeat(
@@ -137,8 +180,9 @@ export class Store {
     queued: number,
     dropped: number,
     now = new Date().toISOString(),
+    held?: number,
   ) {
-    const c: Collector = { id, machine, lastHeartbeat: now, queued, dropped };
+    const c: Collector = { id, machine, lastHeartbeat: now, queued, dropped, held };
     this.db
       .prepare(
         'INSERT INTO collectors VALUES (?,?) ON CONFLICT(id) DO UPDATE SET json=excluded.json',

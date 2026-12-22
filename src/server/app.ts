@@ -5,7 +5,7 @@ import { isCoordinationWait } from '../shared/events.js';
 import { usageRoutes, type UsageConfig } from './usage-routes.js';
 import { Coordination, CoordinationError } from './coordination.js';
 import { coordinationRoutes } from './coordination-routes.js';
-import Fastify from 'fastify';
+import Fastify, { type FastifyRequest } from 'fastify';
 import staticPlugin from '@fastify/static';
 import { existsSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
@@ -17,13 +17,13 @@ import { Previews } from './previews.js';
 import { previewRoutes } from './preview-routes.js';
 import { reviewRequest, reviewTask } from './task-review.js';
 import { NativeClipboard, ClipboardError, type ClipboardReader } from './clipboard.js';
-import { ReviewConflict } from '../collector/spool.js';
+import { Spool, ReviewConflict } from '../collector/spool.js';
 import { z } from 'zod';
 import type { ServerResponse, OutgoingHttpHeaders } from 'node:http';
 import { questionAnswer } from '../shared/questions.js';
 import { eventSchema, hasActiveExecution } from '../shared/events.js';
 import { createAuth, type AuthConfig } from './auth.js';
-import { Store } from './store.js';
+import { IngestConflict, MissingCreation, Store } from './store.js';
 import { ExchangeActions, ExchangeConflict } from './exchange-actions.js';
 import { exchangeRequest } from '../shared/exchange-actions.js';
 import { SessionStore } from './sessions.js';
@@ -271,7 +271,13 @@ export async function buildApp(config: AppConfig) {
   );
   previewRoutes(app, auth, previews);
   if (config.usage) usageRoutes(app, config.usage, auth);
+  const canManageDelivery = async (req: FastifyRequest) =>
+    !!config.execution &&
+    config.mode === 'local' &&
+    directLocalRequest(req) &&
+    (await auth.operator(req));
   app.get('/api/auth', async (req) => ({
+    canManageDelivery: await canManageDelivery(req),
     version: serviceVersion,
     authenticated: await auth.viewer(req),
     mode: config.mode,
@@ -646,6 +652,31 @@ export async function buildApp(config: AppConfig) {
       });
     }
   });
+  // Details and retry stay on the original machine. A rejected creation
+  // may have no dashboard task (or a different owner), so bind to the spool.
+  app.route({
+    method: ['GET', 'POST'],
+    url: '/api/delivery-holds',
+    handler: async (req, reply) => {
+      if (!config.execution || !(await canManageDelivery(req)))
+        return reply.code(403).send({ error: 'Local operator access required.' });
+      const { spoolPath, collectorId } = config.execution;
+      if (!existsSync(spoolPath))
+        return reply.code(409).send({ error: 'Local collector unavailable.' });
+      const retry =
+        req.method === 'POST'
+          ? z.strictObject({ taskId: z.uuid(), batchId: z.uuid() }).parse(req.body)
+          : null;
+      const spool = new Spool(spoolPath);
+      try {
+        if (retry && !spool.retry(collectorId, retry.taskId, retry.batchId))
+          return reply.code(409).send({ error: 'Delivery hold changed. Refresh before retrying.' });
+        return { holds: spool.holds(collectorId) };
+      } finally {
+        spool.close();
+      }
+    },
+  });
   app.post('/api/tasks/:id/review', async (req, reply) => {
     if (!config.execution || !(await auth.operator(req)))
       return reply.code(403).send({ error: 'Operator access on the task’s machine is required.' });
@@ -828,7 +859,9 @@ export async function buildApp(config: AppConfig) {
     return store.timeline(id, before, limit);
   });
   app.post('/api/ingest/events', async (req, reply) => {
-    const { events } = z.object({ events: z.array(eventSchema).min(1).max(50) }).parse(req.body);
+    const { events, batchId } = z
+      .object({ events: z.array(eventSchema).min(1).max(50), batchId: z.uuid().optional() })
+      .parse(req.body);
     if (events.some((e) => Date.parse(e.at) > Date.now() + 300000))
       return reply
         .code(400)
@@ -840,8 +873,15 @@ export async function buildApp(config: AppConfig) {
       );
       if (accepted) broadcast();
       return { acknowledged: events.map((e) => e.id), accepted };
-    } catch {
-      return reply.code(409).send({ error: 'Event conflict or missing task creation' });
+    } catch (error) {
+      if (error instanceof IngestConflict)
+        return reply.code(409).send({
+          error: 'Task delivery conflict',
+          rejection: batchId ? error.rejection(batchId) : undefined,
+        });
+      if (error instanceof MissingCreation)
+        return reply.code(409).send({ error: 'Missing task creation' });
+      throw error;
     }
   });
   app.post('/api/ingest/heartbeat', async (req) => {
@@ -850,6 +890,7 @@ export async function buildApp(config: AppConfig) {
         machine: z.string().max(500),
         queued: z.number().int().min(0),
         dropped: z.number().int().min(0),
+        held: z.int().nonnegative().optional(),
       })
       .parse(req.body);
     store.heartbeat(
@@ -857,6 +898,8 @@ export async function buildApp(config: AppConfig) {
       b.machine,
       b.queued,
       b.dropped,
+      undefined,
+      b.held,
     );
     broadcast();
     return { ok: true };

@@ -3,7 +3,7 @@ import { hostname } from 'node:os';
 import { basename, resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { SessionOwned, Spool } from './spool.js';
+import { SessionOwned, Spool, SpoolFull } from './spool.js';
 import { Delivery } from './delivery.js';
 import { configuredRedactor, sanitize } from './redact.js';
 import { resumeMetadata } from './exec-runner.js';
@@ -32,9 +32,9 @@ async function pipedPrompt() {
 async function main() {
   process.umask(0o077);
   const command = process.argv[2];
-  if (!['daemon', 'new', 'resume', 'run', 'report', 'status'].includes(command)) {
+  if (!['daemon', 'new', 'resume', 'run', 'report', 'status', 'retry-delivery'].includes(command)) {
     console.log(
-      'Usage: npm run collector -- new --prompt-file FILE [--title TITLE] -- [exec flags] | resume SESSION_ID --prompt-file FILE -- [exec flags] | daemon | status | report --task ID --text TEXT. run is an alias for new; --prompt TEXT or piped stdin can replace --prompt-file. Plan/progress instructions are included by default; --no-progress-instructions disables them for a run.',
+      'Usage: npm run collector -- new --prompt-file FILE [--title TITLE] -- [exec flags] | resume SESSION_ID --prompt-file FILE -- [exec flags] | daemon | status | retry-delivery --task ID --hold BATCH_ID | report --task ID --text TEXT. run is an alias for new; --prompt TEXT or piped stdin can replace --prompt-file. Plan/progress instructions are included by default; --no-progress-instructions disables them for a run.',
     );
     return;
   }
@@ -58,6 +58,7 @@ async function main() {
       'prompt-file': { type: 'string' },
       'no-progress-instructions': { type: 'boolean' },
       task: { type: 'string' },
+      hold: { type: 'string' },
       text: { type: 'string' },
       status: { type: 'string' },
       validation: { type: 'string' },
@@ -85,9 +86,10 @@ async function main() {
   const redact = configuredRedactor();
   const spool = new Spool(resolve(process.env.SPOOL_PATH ?? './data/collector.sqlite'));
   const machine = redact(process.env.MACHINE_NAME ?? hostname()).slice(0, 500);
+  const collectorId = process.env.COLLECTOR_ID ?? '';
   const delivery = new Delivery(spool, {
     url: process.env.DASHBOARD_URL ?? 'http://127.0.0.1:4310',
-    id: process.env.COLLECTOR_ID ?? '',
+    id: collectorId,
     token: process.env.COLLECTOR_TOKEN ?? '',
     machine,
     cfClientId: process.env.CF_ACCESS_CLIENT_ID,
@@ -95,7 +97,18 @@ async function main() {
   });
   try {
     if (command === 'status') {
-      console.log(JSON.stringify(spool.stats()));
+      console.log(JSON.stringify({ ...spool.stats(), holds: spool.holds(collectorId) }));
+      return;
+    }
+    if (command === 'retry-delivery') {
+      if (!values.task || !values.hold || !spool.retry(collectorId, values.task, values.hold)) {
+        console.error(
+          'Select a current delivery hold using --task and --hold from collector status.',
+        );
+        process.exitCode = 1;
+        return;
+      }
+      console.log('Delivery retry queued. The daemon will resend the original events.');
       return;
     }
     if (command === 'report') {
@@ -181,9 +194,19 @@ async function main() {
           stopping = true;
         });
       console.log('Collector running; outbound delivery and heartbeats enabled.');
+      let full = false;
       while (!stopping) {
-        spool.recover();
         try {
+          try {
+            spool.recover();
+            full = false;
+          } catch (error) {
+            // Protected backlog can prevent recording a lost lease. Keep
+            // draining deliverable rows so recovery can make room.
+            if (!(error instanceof SpoolFull)) throw error;
+            if (!full) console.error('Collector spool full. Check delivery holds on this machine.');
+            full = true;
+          }
           if (Date.now() >= heartbeatAt) {
             await delivery.heartbeat();
             heartbeatAt = Date.now() + 10000;
@@ -272,7 +295,7 @@ main().catch((error) => {
     process.exitCode = 75;
     return;
   }
-  if (error instanceof DirectoryError) {
+  if (error instanceof DirectoryError || error instanceof SpoolFull) {
     console.error(error.message);
     process.exitCode = 1;
     return;

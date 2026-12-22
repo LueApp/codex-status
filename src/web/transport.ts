@@ -256,6 +256,7 @@ export interface AuthState {
   canEditHistory?: boolean;
   canSummarizeRuns?: boolean;
   canReviewTasks?: boolean;
+  canManageDelivery?: boolean;
   canManageRemote?: boolean;
   canUpdateService?: boolean;
   canPairAccounts?: boolean;

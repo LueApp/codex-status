@@ -8,6 +8,7 @@ import { SignJWT } from 'jose';
 import { ActiveSessionRpc } from '../src/collector/app-server.js';
 import { Spool, SessionOwned } from '../src/collector/spool.js';
 import { buildApp } from '../src/server/app.js';
+import { Executions } from '../src/server/execution.js';
 import { SessionStore } from '../src/server/sessions.js';
 import { allowedRemoteRequest } from '../src/shared/remote.js';
 import type { ExchangePreview } from '../src/shared/exchange-actions.js';
@@ -220,4 +221,37 @@ test('revert rejects competing owners, invalidates cached history and restores t
   assert.equal(f.store.task(f.task)?.missingEvents, 0);
   assert.doesNotMatch(JSON.stringify(f.store.timeline(f.task)), /Wrong|Later/);
   assert.equal(f.calls.filter((m) => m === 'thread/revert').length, 1);
+});
+
+test('held or misbound pending events block revert before any native change or dashboard write', async (t) => {
+  const f = await fixture(t);
+  const stopExecution = randomUUID();
+  t.mock.method(Executions.prototype, 'liveTurn', () => ({
+    turn: f.turns.at(-1)!.id,
+    execution: stopExecution,
+  }));
+  const stop = t.mock.method(Executions.prototype, 'stop', async () => {});
+  const body = { ...(await f.change()), stopExecution };
+  const revision = f.store.revision();
+  f.spool.db
+    .prepare("UPDATE queue SET json=json_set(json,'$.taskId',?) WHERE seq=1")
+    .run(randomUUID());
+  assert.equal((await f.post(body)).statusCode, 409);
+  f.spool.db.prepare("UPDATE queue SET json=json_set(json,'$.taskId',?) WHERE seq=1").run(f.task);
+  // A stale execution handle may no longer belong to this task.
+  assert.equal((await f.post(body)).statusCode, 409);
+  await f.spool.deliver('local', async ([e], batchId) => ({
+    version: 1,
+    code: 'event-identity',
+    eventId: e.id,
+    taskId: e.taskId,
+    seq: e.seq,
+    batchId,
+  }));
+  assert.equal((await f.post(body)).statusCode, 409);
+  assert.equal(f.store.revision(), revision);
+  assert.equal(stop.mock.callCount(), 0);
+  assert.ok(f.calls.every((method) => method === 'thread/read'));
+  assert.equal(f.store.db.prepare('SELECT count(*) n FROM exchange_actions').get()?.n, 0);
+  assert.equal(f.spool.db.prepare('SELECT count(*) n FROM thread_edits').get()?.n, 0);
 });

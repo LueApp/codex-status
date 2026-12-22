@@ -19,6 +19,7 @@ import {
 import { recoverAuthentication } from './auth-recovery.js';
 import { Landing } from './Landing.js';
 import { RemotePanel } from './RemoteControl.js';
+import { DeliveryHolds } from './DeliveryHolds.js';
 import { Dashboard, type DashboardSection } from './Dashboard.js';
 import { DashboardTasks, defaultFilters, type TaskView } from './DashboardTasks.js';
 import { Icon, duration, TaskCard, TaskDetail } from './TaskViews.js';
@@ -751,6 +752,21 @@ function App() {
                       <dt>Dropped events</dt>
                       <dd>{c.dropped}</dd>
                     </dl>
+                    {!!c.held && (
+                      <div role="status">
+                        <strong>
+                          Unresolved delivery holds for {c.held} {c.held === 1 ? 'task' : 'tasks'}
+                        </strong>
+                        {auth.canManageDelivery && c.id === auth.collectorId ? (
+                          <DeliveryHolds
+                            key={displayClient.connectionScope()}
+                            heartbeat={c.lastHeartbeat}
+                          />
+                        ) : (
+                          <p>Check collector status on the original machine.</p>
+                        )}
+                      </div>
+                    )}
                     <small>{c.id.startsWith('demo-') ? 'DEMO · simulated machine' : c.id}</small>
                   </article>
                 ))}

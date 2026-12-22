@@ -157,6 +157,7 @@ export interface Collector {
   lastHeartbeat: string | null;
   queued: number;
   dropped: number;
+  held?: number;
 }
 export interface Snapshot {
   dot?: DotOverview;

@@ -3,10 +3,27 @@ import { mkdirSync, chmodSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { eventSchema, type EventData, type TaskEvent } from '../shared/events.js';
+import { rejectionSchema, type DeliveryHold, type Rejection } from '../shared/delivery.js';
 import type { LiveWorkerStatus } from './worker-activity.js';
 import { launcherIdentity } from './launcher-identity.js';
 export class SessionOwned extends Error {}
 export class ReviewConflict extends Error {}
+export class SpoolFull extends Error {}
+
+class LocalIdentityConflict extends ReviewConflict {
+  constructor(readonly row: Record<string, unknown>) {
+    super('Local queue identity mismatch.');
+  }
+}
+
+function queuedEvent(row: Record<string, unknown>) {
+  const parsed = eventSchema.safeParse(JSON.parse(String(row.json)));
+  const e = parsed.data;
+  if (!e) throw new ReviewConflict('Unknown queued event format.');
+  if (e.taskId !== row.task || e.id !== row.id || e.seq !== row.seq || e.data.kind !== row.kind)
+    throw new LocalIdentityConflict(row);
+  return e;
+}
 
 export class Spool {
   db: DatabaseSync;
@@ -22,6 +39,9 @@ export class Spool {
       CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, lease INTEGER, active INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS queue (n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, task TEXT NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, bytes INTEGER NOT NULL, json TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS queue_task ON queue(task,seq);
+      CREATE TABLE IF NOT EXISTS delivery_holds (task TEXT PRIMARY KEY, collector TEXT NOT NULL, rejection TEXT NOT NULL, retryThrough INTEGER);
+      CREATE TABLE IF NOT EXISTS delivery_pins (id TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS delivery_flight (singleton INTEGER PRIMARY KEY CHECK(singleton=1), batch TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS run_threads (thread TEXT PRIMARY KEY, task TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS reset_threads (thread TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS thread_edits (thread TEXT PRIMARY KEY, pid INTEGER NOT NULL, identity TEXT, expires INTEGER NOT NULL);
@@ -37,9 +57,6 @@ export class Spool {
     const ownsTransaction = !this.db.isTransaction;
     if (ownsTransaction) this.db.exec('BEGIN IMMEDIATE');
     try {
-      // At most 100 undelivered runs; creation and each run's latest event are reserved.
-      if (Number(this.db.prepare('SELECT COUNT(DISTINCT task) AS n FROM queue').get()!.n) >= 100)
-        throw new Error('Collector backlog contains 100 tasks; reconnect before launching more');
       const id = randomUUID();
       this.db.prepare('INSERT INTO runs VALUES (?,0,?,1)').run(id, Date.now());
       this.rememberOwner(id);
@@ -51,12 +68,23 @@ export class Spool {
       throw error;
     }
   }
+  private checkCapacity(taskId: string) {
+    // Reports and resumed runs can also re-enter an empty queue.
+    if (
+      !this.db.prepare('SELECT 1 FROM queue WHERE task=?').get(taskId) &&
+      Number(this.db.prepare('SELECT COUNT(DISTINCT task) AS n FROM queue').get()!.n) >= 100
+    )
+      throw new SpoolFull(
+        'Collector backlog contains 100 tasks; reconnect or resolve delivery holds',
+      );
+  }
   enqueue(taskId: string, data: EventData, at = new Date().toISOString()) {
     const ownsTransaction = !this.db.isTransaction;
     if (ownsTransaction) this.db.exec('BEGIN IMMEDIATE');
     try {
       const run = this.db.prepare('SELECT seq FROM runs WHERE id=?').get(taskId);
       if (!run) throw new Error('Unknown local task ID');
+      this.checkCapacity(taskId);
       const e: TaskEvent = eventSchema.parse({
         version: 1,
         id: randomUUID(),
@@ -83,10 +111,16 @@ export class Spool {
       while (stats.queued > this.maxEvents || stats.bytes > this.maxBytes) {
         const candidate = this.db
           .prepare(
-            "SELECT n FROM queue q WHERE kind != 'created' AND seq < (SELECT MAX(seq) FROM queue WHERE task=q.task) ORDER BY n LIMIT 1",
+            `SELECT n FROM queue q WHERE kind != 'created'
+            AND NOT EXISTS (SELECT 1 FROM delivery_holds h WHERE h.task=q.task)
+            AND NOT EXISTS (SELECT 1 FROM delivery_pins p WHERE p.id=q.id)
+            AND seq < (SELECT MAX(seq) FROM queue WHERE task=q.task) ORDER BY n LIMIT 1`,
           )
           .get();
-        if (!candidate) throw new Error('Queue capacity exhausted by reserved task state');
+        if (!candidate)
+          throw new SpoolFull(
+            'Queue capacity exhausted by reserved task state or pending delivery',
+          );
         this.db.prepare('DELETE FROM queue WHERE n=?').run(candidate.n);
         this.db.prepare("UPDATE meta SET value=value+1 WHERE key='dropped'").run();
         stats = this.stats();
@@ -98,20 +132,157 @@ export class Spool {
       throw error;
     }
   }
-  batch(): TaskEvent[] {
-    const rows = this.db.prepare('SELECT json,bytes FROM queue ORDER BY n LIMIT 50').all() as {
-      json: string;
-      bytes: number;
-    }[];
+  batch(collector?: string): TaskEvent[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM queue q WHERE NOT EXISTS
+      (SELECT 1 FROM delivery_holds h WHERE h.task=q.task AND (h.retryThrough IS NULL OR h.collector<>?))
+      ORDER BY n LIMIT 50`,
+      )
+      .all(collector ?? null);
     let size = 0;
-    return rows.filter((r) => (size += r.bytes) <= 768 * 1024).map((r) => JSON.parse(r.json));
+    return rows.filter((r) => (size += Number(r.bytes)) <= 768 * 1024).map(queuedEvent);
+  }
+
+  private write<T>(work: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = work();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  private hold(collector: string, rejection: Rejection) {
+    this.db
+      .prepare('INSERT OR REPLACE INTO delivery_holds VALUES(?,?,?,NULL)')
+      .run(rejection.taskId, collector, JSON.stringify(rejection));
+  }
+  // The lease serializes daemon instances, never holding SQLite over HTTP.
+  // Unlike the lease, pins survive crashes and ambiguous acknowledgments.
+  async deliver(
+    collector: string,
+    send: (events: TaskEvent[], batchId: string) => Promise<Rejection | { acknowledged: string[] }>,
+  ) {
+    const batchId = randomUUID();
+    const batch = this.write(() => {
+      const now = Date.now();
+      if (this.db.prepare('SELECT 1 FROM delivery_flight WHERE expires>?').get(now)) return [];
+      let rows: TaskEvent[];
+      try {
+        rows = this.batch(collector);
+      } catch (error) {
+        // Only a verifiable disagreement between the durable key and its
+        // payload is permanent. Never send a misbound event to the server.
+        if (!(error instanceof LocalIdentityConflict)) throw error;
+        const { id: eventId, task: taskId, seq } = error.row;
+        this.hold(
+          collector,
+          rejectionSchema.parse({
+            version: 1,
+            code: 'event-identity',
+            batchId,
+            eventId,
+            taskId,
+            seq,
+          }),
+        );
+        return [];
+      }
+      if (rows.length) {
+        this.db
+          .prepare('INSERT OR REPLACE INTO delivery_flight VALUES(1,?,?)')
+          .run(batchId, now + 30000);
+        const pin = this.db.prepare('INSERT OR IGNORE INTO delivery_pins VALUES(?)');
+        for (const e of rows) pin.run(e.id);
+      }
+      return rows;
+    });
+    if (!batch.length) return 0;
+    const release = () =>
+      this.db.prepare('DELETE FROM delivery_flight WHERE batch=?').run(batchId).changes;
+    try {
+      const receipt = await send(batch, batchId);
+      return this.write(() => {
+        if (!release()) throw new Error('Delivery lease superseded');
+        if ('acknowledged' in receipt) {
+          const { acknowledged } = receipt;
+          if (
+            !Array.isArray(acknowledged) ||
+            acknowledged.length !== batch.length ||
+            !batch.every((e) => acknowledged.includes(e.id))
+          )
+            throw new Error('Backend acknowledgment mismatch');
+          this.removeAcknowledged(acknowledged);
+          return batch.length;
+        }
+        const { taskId, eventId, seq } = receipt;
+        if (
+          receipt.batchId !== batchId ||
+          !batch.some(
+            (e) =>
+              e.taskId === taskId &&
+              e.id === eventId &&
+              e.seq === seq &&
+              (receipt.code !== 'task-created' || e.data.kind === 'created'),
+          ) ||
+          !this.db
+            .prepare('SELECT 1 FROM queue WHERE task=? AND id=? AND seq=?')
+            .get(taskId, eventId, seq)
+        )
+          throw new Error('Backend rejection mismatch');
+        this.hold(collector, receipt);
+        return 0;
+      });
+    } catch (err) {
+      release();
+      throw err;
+    }
+  }
+  holds(collector: string): DeliveryHold[] {
+    return this.db
+      .prepare('SELECT rejection,retryThrough FROM delivery_holds WHERE collector=? ORDER BY rowid')
+      .all(collector)
+      .map((row) => ({
+        ...rejectionSchema.parse(JSON.parse(String(row.rejection))),
+        retrying: row.retryThrough !== null,
+      }));
+  }
+  retry(collector: string, taskId: string, batchId: string) {
+    // One explicit retry for this exact incident. Keep the whole backlog
+    // protected until the last retained row has been acknowledged.
+    return this.write(
+      () =>
+        !!this.db
+          .prepare(
+            `UPDATE delivery_holds SET retryThrough=(SELECT max(n) FROM queue WHERE task=?)
+      WHERE collector=? AND task=? AND retryThrough IS NULL AND json_extract(rejection,'$.batchId')=?
+      AND EXISTS(SELECT 1 FROM queue WHERE task=delivery_holds.task AND id=json_extract(rejection,'$.eventId') AND seq=json_extract(rejection,'$.seq'))`,
+          )
+          .run(taskId, collector, taskId, batchId).changes,
+    );
+  }
+  pendingForEdit(taskId: string) {
+    if (this.db.prepare('SELECT 1 FROM delivery_holds WHERE task=?').get(taskId))
+      throw new ReviewConflict(
+        'Resolve the delivery hold on the original machine before editing this task.',
+      );
+    return this.db
+      .prepare('SELECT * FROM queue WHERE task=? ORDER BY seq')
+      .all(taskId)
+      .map(queuedEvent);
   }
   reviewTask(
     input: { id: string; taskId: string; action: 'done' | 'reopen'; expectedSeq: number },
     validate: () => void,
+    check: (events: TaskEvent[]) => void,
   ) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      const pending = this.pendingForEdit(input.taskId);
       const previous = this.db.prepare('SELECT * FROM task_reviews WHERE request=?').get(input.id);
       if (previous) {
         if (
@@ -120,8 +291,17 @@ export class Spool {
           Number(previous.expected_seq) !== input.expectedSeq
         )
           throw new ReviewConflict('This action ID was already used for a different request.');
+        const event = eventSchema.parse(JSON.parse(String(previous.event)));
+        if (
+          event.taskId !== input.taskId ||
+          event.seq !== input.expectedSeq + 1 ||
+          event.data.kind !== 'review' ||
+          event.data.action !== input.action
+        )
+          throw new ReviewConflict('Review event identity mismatch.');
+        check([...pending, event]);
         this.db.exec('COMMIT');
-        return JSON.parse(previous.event as string) as TaskEvent;
+        return event;
       }
       const thread = this.db
         .prepare('SELECT thread FROM run_threads WHERE task=?')
@@ -141,6 +321,7 @@ export class Spool {
         throw new ReviewConflict('New task updates are waiting to sync. Refresh and try again.');
       validate();
       const event = this.enqueue(input.taskId, { kind: 'review', action: input.action });
+      check([...pending, event]);
       this.db
         .prepare('INSERT INTO task_reviews VALUES (?,?,?,?,?)')
         .run(input.id, input.taskId, input.action, input.expectedSeq, JSON.stringify(event));
@@ -290,6 +471,7 @@ export class Spool {
       let id: string;
       if (existing) {
         id = existing.id as string;
+        this.checkCapacity(id);
         this.db.prepare('UPDATE runs SET active=1,lease=? WHERE id=?').run(Date.now(), id);
         this.rememberOwner(id);
       } else {
@@ -303,15 +485,16 @@ export class Spool {
       throw error;
     }
   }
+  private removeAcknowledged(ids: string[]) {
+    const remove = this.db.prepare(`DELETE FROM queue WHERE id=? AND NOT EXISTS
+      (SELECT 1 FROM delivery_holds h WHERE h.task=queue.task AND h.retryThrough IS NULL)`);
+    const unpin = this.db.prepare('DELETE FROM delivery_pins WHERE id=?');
+    for (const id of ids) if (remove.run(id).changes) unpin.run(id);
+    this.db.exec(`DELETE FROM delivery_holds WHERE retryThrough IS NOT NULL AND NOT EXISTS
+      (SELECT 1 FROM queue WHERE task=delivery_holds.task AND n<=delivery_holds.retryThrough)`);
+  }
   ack(ids: string[]) {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      for (const id of ids) this.db.prepare('DELETE FROM queue WHERE id=?').run(id);
-      this.db.exec('COMMIT');
-    } catch (e) {
-      this.db.exec('ROLLBACK');
-      throw e;
-    }
+    this.write(() => this.removeAcknowledged(ids));
   }
   stats() {
     const row = this.db
@@ -319,6 +502,7 @@ export class Spool {
       .get()!;
     return {
       queued: Number(row.n),
+      held: Number(this.db.prepare('SELECT COUNT(*) AS n FROM delivery_holds').get()!.n),
       bytes: Number(row.bytes),
       dropped: Number(this.db.prepare("SELECT value FROM meta WHERE key='dropped'").get()!.value),
     };
