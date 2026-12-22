@@ -1,6 +1,48 @@
 # Connect one private project to Dot
 
-Codex Status 0.40.0 on Linux can route a software brief from a private custom MCP connection to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard remains the authority for queue, execution and acceptance state. An explicit coordinator note is the answer returned to Dot.
+Codex Status 0.41.0 on Linux can route a software brief from a private custom MCP connection to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard remains the authority for queue, execution and acceptance state. An explicit coordinator note is the answer returned to Dot.
+
+## Start or resume a standalone laptop session
+
+Service 0.41.0 adds five tools to the private reviewed connection. Refresh the existing plugin in ChatGPT once after upgrading. Keep the laptop, Codex Status service, collector and tunnel online. Use `list_session_targets` to check this connection even if another app reports the laptop offline. An online response with `no-active-target` means the laptop answered but has no usable standalone checkout.
+
+Standalone access starts disabled. It is independent of automatic project queuing and worker profiles. It uses the existing connection for authentication, so the original project binding must remain valid. No assignment, worker, worktree or project subscription is created. **Every caller on the connection** can start and resume tasks in the configured checkout up to the selected maximum. The service launches those requests without another dashboard approval. Model usage can accrue.
+
+Run these commands on the laptop from the root of a separate Git checkout. Choose your own short name in place of `example`.
+
+```sh
+bridge="$HOME/.local/lib/codex-status/dist/server/dot/cli.js"
+node "$bridge" sessions --target example --cwd "$(pwd -P)" --max-permission read-only
+node "$bridge" status
+```
+
+| Local maximum | Choices available to Dot on each turn |
+| --- | --- |
+| `read-only` (default) | Read-only inspection. Codex can read files outside the checkout. |
+| `workspace-write` | Read-only inspection or edits under the workspace sandbox. |
+| `full-access` | Both sandboxed modes plus full access, which disables the sandbox and can change files outside the checkout. Only enable this for a fully trusted connection. |
+
+The target selects a starting directory. It cannot limit what an unsandboxed process can do. A new or resumed turn defaults to `read-only` even when a higher maximum is enabled. Each turn must request its own permission. Dot cannot raise the local maximum, select an arbitrary path or take a managed workspace. Existing group permissions remain separate. The native session must confirm the requested directory and permission before work begins.
+
+Try this in Dot after setup.
+
+> List session targets. Start one independent read-only session on example with key review-1. Review the current diff and explain the risks. Check the launch using the same key. Do not submit a project assignment.
+
+Then ask Dot to continue.
+
+> Resume the same session from review-1 in example with key review-2 and read-only permission. Explain the first finding in more detail.
+
+| Tool | What to supply and check |
+| --- | --- |
+| `list_session_targets` | Takes no arguments. Check the live service, machine, target and allowed permissions. |
+| `list_sessions` | Supply `target`. Returns opaque references and last update times for saved or recently launched independent sessions. Use `nextOffset` as `offset` to page. Archived sessions, subagents and currently enrolled participants are excluded. Ask for clarification if the session is ambiguous. |
+| `start_session` | Supply `target`, a fresh `key`, `prompt` and optional `permission`. A new task appears in Overview with the target name and key. |
+| `resume_session` | Supply the same fields with a fresh key and the exact `session` reference from a status or list response. Busy sessions and changed directories can prevent launch. |
+| `get_session_status` | Supply the original `target` and `key`. A reservation can be `starting` before a turn begins. Check `turnStarted`, `state`, `needsInput` and `exitCode`. Find the output, questions and Stop control on the task in Codex Status. |
+
+Use a key of up to 64 letters, digits, dots, underscores or hyphens beginning with a letter or digit. Limit prompts to 4,000 characters and omit credentials. After an uncertain delivery check the same key first. Retrying identical input reuses the reservation. Changed input with the same key conflicts. Standalone status does not forward transcripts, native session IDs, directory paths or final answers to Dot. Project notifications apply only to coordinator requests.
+
+One standalone checkout can be configured at a time. To change the directory or maximum, first run `node "$bridge" sessions --disable` and then repeat setup. Disabling removes remote access to standalone starts, resumes and status. Disconnecting also removes the setting. Use the dashboard to stop an already running task.
 
 ## Use a connected project
 

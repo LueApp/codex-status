@@ -62,7 +62,12 @@ type CoordinatedLaunch = {
   };
 };
 export class Executions {
-  guardWorkspace?: (input: ExecutionRequest, cwd: string, managed: boolean) => void;
+  guardWorkspace?: (
+    input: ExecutionRequest,
+    cwd: string,
+    managed: boolean,
+    standaloneDot?: boolean,
+  ) => void;
   private readonly maxConcurrentRuns: number;
   private children = new Set<ChildProcess>();
   private controls = new Map<
@@ -307,15 +312,24 @@ export class Executions {
     // A reviewed Dot grant must never become the default for an ordinary manual resume.
     const row = this.store.db
       .prepare(
-        "SELECT json FROM executions WHERE json_extract(json,'$.sessionId')=? AND json_extract(json,'$.coordination.dotPermission') IS NULL ORDER BY rowid DESC LIMIT 1",
+        `SELECT json FROM executions WHERE json_extract(json,'$.sessionId')=?
+        AND json_extract(json,'$.coordination.dotPermission') IS NULL
+        ORDER BY coalesce(json_extract(json,'$.standaloneDot'),0),rowid DESC LIMIT 1`,
       )
       .get(sessionId);
     // Older releases did not record these choices. Never infer permission from
     // machine defaults, another session, or a successful command.
-    const parsed = runSettingsSchema.safeParse(row && JSON.parse(row.json as string).runSettings);
+    const record = row && (JSON.parse(row.json as string) as ExecutionRecord);
+    if (record?.standaloneDot)
+      return { bypass: false, skipGitRepoCheck: false, sandbox: 'read-only' as const };
+    const parsed = runSettingsSchema.safeParse(record?.runSettings);
     return parsed.success ? parsed.data : null;
   }
-  async launch(input: ExecutionRequest, coordination?: CoordinatedLaunch) {
+  async launch(
+    input: ExecutionRequest,
+    coordination?: CoordinatedLaunch,
+    standaloneDotGuard?: (cwd: string) => void,
+  ) {
     if (!this.config.enabled) throw new Error('Execution is disabled on this service');
     const digest = createHash('sha256').update(JSON.stringify(input)).digest('hex');
     const reserved = () => {
@@ -359,8 +373,11 @@ export class Executions {
     if (resumeId) this.checkSession({ ...input, mode: 'resume', sessionId: resumeId });
     if (input.workspaceHandoff && (coordination || !this.guardWorkspace))
       throw new ExecutionSessionConflictError();
-    if (!input.workspaceHandoff) this.guardWorkspace?.(input, cwd, !!coordination);
+    if (!input.workspaceHandoff)
+      this.guardWorkspace?.(input, cwd, !!coordination, !!standaloneDotGuard);
     coordination?.guard();
+    // Revalidate the local opt-in after asynchronous directory resolution.
+    standaloneDotGuard?.(cwd);
     const attachments = saveAttachments(this.config.spoolPath, input.attachments);
     if (input.uploadIds?.length) {
       const uploaded = new Uploads(this.store, this.config.spoolPath).references(input.uploadIds);
@@ -372,6 +389,7 @@ export class Executions {
       : input.prompt;
     const record: ExecutionRecord = {
       id: input.id,
+      ...(standaloneDotGuard ? { standaloneDot: true } : {}),
       mode: input.mode,
       status: 'starting',
       taskId: null,
@@ -499,7 +517,11 @@ export class Executions {
     const env = {
       ...process.env,
       CODEX_STATUS_CREATION: coordination?.creation ? '1' : '',
-      CODEX_STATUS_DOT_PERMISSION: coordination?.dotPermission ? '1' : '',
+      CODEX_STATUS_DOT_PERMISSION: standaloneDotGuard
+        ? 'standalone'
+        : coordination?.dotPermission
+          ? '1'
+          : '',
       CODEX_STATUS_REPORTING: coordination?.reporting ?? '',
       CODEX_STATUS_REPORT_TARGET: coordination?.workerReport
         ? JSON.stringify(coordination.workerReport)

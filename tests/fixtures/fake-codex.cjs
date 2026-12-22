@@ -203,7 +203,14 @@ if (args[0] === 'app-server') {
         resumed = false;
         respond(request, {
           thread: { id: threadId, cwd, name: 'Fixture task' },
-          sandbox: { type: sandbox === 'read-only' ? 'readOnly' : 'workspaceWrite' },
+          sandbox: {
+            type:
+              sandbox === 'danger-full-access'
+                ? 'dangerFullAccess'
+                : sandbox === 'read-only' && !fs.existsSync(join(cwd, 'wrong-sandbox'))
+                  ? 'readOnly'
+                  : 'workspaceWrite',
+          },
           model: params.model ?? 'fixture-model',
           reasoningEffort: params.config?.model_reasoning_effort ?? null,
           approvalPolicy: params.approvalPolicy,

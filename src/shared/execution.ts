@@ -50,6 +50,7 @@ export const executionSchema = z
 export type ExecutionRequest = z.infer<typeof executionSchema>;
 export interface ExecutionRecord {
   id: string;
+  standaloneDot?: true;
   mode: string;
   status: 'starting' | 'running' | 'ended' | 'failed' | 'unknown' | 'stopped';
   taskId: string | null;

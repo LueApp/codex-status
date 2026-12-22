@@ -1,4 +1,4 @@
-import { creationProfile } from '../../shared/coordination.js';
+import { creationProfile, sessionPermission } from '../../shared/coordination.js';
 import { approvedProfiles, physicalDirectory } from '../coordination-workspace.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -23,6 +23,7 @@ import { z } from 'zod';
 import { activeGrant, digest, grant, privatePath, resolveTarget, target } from './binding.js';
 import { files, localCall, runTunnel } from './connection.js';
 import { eligibleForAutomatic, policyFile, policyScope } from './assignments.js';
+import { prepareSession, sessionFile, sessionTarget } from './sessions.js';
 
 process.umask(0o077);
 const home = homedir();
@@ -42,6 +43,8 @@ const help = `Codex Status Dot · one private project
   prepare --project NAME --cwd ABSOLUTE_DIRECTORY [--client ABSOLUTE_TUNNEL_BINARY] [--replace-draft]
   status
   assignments --project NAME --policy automatic|review
+  sessions --target NAME --cwd ABSOLUTE_GIT_ROOT [--max-permission read-only|workspace-write|full-access]
+  sessions --disable
   profiles [--effort LEVEL --tier fast|default] [--auto-base FULL_COMMIT_ID]
   connect [--trust-private-tunnel]
   stop
@@ -49,6 +52,8 @@ const help = `Codex Status Dot · one private project
   disconnect
 Connect prompts on your terminal. Never paste credentials into chat. By default the dashboard operator approves each brief.
 Automatic queues briefs from every caller on this private connection while all sessions are sandboxed. Permission changes still need review.
+Sessions allows all private callers to start and resume independent sessions in one checkout. The default maximum is read-only.
+Full access disables the sandbox. Even read-only can read beyond the checkout. Output stays on the dashboard.
 The optional trust mode gives every caller of this private tunnel direct access to the saved coordinator's permissions.
 Stop suspends connectivity. Disconnect also withdraws the grant and deletes the local tunnel credentials.
 Neither action stops already running work. Use the dashboard to pause dispatch or stop a running task.`;
@@ -175,6 +180,9 @@ async function main() {
       'auto-base': { type: 'string' },
       project: { type: 'string' },
       policy: { type: 'string' },
+      target: { type: 'string' },
+      'max-permission': { type: 'string' },
+      disable: { type: 'boolean' },
       cwd: { type: 'string' },
       client: { type: 'string' },
       'trust-private-tunnel': { type: 'boolean' },
@@ -191,7 +199,10 @@ async function main() {
     (cmd !== 'connect' && v['trust-private-tunnel']) ||
     (cmd !== 'assignments' && v.policy !== undefined) ||
     (cmd !== 'assignments' && cmd !== 'prepare' && v.project !== undefined) ||
-    (cmd !== 'prepare' && (v.cwd || v.client || v['replace-draft']))
+    (cmd !== 'sessions' &&
+      (v.target !== undefined || v['max-permission'] !== undefined || v.disable)) ||
+    (cmd !== 'sessions' && cmd !== 'prepare' && v.cwd !== undefined) ||
+    (cmd !== 'prepare' && (v.client || v['replace-draft']))
   )
     throw Error(help);
   if (cmd === 'prepare') {
@@ -259,6 +270,7 @@ async function main() {
         for (const file of [
           grantFile,
           policyFile(paths.spool),
+          sessionFile(paths.spool),
           join(state, 'results.sqlite'),
           join(state, 'attention.sqlite'),
         ])
@@ -274,6 +286,16 @@ async function main() {
     return;
   }
   const current = activeGrant(paths.spool);
+  if (cmd === 'sessions' && v.disable) {
+    if (v.target !== undefined || v.cwd !== undefined || v['max-permission'] !== undefined)
+      throw Error(help);
+    if (existsSync(state)) {
+      privatePath(state, true);
+      rmSync(sessionFile(paths.spool), { force: true });
+    }
+    console.log('Standalone Dot starts disabled. Existing tasks are unchanged.');
+    return;
+  }
   if (cmd === 'status') {
     console.log('Project', b.project, '·', b.cwd);
     const actual = onTarget(paths, b.project, b.cwd);
@@ -290,6 +312,11 @@ async function main() {
       Object.keys(approvedProfiles(paths.spool, b.group)).join(', ') || 'none',
     );
     if (current) {
+      const saved = sessionTarget(paths.spool, current);
+      console.log(
+        'Standalone session target',
+        saved ? saved.name + ' · maximum ' + saved.maximum : 'disabled',
+      );
       const info = await localCall(
         paths.port,
         read(serviceFile),
@@ -302,10 +329,35 @@ async function main() {
     }
     return;
   }
-  if (!['connect', 'start', 'run', 'profiles', 'assignments'].includes(cmd)) throw Error(help);
+  if (!['connect', 'start', 'run', 'profiles', 'assignments', 'sessions'].includes(cmd))
+    throw Error(help);
   const { binding, profile } = onTarget(paths, b.project, b.cwd);
   if (JSON.stringify(binding) !== JSON.stringify(b))
     throw Error('Project profile or coordinator changed. Check enrollment before reconnecting.');
+  if (cmd === 'sessions') {
+    if (
+      !v.target ||
+      !v.cwd ||
+      !current ||
+      policyScope(current) !== policyScope({ ...current, ...b })
+    )
+      throw Error(
+        'Use sessions --target NAME --cwd ABSOLUTE_GIT_ROOT [--max-permission read-only|workspace-write|full-access] on the current connection.',
+      );
+    const file = sessionFile(paths.spool);
+    const maximum = sessionPermission.parse(v['max-permission'] ?? 'read-only');
+    const saved = JSON.stringify(prepareSession(current, v.target, v.cwd, maximum));
+    if (existsSync(file) && read(file) !== saved)
+      throw Error('An existing target is configured. Disable it before changing the checkout.');
+    store(file, saved);
+    console.log(
+      'Enabled standalone starts and resumes for all callers on this connection',
+      v.target,
+      '· maximum',
+      maximum,
+    );
+    return;
+  }
   if (cmd === 'assignments') {
     if (v.policy !== 'automatic' && v.policy !== 'review') throw Error(help);
     if (

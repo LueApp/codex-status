@@ -1,6 +1,6 @@
 import { dotRespondent, sessionPermission } from '../../shared/coordination.js';
 import { decisionRef, decisionAnswers } from '../../shared/questions.js';
-import { digest, dotInput, type DotInput } from './binding.js';
+import { digest, dotInput, sessionArgs, sessionInput, type DotInput } from './binding.js';
 import Fastify from 'fastify';
 import { z } from 'zod';
 import { definition, Events, RpcError } from './events.js';
@@ -78,6 +78,38 @@ export type Bridge = {
   updates: Events;
   valid: () => boolean;
 };
+const turnAdvice =
+  'Choose a unique stable key for each turn. Default read-only. Use workspace-write only for authorized edits. Full-access disables the sandbox and requires an explicit user request. Never send credentials. After uncertainty check get_session_status with the same target and key.';
+const sessionDescriptions = {
+  list_session_targets:
+    'Check the live Codex Status service for separate laptop New task targets. These are independent of the enrolled project and Desktop availability. Never substitute another checkout.',
+  list_sessions:
+    'List standalone laptop session references and timestamps in one named target. Use nextOffset for more. Ask if the exact session is unclear. Never guess a session.',
+  start_session:
+    'On explicit request, start a separate laptop Codex New task in an exact list_session_targets checkout. No coordinator. ' +
+    turnAdvice,
+  resume_session:
+    'On explicit request, resume one exact standalone laptop session from list_sessions or get_session_status. Never substitute a new session. ' +
+    turnAdvice,
+  get_session_status:
+    'Read a standalone laptop task by its original target and key. Only turnStarted confirms a turn began. State and exit code do not establish the review result. Output, questions and Stop are in Codex Status.',
+};
+const sessionTools = (Object.keys(sessionArgs) as (keyof typeof sessionArgs)[]).map((name) => {
+  const inputSchema = z.toJSONSchema(sessionArgs[name], { target: 'draft-7' });
+  delete inputSchema.$schema;
+  const write = name === 'start_session' || name === 'resume_session';
+  return {
+    name,
+    description: sessionDescriptions[name],
+    inputSchema,
+    annotations: {
+      readOnlyHint: !write,
+      destructiveHint: write,
+      idempotentHint: true,
+      openWorldHint: write,
+    },
+  };
+});
 function permissionTool(project: string) {
   return {
     name: 'request_session_permission',
@@ -245,10 +277,13 @@ export function adapter(source: StatusSource, token: string, events?: Events, br
           ...(bridge
             ? {
                 instructions:
+                  (source.canRequestPermissions
+                    ? 'For a standalone laptop session, check list_session_targets and use start_session or resume_session once for the exact named checkout. Never route that task through the coordinator. '
+                    : '') +
                   'Use the connected project for explicit software assignments. Never guess another project. Submit the brief once. For notifications subscribe to status.request_updated first and renew before refreshBefore. Include Codex token usage in the final report. Read get_project_request for usage details or uncertainty. If usage is pending, recheck after the runs end. Never guess missing counters. Ask for clarification if the target is ambiguous. On a question, read get_project_request. Check the brief and prior user decisions before asking the user. Answer liveQuestions via answer_project_question, never by submitting work. For a reported question without a live turn, use a linked follow-up. Do not infer consent.',
               }
             : {}),
-          serverInfo: { name: 'codex-status-local', version: bridge ? '1.5.0' : '0.1.0' },
+          serverInfo: { name: 'codex-status-local', version: bridge ? '1.6.0' : '0.1.0' },
         };
       }
       case 'ping':
@@ -264,12 +299,33 @@ export function adapter(source: StatusSource, token: string, events?: Events, br
                   requestTool(source.project, true),
                   cancelTool(source.project),
                   ...(source.canRequestPermissions ? [answerTool(source.project)] : []),
+                  ...(source.canRequestPermissions ? sessionTools : []),
                 ]
               : []),
           ],
         };
       case 'tools/call': {
-        if (bridge && z.object({ name: z.string() }).parse(p).name !== tool) {
+        const name = z.object({ name: z.string() }).parse(p).name;
+        if (bridge && name !== tool) {
+          if (Object.hasOwn(sessionArgs, name)) {
+            if (!source.canRequestPermissions || !source.position())
+              throw new RpcError(-32602, 'Standalone sessions unavailable.');
+            const call = z
+              .object({
+                arguments:
+                  name === 'list_session_targets'
+                    ? sessionArgs.list_session_targets.default({})
+                    : sessionArgs[name as keyof typeof sessionArgs],
+              })
+              .parse(p);
+            const data = sessionInput.parse({
+              ...call.arguments,
+              op: name,
+              project: source.project,
+            });
+            const receipt = await bridge.call(data);
+            return { content: [{ type: 'text', text: JSON.stringify(receipt) }] };
+          }
           const call = z
             .object({
               name: z.enum([

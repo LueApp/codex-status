@@ -21,6 +21,7 @@ import {
   digest,
   matchesTarget,
   type DotInput,
+  type SessionInput,
   type Grant,
 } from './binding.js';
 import { equal } from './webhook.js';
@@ -516,7 +517,7 @@ export class DotInbox {
       throw new DotError('Dot connection unavailable.', 403);
     return b;
   }
-  call(token: string, cmd: Exclude<DotInput, { op: 'answer' }>) {
+  call(token: string, cmd: Exclude<DotInput, { op: 'answer' } | SessionInput>) {
     const b = this.authorize(token, cmd.project);
     if (cmd.op === 'check')
       return { mode: b.mode, assignmentPolicy: assignmentPolicy(this.db, this.spool, b) };

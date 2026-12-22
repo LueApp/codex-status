@@ -237,6 +237,8 @@ async function main() {
           })
         : null;
     const cwd = await workingDirectory(values.cwd ?? session?.cwd ?? process.cwd(), true);
+    if (process.env.CODEX_STATUS_DOT_PERMISSION === 'standalone' && session && session.cwd !== cwd)
+      throw new DirectoryError('The session directory changed. Refresh the saved laptop sessions.');
     await runActive({
       spool,
       cwd,

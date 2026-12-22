@@ -2127,6 +2127,271 @@ test('Dot collects related routine results in one review but never waits past th
   }
 });
 
+test('Dot standalone New task uses one locally approved checkout, no coordinator and one durable execution', async () => {
+  const f = await fixture(2, 2);
+  let bridge: Awaited<ReturnType<typeof openBridge>> | undefined;
+  try {
+    const { paths, grant, key, state } = dotSetup(f);
+    const { project, group, coordinator, cwd, profileHash } = grant;
+    const dir = join(f.dir, '.config/codex-status/dot');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(dir, 'project.json'),
+      JSON.stringify({ ...paths, target: { project, group, coordinator, cwd, profileHash } }),
+      { mode: 0o600 },
+    );
+    const config = (...args: string[]) =>
+      spawnSync(
+        process.execPath,
+        ['--import', 'tsx', 'src/server/dot/cli.ts', 'sessions', ...args],
+        { env: { ...process.env, HOME: f.dir }, encoding: 'utf8' },
+      );
+    const checkout = join(f.dir, 'separate');
+    mkdirSync(checkout);
+    const target = 'urdf-raw';
+    const enable = () => config('--target', target, '--cwd', checkout);
+    const call = async (name: string, args: object = {}) => {
+      const res = await fetch(bridge!.address + '/mcp', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-internal-auth': readFileSync(join(bridge!.work, 'header.key'), 'utf8'),
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name, arguments: args },
+        }),
+      });
+      const body = await res.json();
+      return body.error ? body : JSON.parse(body.result.content[0].text);
+    };
+    const list = () => call('list_session_targets');
+    const ref = { target, key: 'mr-35' };
+    const prompt = 'Review the naming change in MR !35. Do not edit files.';
+    const start = (extra: object = {}) => call('start_session', { ...ref, prompt, ...extra });
+    const status = () => call('get_session_status', ref);
+    const runs = () =>
+      f.server.store.db
+        .prepare('SELECT json FROM executions')
+        .all()
+        .map((row) => JSON.parse(String(row.json)) as ExecutionRecord)
+        .filter((r) => r.cwd === checkout);
+    bridge = await openBridge(paths, grant, key);
+    assert.deepEqual(await list(), {
+      service: 'online',
+      unavailable: 'no-active-target',
+      targets: [],
+    });
+    assert.ok((await start()).error);
+    assert.notEqual(enable().status, 0);
+    assert.equal(spawnSync('git', ['init', '-q', checkout]).status, 0);
+    const saved = enable();
+    assert.equal(saved.status, 0, saved.stderr);
+    assert.deepEqual((await list()).targets, [
+      { target, permissions: ['read-only'], machine: 'fixture' },
+    ]);
+    for (const bad of [
+      { target: project },
+      { project },
+      { cwd: checkout },
+      { sandbox: 'workspace-write' },
+      { bypass: true },
+      { permission: 'full-access' },
+      { permission: 'workspace-write' },
+      { op: 'submit' },
+      { prompt: 'Bearer abcdef' },
+      { prompt: '' },
+    ])
+      assert.ok((await start(bad)).error);
+    assert.ok((await status()).error);
+    assert.equal(runs().length, 0);
+    const [first, again] = await Promise.all([start(), start()]);
+    assert.equal(first.key, ref.key, JSON.stringify(first));
+    assert.equal(again.key, ref.key, JSON.stringify(again));
+    assert.equal(runs().length, 1);
+    const record = await f.ended(runs()[0].id);
+    assert.equal(record.status, 'ended', record.error ?? '');
+    assert.equal(record.mode, 'new');
+    assert.ok(record.sessionId && !f.ids.some((id) => id === record.sessionId));
+    assert.equal(record.coordination, undefined);
+    assert.deepEqual(record.runSettings, {
+      sandbox: 'read-only',
+      bypass: false,
+      skipGitRepoCheck: false,
+    });
+    const result = await status();
+    assert.equal(result.turnStarted, true);
+    assert.equal(result.state, 'ended');
+    assert.equal(result.exitCode, 0);
+    for (const value of [checkout, record.sessionId, record.id, key, prompt])
+      assert.ok(!JSON.stringify(result).includes(value));
+    assert.ok((await start({ prompt: 'Different task' })).error);
+    assert.equal(f.events().length, 0);
+    const spool = new Spool(paths.spool);
+    try {
+      for (let batch = spool.batch(); batch.length; batch = spool.batch()) {
+        f.server.store.ingest('local', batch);
+        spool.ack(batch.map((e) => e.id));
+      }
+    } finally {
+      spool.close();
+    }
+    const tasks = (
+      await f.server.app.inject({ url: '/api/snapshot', headers: f.headers })
+    ).json<Snapshot>().tasks;
+    const task = tasks.find((t) => t.id === record.taskId);
+    assert.ok(task && !task.coordination);
+    assert.equal(task?.title, result.title);
+    assert.equal(task?.workingDirectory, checkout);
+    await bridge.close();
+    bridge = undefined;
+    await f.restart();
+    bridge = await openBridge(paths, grant, key);
+    assert.deepEqual(await start(), result);
+    assert.equal(runs().length, 1);
+    assert.equal(f.events().length, 0);
+    const file = join(state, 'session.json');
+    chmodSync(file, 0o644);
+    assert.ok((await start({ key: 'wrong-mode' })).error);
+    chmodSync(file, 0o600);
+    writeFileSync(join(checkout, 'wrong-sandbox'), '');
+    const denied = await start({ key: 'sandbox-check' });
+    assert.equal(denied.state, 'starting');
+    const withheld = await f.ended(runs().find((r) => r.id !== record.id)!.id);
+    assert.equal(withheld.turnStarted, false);
+    assert.equal(withheld.status, 'failed');
+    assert.equal(config('--disable').status, 0);
+    assert.deepEqual((await list()).targets, []);
+    assert.ok((await start({ key: 'revoked' })).error);
+    assert.ok((await status()).error);
+    assert.equal(runs().length, 2);
+    rmSync(join(checkout, 'wrong-sandbox'));
+    const optIn = config('--target', target, '--cwd', checkout, '--max-permission', 'full-access');
+    assert.equal(optIn.status, 0, optIn.stderr);
+    const permissions = ['read-only', 'workspace-write', 'full-access'];
+    assert.deepEqual((await list()).targets[0].permissions, permissions);
+    const listSessions = () => call('list_sessions', { target });
+    assert.deepEqual(
+      (await listSessions()).sessions.map((s: any) => s.session),
+      [result.session],
+    );
+    const resume = (permission: string, extra: object = {}) =>
+      call('resume_session', {
+        target,
+        key: 'continue-' + permission,
+        session: result.session,
+        permission,
+        prompt: 'Continue the review',
+        ...extra,
+      });
+    assert.ok((await resume('read-only', { session: f.W.thread })).error);
+    assert.ok((await resume('read-only', { session: 'l-' + '0'.repeat(32) })).error);
+    assert.ok((await resume('read-only', { target: 'elsewhere' })).error);
+    assert.ok((await resume('read-only', { key: ref.key })).error);
+    assert.equal(runs().length, 2);
+    for (const permission of permissions) {
+      for (const mode of ['new', 'resume']) {
+        const before = runs().length;
+        const launch = () =>
+          mode === 'new' ? start({ key: 'new-' + permission, permission }) : resume(permission);
+        const receipt = await launch();
+        assert.equal(receipt.mode, mode, JSON.stringify(receipt));
+        assert.equal(receipt.permission, permission);
+        assert.equal(runs().length, before + 1);
+        const sent = await f.ended(runs().at(-1)!.id);
+        assert.equal(sent.status, 'ended', sent.error ?? JSON.stringify(sent));
+        assert.equal(sent.turnStarted, true);
+        assert.equal(sent.runSettings!.bypass, permission === 'full-access');
+        assert.equal(
+          sent.runSettings!.sandbox,
+          permission === 'read-only' ? 'read-only' : 'workspace-write',
+        );
+        assert.equal(sent.sessionId === record.sessionId, mode === 'resume');
+        assert.equal(sent.coordination, undefined);
+        const after = await call('get_session_status', { target, key: receipt.key });
+        assert.equal(after.state, 'ended');
+        assert.equal(after.session === result.session, mode === 'resume');
+        assert.deepEqual(await launch(), after);
+        assert.equal(runs().length, before + 1);
+      }
+    }
+    assert.equal(f.events().length, 0);
+    assert.equal((await listSessions()).sessions.length, 4);
+    const settings = await f.server.app.inject({
+      url: '/api/executions?sessionId=' + record.sessionId,
+      headers: f.headers,
+    });
+    assert.deepEqual(settings.json().replySettings, {
+      bypass: false,
+      skipGitRepoCheck: false,
+      sandbox: 'read-only',
+    });
+    const existing = randomUUID();
+    const catalog = (thread: string, changes: object = {}) => {
+      const entry = {
+        id: thread,
+        updatedAt: new Date().toISOString(),
+        archived: false,
+        cwd: checkout,
+        machine: 'fixture',
+        ...changes,
+      };
+      f.server.store.db
+        .prepare('INSERT INTO sessions VALUES (?,?,?,?,?,?)')
+        .run('local', thread, entry.updatedAt, JSON.stringify(entry), 'scan', entry.updatedAt);
+    };
+    catalog(existing);
+    catalog(f.W.thread);
+    catalog(randomUUID(), { archived: true });
+    catalog(randomUUID(), { cwd: f.A.profile.cwd });
+    catalog(randomUUID(), { machine: 'another' });
+    catalog(randomUUID(), { subagent: { parentThreadId: existing } });
+    const sessions = await listSessions();
+    assert.equal(sessions.sessions.length, 5);
+    assert.ok(!JSON.stringify(sessions).includes(existing));
+    const other = sessions.sessions[0].session;
+    // The saved catalog alone cannot override a conflicting native directory.
+    await resume('read-only', { session: other, key: 'wrong-directory' });
+    const wrong = await f.ended(runs().at(-1)!.id);
+    assert.equal(wrong.turnStarted, false);
+    assert.match(wrong.error ?? '', /directory changed/);
+    process.env.CODEX_STATUS_FIXTURE_CWD = checkout;
+    assert.equal(
+      (await resume('read-only', { session: other, key: 'existing-turn' })).mode,
+      'resume',
+    );
+    const resumed = await f.ended(runs().at(-1)!.id);
+    assert.equal(resumed.sessionId, existing);
+    assert.equal(resumed.turnStarted, true, resumed.error ?? '');
+    const held = await resume('workspace-write', { key: 'held', prompt: 'WAIT_FOR_STOP' });
+    assert.equal(held.mode, 'resume');
+    const active = runs().at(-1)!.id;
+    await f.control(active);
+    const count = runs().length;
+    assert.ok((await resume('read-only', { key: 'busy' })).error);
+    assert.ok((await start({ key: 'concurrent', permission: 'workspace-write' })).error);
+    assert.equal(runs().length, count);
+    await f.stop(active);
+    const grantFile = join(state, 'grant.json');
+    writeFileSync(grantFile, JSON.stringify({ ...grant, id: randomUUID() }));
+    assert.ok(
+      (
+        await f.post(
+          '/api/coordination/dot',
+          { op: 'start_session', project, target, key: 'old-grant', prompt },
+          { authorization: 'Bearer ' + key },
+        )
+      ).statusCode === 403,
+    );
+    assert.equal(f.events().length, 0);
+  } finally {
+    await bridge?.close();
+    await f.close();
+  }
+});
+
 test('Dot automatic assignments are local to one grant and queue once without a dashboard vote', async () => {
   const f = await fixture(1, 2);
   try {
@@ -2365,6 +2630,11 @@ test('Dot submits one private brief through MCP, reviewed by A with one slot, a 
         'submit_project_task',
         'cancel_project_task',
         'answer_project_question',
+        'list_session_targets',
+        'list_sessions',
+        'start_session',
+        'resume_session',
+        'get_session_status',
       ],
     );
     assert.equal(tools[3].annotations.readOnlyHint, false);

@@ -2,6 +2,7 @@ import { messageField } from './coordination-payload.js';
 import { nativeWriterBusy, writerWait } from './native-writer.js';
 import { LiveQuestions } from './dot/live-questions.js';
 import { DotInbox } from './dot/inbox.js';
+import { laptopSession } from './dot/sessions.js';
 import type { DotInput } from './dot/binding.js';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, renameSync } from 'node:fs';
@@ -188,7 +189,7 @@ export class Coordination {
       this.db.exec('ALTER TABLE coord_messages ADD COLUMN dotPermission INTEGER');
     if (!columns.some((c) => c.name === 'reporting'))
       this.db.exec('ALTER TABLE coord_messages ADD COLUMN reporting TEXT');
-    this.runs.guardWorkspace = (input, cwd, managed) => {
+    this.runs.guardWorkspace = (input, cwd, managed, standaloneDot = false) => {
       if (input.workspaceHandoff) {
         this.takeWorkspace(input.workspaceHandoff, input, cwd);
         return;
@@ -229,7 +230,7 @@ export class Coordination {
         Number(creation?.seq ?? 0),
         input.sessionId ?? String(creation?.thread ?? ''),
         false,
-        false,
+        standaloneDot,
       );
     };
     this.timer = setInterval(
@@ -1198,6 +1199,16 @@ export class Coordination {
     return this.questions.dashboardAnswer(id, submission);
   }
   dotRequest(token: string, input: DotInput) {
+    if (
+      input.op === 'start_session' ||
+      input.op === 'resume_session' ||
+      input.op === 'list_sessions' ||
+      input.op === 'list_session_targets' ||
+      input.op === 'get_session_status'
+    )
+      return laptopSession(this.db, this.runs, input, () =>
+        this.dot.authorize(token, input.project),
+      );
     if (input.op === 'check') return this.dot.call(token, input);
     if (input.op === 'answer' || input.op === 'request') {
       const { group } = this.dot.authorize(token, input.project);

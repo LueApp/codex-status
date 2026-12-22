@@ -9,6 +9,7 @@ import {
   profileSchema,
   profileRef,
   permissionTarget,
+  sessionPermission,
 } from '../../shared/coordination.js';
 import { physicalDirectory, writerRoot } from '../coordination-workspace.js';
 
@@ -27,7 +28,37 @@ export const grant = target.extend({
   tokenHash: z.string().regex(/^[0-9a-f]{64}$/),
 });
 export type Grant = z.infer<typeof grant>;
+const brief = z
+  .string()
+  .trim()
+  .min(1)
+  .max(4000)
+  .regex(/^[^\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]+$/u);
+const sessionRef = { target: profileRef, key: profileRef };
+const turn = { ...sessionRef, prompt: brief, permission: sessionPermission.optional() };
+export const sessionArgs = {
+  list_session_targets: z.strictObject({}),
+  list_sessions: z.strictObject({ target: profileRef, offset: z.int().nonnegative().optional() }),
+  start_session: z.strictObject(turn),
+  resume_session: z.strictObject({ ...turn, session: z.string().regex(/^l-[a-f0-9]{32}$/) }),
+  get_session_status: z.strictObject(sessionRef),
+};
+export const sessionInput = z.discriminatedUnion('op', [
+  sessionArgs.list_session_targets.extend({
+    op: z.literal('list_session_targets'),
+    project: profileRef,
+  }),
+  sessionArgs.list_sessions.extend({ op: z.literal('list_sessions'), project: profileRef }),
+  sessionArgs.start_session.extend({ op: z.literal('start_session'), project: profileRef }),
+  sessionArgs.resume_session.extend({ op: z.literal('resume_session'), project: profileRef }),
+  sessionArgs.get_session_status.extend({
+    op: z.literal('get_session_status'),
+    project: profileRef,
+  }),
+]);
+export type SessionInput = z.infer<typeof sessionInput>;
 export const dotInput = z.discriminatedUnion('op', [
+  ...sessionInput.options,
   z.strictObject({
     op: z.literal('permission'),
     project: profileRef,
@@ -39,12 +70,7 @@ export const dotInput = z.discriminatedUnion('op', [
     followUpTo: profileRef.optional(),
     project: profileRef,
     key: profileRef,
-    brief: z
-      .string()
-      .trim()
-      .min(1)
-      .max(4000)
-      .regex(/^[^\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]+$/u),
+    brief,
   }),
   z.strictObject({ op: z.literal('cancel'), project: profileRef, key: profileRef }),
   z.strictObject({
