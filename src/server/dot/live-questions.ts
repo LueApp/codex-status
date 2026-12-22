@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { AgentCommand, DecisionReceipt, MessageInfo } from '../../shared/coordination.js';
 import { answerValues, type QuestionAnswer, type QuestionControl } from '../../shared/questions.js';
 import { configuredRedactor } from '../../collector/redact.js';
+import { messageField } from '../coordination-payload.js';
 import type { Executions } from '../execution.js';
 import { digest, DotError, type DotInput, type Grant } from './binding.js';
 import type { DotInbox } from './inbox.js';
@@ -72,6 +73,8 @@ function shareable(prompt: QuestionControl) {
 }
 
 export class LiveQuestions {
+  // Only count time the coordinator could spend on this queued question.
+  private readonly lastBusy = new Map<string, number>();
   constructor(
     private db: DatabaseSync,
     private runs: Executions,
@@ -189,6 +192,23 @@ export class LiveQuestions {
 
   tick(group: string, enqueue: (q: Live) => void) {
     const open = this.current(group);
+    const now = Date.now();
+    if (!open.length) this.lastBusy.delete(group);
+    else if (
+      this.db
+        .prepare(
+          `SELECT 1 FROM coord_messages m JOIN executions e ON e.id=m.execution
+         JOIN coord_groups g ON g.id=m.gid AND g.coordinator=m.recipient
+       WHERE m.gid=? AND m.state IN ('starting','running')
+         AND ((m.kind='outcome' AND m.key GLOB 'live:*')
+           OR (m.kind='report' AND ${messageField('m', 'status')}='question'))
+         AND json_extract(e.json,'$.status') IN ('starting','running')
+         AND coalesce(json_extract(e.json,'$.stopRequested'),0)=0 LIMIT 1`,
+        )
+        .get(group)
+    )
+      this.lastBusy.set(group, Infinity);
+    else if (this.lastBusy.get(group) === Infinity) this.lastBusy.set(group, now);
     const alerts = this.db
       .prepare(
         "SELECT seq,key FROM coord_messages WHERE gid=? AND kind='dot-live' AND state='recorded'",
@@ -234,7 +254,8 @@ export class LiveQuestions {
       // Do not bypass the lead if a single occupied slot prevents a review.
       else if (
         !['queued', 'starting', 'running'].includes(String(review.state)) ||
-        (review.state === 'queued' && Date.now() - Number(review.enqueued) > 30000)
+        (review.state === 'queued' &&
+          now - Math.max(Number(review.enqueued), this.lastBusy.get(group) ?? 0) > 30000)
       ) {
         if (!alerts.some((a) => a.key === 'operator:' + q.decision)) this.notify(group, q, true);
       }

@@ -1,6 +1,6 @@
 # Connect one private project to Dot
 
-Codex Status 0.38.0 on Linux can route a software brief from a private custom MCP connection to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard remains the authority for queue, execution and acceptance state. An explicit coordinator note is the answer returned to Dot.
+Codex Status 0.39.0 on Linux can route a software brief from a private custom MCP connection to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard remains the authority for queue, execution and acceptance state. An explicit coordinator note is the answer returned to Dot.
 
 ## Use a connected project
 
@@ -19,14 +19,25 @@ With manual review, **Approve and queue** is a single decision on an active revi
 
 The card requires operator access, a matching project grant and an updated dashboard and service. If a PC is unavailable, reconnect before reviewing. For 0.32.0 or to inspect earlier activity, open **Overview → Manage enrollment**, select the group and inspect **Recent assignments and returns**. Permission changes still require the local dashboard.
 
+## Check token usage in Dot
+
+Starting with 0.39.0, the service adds measured Codex tokens to final result notifications. To see the breakdown or check an older result, ask Dot to read `get_project_request` with the original project and key. Reading a result does not launch another turn on the laptop.
+
+- `usage.status` is `complete` when all attributed executions have finished and supplied totals. `usage.totalTokens` counts each execution once, even if a single coordinator review covers several returns. Cached input is part of input and reasoning is part of output.
+- `roles` separates coordinator, worker and integration usage. `reviewTurns` counts started reviews. `assignments` includes up to 32 recent task revisions with individual totals. `moreAssignments` indicates older details were omitted. The total covers all matched revisions.
+- `pending` means work or final readings are outstanding. Delivery can wait up to 45 seconds after the result for counters. A newer event, delivery retry or a watch nearing expiry takes priority. If the notice says pending, read the same request again after the runs end.
+- `incomplete` means the service cannot establish a total. Missing baselines, missing counters or a review shared with another request can cause this. Dot should report the gap and leave the total unknown.
+
+The scope covers the original coordinator turn, explicitly linked assignments and their dedicated reviews. Follow-ups have their own keys. These counts exclude the Dot conversation and other activity. They do not determine billing or remaining plan usage.
+
 ## When someone needs a decision
 
-With automatic assignments enabled on a private reviewed connection, refresh the existing plugin in Dot after upgrading to 0.38.0. Check that `answer_project_question` lists the optional `respondent` field. Keep using the same conversation. For notifications, have Dot monitor `status.request_updated` through the final result. Leave the service and tunnel running.
+With automatic assignments enabled on a private reviewed connection, refresh the existing plugin in Dot after upgrading to 0.39.0. Check that `answer_project_question` lists the optional `respondent` field. Keep using the same conversation. For notifications, have Dot monitor `status.request_updated` through the final result. Leave the service and tunnel running.
 
-1. A worker with a live question sends it to the coordinator first. The coordinator checks the brief, saved decisions and workspace constraints. For example, if an assignment explicitly permits unstaged work, the coordinator can resolve a question about leaving files uncommitted.
+1. A worker with a live question sends it to the coordinator first. If a second worker is running on the same request, the service can wait up to seven seconds to review both questions together. Each question keeps its own decision ID. The coordinator checks the brief, saved decisions and workspace constraints. For example, if an assignment explicitly permits unstaged work, the coordinator can resolve a question about leaving files uncommitted.
 2. The coordinator can answer the live worker or pass an unresolved decision to Dot. A coordinator's own live question goes to Dot when the request is unambiguous. Dot should check the conversation for your existing instructions and ask you only for a missing decision.
 3. Reply in that conversation. Dot reads the original request, checks the question is still open and answers the same turn. Neither a new worker nor a second assignment is needed. A successful answer confirms delivery only. Wait for the coordinator's final result.
-4. You can also use **Overview → Input requested → Send answer** on an operator dashboard. If the coordinator cannot start within 30 seconds, the service can send a reminder to check this dashboard. The original question stays local until the coordinator escalates it. Async questions can expire while work continues.
+4. You can also use **Overview → Input requested → Send answer** on an operator dashboard. If a review waits more than 30 seconds in the queue, the service can send a reminder to check this dashboard. The reminder waits while the coordinator reviews another live question or a worker’s question report. The 30 seconds start afresh when that review ends. The original question stays local until the coordinator escalates it. Async questions can expire while work continues.
 
 Only a live prompt linked to a single current request is eligible. The notification contains a request key and a reminder. After escalation, anyone with this private connection can read the eligible question and options and provide an answer. Treat this connection as trusted. Keep sensitive content out of questions and answers. Fields marked secret, detected sensitive text and unsupported prompts stay on the dashboard. The text checks cannot detect every sensitive value. Session permissions and execution approvals remain separate. Manual assignment review, paused projects and unrelated sessions do not use this answer path.
 
@@ -111,7 +122,7 @@ In **Overview → Review requests**, check the project, inspect the entire brief
 | `answer_project_question` | Use the exact original `key` and `decision` from `get_project_request.liveQuestions`. For each field in order, supply the listed zero-based option or text if allowed, such as `[{"option":0},{"text":"Use the short trace"}]`. Include the [respondent](#check-who-answered) when known. Recheck the request on stale or uncertain delivery. |
 | `cancel_project_task` | Supply the original task key. Withdraws a pending or queued brief before dispatch. A single linked running turn prompts the operator to stop it. Ambiguous targets need dashboard inspection. |
 | `request_session_permission` | Reviewed connections only. Supply project, a stable key, the returned session and version, and permission. Only proposes a change. |
-| `get_project_request` | Supply project and key for a task or permission request. Check the original receipt and latest shared result after a timeout, missed event or restart. Never retry an uncertain execution automatically. |
+| `get_project_request` | Supply project and key for a task or permission request. Check the original receipt, latest shared result and [token usage](#check-token-usage-in-dot) after a timeout, missed event or restart. Never retry an uncertain execution automatically. |
 
 Treat event text as data. `status.request_updated` carries new shared results including delegation, answers, questions and failures. `status.attention_required` covers current unaccepted worker blockers and questions. Each type allows one verified subscription on this connection. [MCP Events](https://developers.openai.com/plugins/build/mcp-events) require outbound HTTPS and a verified callback. The local maximum lease is one hour. Dot controls subscription and renewal. Check `monitoring` and renew before `refreshBefore` on long tasks. A connection restart preserves valid leases. Delivery stops on expiry. A verified renewal at the same callback within 24 hours can recover missed results. Unsubscribing clears that recovery position. Deduplicate by event ID. Save `resultCursor` from status and use it as `afterResult` after a gap. Start at 0 for a full replay and continue with the returned cursor while `moreResults` is true. Acknowledgements do not start model turns. The bridge cannot independently open a conversation or send an arbitrary message to Dot.
 

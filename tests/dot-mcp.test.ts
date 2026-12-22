@@ -14,6 +14,10 @@ import type { Executions } from '../src/server/execution.js';
 import { agentCommand } from '../src/shared/coordination.js';
 import { adapter } from '../src/server/dot/server.js';
 import { Events } from '../src/server/dot/events.js';
+import { LiveQuestions } from '../src/server/dot/live-questions.js';
+import type { DotInbox } from '../src/server/dot/inbox.js';
+import { requestUsage } from '../src/server/dot/usage.js';
+import type { Grant } from '../src/server/dot/binding.js';
 import { StatusSource } from '../src/server/dot/status.js';
 import { callback, isPublic, postPinned, type Post } from '../src/server/dot/webhook.js';
 
@@ -134,6 +138,10 @@ async function fixture(t: TestContext) {
     return { address, rpc, send };
   }
   return {
+    group,
+    a,
+    w,
+    dbPath,
     assign,
     report,
     accept,
@@ -534,4 +542,246 @@ test('Result watches refresh, expire without sending, and recover only for the s
   await watch.subscribe(changed);
   await watch.tick();
   assert.equal(delivered.length, 2);
+});
+
+test('A queued live decision gets a fresh 30 seconds after another review finishes', async (t) => {
+  const f = await fixture(t);
+  await f.assign('SECOND');
+  const { db, group, a, w } = f;
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { seq, execution } = db
+    .prepare("SELECT seq,execution FROM coord_messages WHERE task='SECOND'")
+    .get()!;
+  db.exec("UPDATE coord_messages SET state='running' WHERE task='SECOND'");
+  const runs = {
+    coordinatedQuestions: () => [
+      {
+        record: {
+          id: execution,
+          turnStarted: true,
+          status: 'running',
+          sessionId: w,
+          coordination: { sequences: [seq], role: 'worker' },
+        },
+        prompt: { token: 'fixture', questions: [{ header: 'Format', question: 'Which format?' }] },
+      },
+    ],
+  } as unknown as Executions;
+  const dot = {
+    automatic: () => ({ group, coordinator: a, id: 'grant' }),
+    links: () => ['REQ'],
+    decisionRequest: () => 1,
+  } as unknown as DotInbox;
+  const live = new LiveQuestions(db, runs, dot, () => {});
+  const insert =
+    db.prepare(`INSERT INTO coord_messages(gid,key,kind,task,revision,sender,recipient,returnTo,payload,state,execution,enqueued)
+    VALUES(?,?,'outcome',?,1,?,?,?,'{}',?,?,?)`);
+  db.prepare('INSERT INTO executions VALUES(?,?,?)').run(
+    'review',
+    '',
+    JSON.stringify({ status: 'running' }),
+  );
+  insert.run(group, 'live:first', 'FIRST', w, a, w, 'running', 'review', Date.now());
+  live.tick(group, (q) => {
+    insert.run(group, 'live:' + q.decision, q.task, w, a, w, 'queued', null, Date.now());
+  });
+  const alerts = () =>
+    db
+      .prepare("SELECT key FROM coord_messages WHERE kind='dot-live'")
+      .all()
+      .map((r) => r.key);
+  const tick = () => live.tick(group, () => assert.fail('Duplicate review'));
+  t.mock.timers.tick(42_000);
+  tick();
+  assert.deepEqual(alerts(), []);
+  db.exec("UPDATE coord_messages SET state='ended' WHERE key='live:first'");
+  tick();
+  // A report asking a decision also occupies the coordinator.
+  insert.run(group, 'reported', 'THIRD', w, a, w, 'running', 'third', Date.now());
+  db.prepare("UPDATE coord_messages SET kind='report',payload=? WHERE key='reported'").run(
+    JSON.stringify({ status: 'question' }),
+  );
+  db.prepare('INSERT INTO executions VALUES(?,?,?)').run(
+    'third',
+    '',
+    JSON.stringify({ status: 'running' }),
+  );
+  t.mock.timers.tick(31_000);
+  tick();
+  assert.deepEqual(alerts(), []);
+  db.exec("UPDATE coord_messages SET state='ended' WHERE key='reported'");
+  tick();
+  t.mock.timers.tick(29_999);
+  tick();
+  assert.deepEqual(alerts(), []);
+  t.mock.timers.tick(2);
+  tick();
+  tick();
+  assert.equal(alerts().length, 1);
+  assert.match(String(alerts()[0]), /^operator:/);
+});
+
+test('Result watch waits briefly for usage without delaying other events or a near expiry', async (t) => {
+  const f = await fixture(t);
+  let now = Date.now(),
+    tail = 0,
+    created = now,
+    pending = true;
+  const source = {
+    project,
+    position: () => ({ last: tail, paused: false }),
+    nextResult: (after: number) =>
+      after < tail
+        ? {
+            seq: after + 1,
+            timestamp: new Date(created).toISOString(),
+            pendingUsage: pending,
+            data: { text: pending ? 'pending' : 'complete' },
+          }
+        : undefined,
+  } as unknown as StatusSource;
+  const sent: string[] = [];
+  const watch = new Events(
+    source,
+    join(f.dir, 'counts.sqlite'),
+    'issuer',
+    async (_, packet) => {
+      const e = JSON.parse(packet.body);
+      if (e.type === 'verification')
+        return { status: 200, body: JSON.stringify({ challenge: e.challenge }) };
+      sent.push(e.data.text);
+      return { status: 200, body: '' };
+    },
+    () => now,
+    () => {},
+    'status.request_updated',
+  );
+  f.cleanup.push(() => watch.close());
+  await watch.subscribe({ ...start(), name: 'status.request_updated', ttlMs: 120_000 });
+  tail++;
+  await watch.tick();
+  assert.deepEqual(sent, []);
+  now += 16_000;
+  pending = false;
+  await watch.tick();
+  await watch.tick();
+  assert.deepEqual(sent, ['complete']);
+  pending = true;
+  created = now;
+  tail++;
+  now += 44_999;
+  await watch.tick();
+  assert.equal(sent.length, 1);
+  now++;
+  await watch.tick();
+  assert.equal(sent.length, 2);
+  created = now;
+  tail += 2;
+  await watch.tick();
+  assert.equal(sent.length, 3);
+  now += 50_000;
+  created = now;
+  await watch.tick();
+  assert.equal(sent.length, 4);
+});
+
+test('Dot usage is grant scoped and withholds totals for missing counters or shared turns', async (t) => {
+  const { db, group, a, w, dbPath } = await fixture(t);
+  const grant = { group, coordinator: a, id: randomUUID() } as Grant;
+  const message =
+    db.prepare(`INSERT INTO coord_messages(gid,key,kind,task,revision,sender,recipient,returnTo,payload,state,execution,enqueued)
+    VALUES(?,?,?,?,1,?,?,?,?,'ended',?,?)`);
+  const run = (id: string, role: string, sequences: number[], totalTokens: number | null) =>
+    db.prepare('INSERT OR REPLACE INTO executions VALUES(?,?,?)').run(
+      id,
+      '',
+      JSON.stringify({
+        status: 'ended',
+        turnStarted: true,
+        usage: { counters: { totalTokens } },
+        coordination: { role, group, sequences },
+      }),
+    );
+  message.run(
+    group,
+    'dot:R',
+    'dot',
+    'R',
+    'dot',
+    a,
+    'dot',
+    JSON.stringify({ grant: grant.id }),
+    'lead',
+    1,
+  );
+  message.run(
+    group,
+    'assignment:T:1',
+    'assignment',
+    'T',
+    a,
+    w,
+    a,
+    'plain instructions',
+    'worker',
+    2,
+  );
+  message.run(
+    group,
+    'link',
+    'dot-result',
+    'R',
+    a,
+    'dot',
+    a,
+    JSON.stringify({ status: 'delegated', text: 'assigned', task: 'T', revision: 1 }),
+    null,
+    3,
+  );
+  message.run(
+    group,
+    'result',
+    'dot-result',
+    'R',
+    a,
+    'dot',
+    a,
+    JSON.stringify({ status: 'completed', text: 'done' }),
+    null,
+    4,
+  );
+  run('lead', 'coordinator', [1], 10);
+  run('worker', 'integration', [2], null);
+  assert.equal(requestUsage(db, { ...grant, id: randomUUID() }, 'R'), undefined);
+  assert.equal(requestUsage(db, grant, 'R')?.status, 'incomplete');
+  const source = new StatusSource(dbPath, group, project, grant);
+  try {
+    assert.match(source.nextResult(3, 4)!.data.text, /incomplete/);
+    run('worker', 'integration', [2], 12);
+    assert.match(source.nextResult(3, 4)!.data.text, /Measured Codex tokens 22 .*integration 12/);
+    run('lead', 'coordinator', [1, 99], 99);
+    const partial = requestUsage(db, grant, 'R')!;
+    assert.equal(partial.excludedExecutions, 1);
+    assert.equal(partial.totalTokens, null);
+    assert.equal(partial.roles.length, 1);
+    run('lead', 'coordinator', [1], 10);
+    message.run(
+      group,
+      'other',
+      'dot-result',
+      'OTHER',
+      a,
+      'dot',
+      a,
+      JSON.stringify({ task: 'T', revision: 1 }),
+      null,
+      5,
+    );
+    const shared = requestUsage(db, grant, 'R')!;
+    assert.equal(shared.status, 'incomplete');
+    assert.deepEqual(shared.assignments, []);
+    assert.equal(shared.totalTokens, null);
+  } finally {
+    source.close();
+  }
 });

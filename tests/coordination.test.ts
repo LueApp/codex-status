@@ -3520,6 +3520,27 @@ test('Dot concurrent worker decisions retain distinct respondents across restart
     });
   let bridge = await open();
   const request = 'MULTI';
+  // Resumed threads need a known baseline. The fixture emits 50 twice per turn.
+  for (const id of f.ids)
+    writeFileSync(
+      join(f.dir, id, 'fixture-session.jsonl'),
+      JSON.stringify({
+        type: 'event_msg',
+        timestamp: new Date().toISOString(),
+        payload: {
+          type: 'token_count',
+          info: {
+            total_token_usage: {
+              input_tokens: 8,
+              output_tokens: 2,
+              cached_input_tokens: 2,
+              reasoning_output_tokens: 1,
+              total_tokens: 10,
+            },
+          },
+        },
+      }) + '\n',
+    );
   const board = async () =>
     (
       await f.server.app.inject({ url: '/api/coordination?dot=' + grant.group, headers: f.headers })
@@ -3549,6 +3570,13 @@ test('Dot concurrent worker decisions retain distinct respondents across restart
       'two simultaneous escalations',
     );
     const initial = await read();
+    const reviews = f.events().filter((m) => String(m.key).startsWith('live:'));
+    assert.equal(reviews.length, 2);
+    assert.ok(reviews[0].execution);
+    assert.equal(reviews[0].execution, reviews[1].execution);
+    assert.equal(initial.usage.status, 'pending');
+    assert.equal(initial.usage.totalTokens, null);
+    assert.equal(initial.usage.executions, 4);
     assert.equal(initial.liveQuestions.length, 2);
     const [red, green] = ['RED', 'GREEN'].map((task) =>
       initial.liveQuestions.find((q: any) => q.task === task),
@@ -3632,6 +3660,41 @@ test('Dot concurrent worker decisions retain distinct respondents across restart
     assert.equal(recovered.liveQuestions, undefined);
     assert.deepEqual(recovered.decisionHistory, history);
     assert.equal(recovered.result.status, 'completed');
+    // Count each native turn once, including the combined live review.
+    // Final worker outcomes can be collected together or separately.
+    const turnCount = new Set(
+      f
+        .events()
+        .map((m) => m.execution)
+        .filter(Boolean),
+    ).size;
+    assert.ok(turnCount >= 4);
+    assert.equal(recovered.usage.status, 'complete');
+    assert.equal(recovered.usage.executions, turnCount);
+    assert.equal(recovered.usage.reviewTurns, turnCount - 3);
+    assert.equal(recovered.usage.totalTokens, 40 * turnCount);
+    assert.equal(recovered.usage.cachedInputTokens, 6 * turnCount);
+    assert.deepEqual(
+      recovered.usage.roles.map((r: any) => [r.role, r.totalTokens]),
+      [
+        ['coordinator', 40 * (turnCount - 2)],
+        ['worker', 80],
+      ],
+    );
+    assert.deepEqual(
+      recovered.usage.assignments.map((r: any) => [r.task, r.totalTokens]),
+      [
+        ['RED', 40],
+        ['GREEN', 40],
+      ],
+    );
+    const results = await decisionClient(bridge).call('get_project_status', { afterResult: 0 });
+    assert.match(
+      results.results.at(-1).text,
+      new RegExp(
+        'Measured Codex tokens ' + 40 * turnCount + ' .*Includes ' + 6 * turnCount + ' cached',
+      ),
+    );
     if (process.env.CODEX_STATUS_DOT_BROWSER === '1') {
       const { chromium, expect } = await import('@playwright/test');
       const browser = await chromium.launch({ headless: true });

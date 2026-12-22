@@ -55,7 +55,7 @@ if (lead) {
   );
   tool(
     'escalate_question',
-    'Forward only a still-unresolved, shareable live worker decision to Dot. Use after checking dot_context. Never forward secrets or private paths.',
+    'Forward only a still-unresolved, shareable live worker decision to Dot. Check brief and decisions first. Read dot_context only for missing context. Never forward secrets or private paths.',
     { decision },
     false,
     (a) => [['escalate-question', a.decision]],
@@ -150,7 +150,7 @@ if (lead) {
   ]);
   tool(
     'dot_result',
-    'Share a short note for a Dot request. Include task and revision only when delegated. Never include credentials or private paths.',
+    'Share a short Dot note. Token usage is automatic. Include task and revision only when delegated. Never include credentials or private paths.',
     {
       key: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/),
       status: z.enum(['delegated', 'completed', 'blocked', 'question', 'failed']),

@@ -1,6 +1,7 @@
 import { messageField } from '../coordination-payload.js';
 import { waitingRoles } from '../native-writer.js';
 import { commitments } from './ledger.js';
+import { requestUsage, usageNote } from './usage.js';
 import { sessionList } from './permissions.js';
 import { assignmentPolicy } from './assignments.js';
 import { matchesTarget, type Grant } from './binding.js';
@@ -175,10 +176,22 @@ export class StatusSource {
     const note = z
       .object({ status: z.string().regex(/^[a-z-]{1,32}$/), text: z.string().max(1000) })
       .parse(JSON.parse(String(row.payload)));
+    const key = reference.parse(row.task);
+    const usage =
+      this.binding &&
+      ['completed', 'failed', 'stopped', 'needs-setup', 'unknown'].includes(note.status)
+        ? requestUsage(this.db, this.binding, key)
+        : undefined;
     return {
       seq: Number(row.seq),
       timestamp: new Date(Number(row.enqueued)).toISOString(),
-      data: { project: this.project, key: reference.parse(row.task), ...note },
+      pendingUsage: usage?.status === 'pending',
+      data: {
+        project: this.project,
+        key,
+        status: note.status,
+        text: usage ? note.text + '\n' + usageNote(usage) : note.text,
+      },
     };
   }
   // Seek by report sequence. A more recent report on the same revision replaces the old status.

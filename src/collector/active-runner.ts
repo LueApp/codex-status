@@ -703,7 +703,9 @@ export async function runActive(options: {
     if (helper && reportingTool) {
       await reportingTool.bind(rpc, helper);
       userInput += reportingTool.lead
-        ? '\nUse only codex_status_lead tools for coordination, without shell commands or files. Use inspect for missing recipient IDs, submit to delegate, accept after verification and dot_result for each shareable note. Reuse an enrolled owner. Only if needed, use profiles and create with an approved automatic base. Otherwise report blocked. Use requires for dependent work. Decide routine questions from the existing brief and saved decisions before asking Dot. For a live worker question, use resolve_question when you can decide, otherwise escalate_question. Never assume user consent.'
+        ? reporting === 'review'
+          ? '\nUse only codex_status_lead tools, no shell or files. Handle every return. Verify before accept. Decide from authorized context, never infer consent. Use only approved profiles for new owners.'
+          : '\nUse only codex_status_lead tools for coordination, without shell commands or files. Use inspect for missing recipient IDs, submit to delegate, accept after verification and dot_result for each shareable note. Reuse an enrolled owner. Only if needed, use profiles and create with an approved automatic base. Otherwise report blocked. Use requires for dependent work. Decide routine questions from the existing brief and saved decisions before asking Dot. For a live worker question, use resolve_question when you can decide, otherwise escalate_question. Never assume user consent.'
         : '\nYour scoped helper is the codex_status_worker report tool, already bound to this task and revision. Use it before ending. No shell or network setup. For a decision outside your instructions, ask the coordinator with a question report if ending your turn, or one live question if waiting. Do not send both for the same decision.';
     } else if (helper) {
       const issue = await checkHelper(rpc, helper, cwd, thread);
