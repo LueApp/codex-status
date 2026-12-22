@@ -2773,6 +2773,29 @@ test('Dot standalone turn results, questions, notifications and per-turn permiss
     assert.equal(read.result.text.length, 8000);
     assert.ok(read.result.truncated);
     assert.match(read.result.text, /^Review done \[REDACTED\]/);
+    const page = (resultOffset: number) => call('get_session_status', { ...ref, resultOffset });
+    assert.equal(read.result.nextOffset, 8000);
+    const middle = await page(read.result.nextOffset);
+    assert.equal(middle.result.nextOffset, 15999);
+    const last = await page(middle.result.nextOffset);
+    assert.equal(last.result.nextOffset, undefined);
+    assert.equal(last.result.truncated, false);
+    assert.equal(last.result.text, '🦀tail');
+    assert.equal(last.turn, read.turn);
+    assert.deepEqual(last.usage, read.usage);
+    assert.equal(
+      read.result.text + middle.result.text + last.result.text,
+      'Review done [REDACTED] ' +
+        ' '.repeat(7970) +
+        '[REDACTED]' +
+        ' more'.repeat(1599) +
+        '.🦀tail',
+    );
+    for (const bad of [-1, 1.2, 16000, 20000]) assert.ok((await page(bad)).error);
+    assert.ok(
+      (await call('start_session', { ...ref, prompt: 'STANDALONE_RESULT', resultOffset: 8000 }))
+        .error,
+    );
     assert.equal(read.usage.totalTokens, 50);
     assert.ok(!JSON.stringify(read).includes('canary'));
     const resume = (key: string, prompt: string, permission?: string) =>
@@ -2831,6 +2854,7 @@ test('Dot standalone turn results, questions, notifications and per-turn permiss
     bridge = await open();
     assert.deepEqual(await answer(), receipt);
     assert.deepEqual(await status(ref.key), read);
+    assert.deepEqual(await page(8000), middle);
     assert.equal((await status('second')).result.text, 'Confirmed choice');
     const third = await resume('third', 'ASYNC_CHOICE_LIVE');
     assert.equal(third.permission, 'read-only');
@@ -2866,6 +2890,92 @@ test('Dot standalone turn results, questions, notifications and per-turn permiss
     assert.ok((await status(ref.key)).error);
     assert.ok((await answer()).error);
   } finally {
+    await bridge?.close();
+    await f.close();
+  }
+});
+
+test('Dot standalone legacy recovery requires the original completed turn and the entire saved prefix', async () => {
+  const f = await fixture(2, 2);
+  let bridge: Awaited<ReturnType<typeof openBridge>> | undefined;
+  const oldHistory = process.env.CODEX_STATUS_FIXTURE_HISTORY_FILE;
+  const oldCwd = process.env.CODEX_STATUS_FIXTURE_CWD;
+  try {
+    const { paths, grant, key, config, call } = standaloneSetup(f, () => bridge!);
+    const root = join(f.dir, 'home'),
+      folder = join(root, 'review');
+    mkdirSync(folder, { recursive: true });
+    assert.equal(config('--browse', '--cwd', root).status, 0);
+    bridge = await openBridge(paths, grant, key);
+    const { target } = await call('list_session_folders', { path: folder });
+    const ref = { target, key: 'legacy-1' };
+    const status = (resultOffset = 0) => call('get_session_status', { ...ref, resultOffset });
+    await call('start_session', { ...ref, prompt: 'STANDALONE_RESULT' });
+    const db = f.server.store.db;
+    const row = db.prepare('SELECT execution FROM dot_session_turns').get()!;
+    const run = await f.ended(String(row.execution));
+    const spool = new Spool(paths.spool);
+    try {
+      for (let batch = spool.batch(); batch.length; batch = spool.batch()) {
+        f.server.store.ingest('local', batch);
+        spool.ack(batch.map((e) => e.id));
+      }
+    } finally {
+      spool.close();
+    }
+    const prefix = (await status()).result.text;
+    const { turnId } = db
+      .prepare(
+        "SELECT json_extract(json,'$.data.turnId') AS turnId FROM events WHERE task=? AND json_extract(json,'$.data.kind')='started'",
+      )
+      .get(run.taskId!)!;
+    db.prepare('UPDATE dot_session_turns SET reply=? WHERE execution=?').run(
+      JSON.stringify({ text: prefix, truncated: true }),
+      row.execution,
+    );
+    const history = join(f.dir, 'history.json');
+    process.env.CODEX_STATUS_FIXTURE_HISTORY_FILE = history;
+    process.env.CODEX_STATUS_FIXTURE_CWD = folder;
+    const final = (text: string) => ({ type: 'agentMessage', phase: 'final_answer', text });
+    const turn = {
+      id: turnId,
+      status: 'completed',
+      items: [final(prefix + ' original api_key=canary')],
+    };
+    const save = (entry: unknown) =>
+      writeFileSync(
+        history,
+        JSON.stringify({
+          [run.sessionId!]: [
+            entry,
+            { ...turn, id: randomUUID(), items: [final(prefix + ' later turn')] },
+          ],
+        }),
+      );
+    for (const wrong of [
+      { ...turn, id: randomUUID() },
+      { ...turn, status: 'failed' },
+      { ...turn, items: [final('x' + prefix.slice(1) + ' wrong prefix')] },
+      { ...turn, items: [{ ...final(prefix + ' wrong item'), phase: 'commentary' }] },
+    ]) {
+      save(wrong);
+      const partial = (await status()).result;
+      assert.equal(partial.text, prefix);
+      assert.equal(partial.incomplete, true);
+      assert.equal(partial.nextOffset, undefined);
+    }
+    save(turn);
+    const page = (await status()).result;
+    assert.equal(page.nextOffset, 8000);
+    const last = (await status(page.nextOffset)).result;
+    assert.equal(last.text, ' original [REDACTED]');
+    assert.equal(last.truncated, false);
+    assert.equal(db.prepare('SELECT count(*) n FROM dot_session_turns').get()?.n, 1);
+    assert.equal(f.events().length, 0);
+  } finally {
+    if (oldHistory === undefined) delete process.env.CODEX_STATUS_FIXTURE_HISTORY_FILE;
+    else process.env.CODEX_STATUS_FIXTURE_HISTORY_FILE = oldHistory;
+    process.env.CODEX_STATUS_FIXTURE_CWD = oldCwd;
     await bridge?.close();
     await f.close();
   }

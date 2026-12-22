@@ -722,7 +722,11 @@ if (args[0] === 'app-server') {
                   id: 'reply',
                   type: 'agentMessage',
                   text: prompt.startsWith('STANDALONE_RESULT')
-                    ? 'Review done api_key=canary ' + 'more '.repeat(2000)
+                    ? 'Review done api_key=canary ' +
+                      ' '.repeat(7970) +
+                      'api_key=canary' +
+                      ' more'.repeat(1599) +
+                      '.🦀tail'
                     : 'Fixture response',
                   phase: 'final',
                   memoryCitation: null,

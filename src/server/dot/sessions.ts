@@ -18,6 +18,7 @@ import {
 } from '../execution.js';
 import { answerValues } from '../../shared/questions.js';
 import { privateText, shareable, questionView } from './live-questions.js';
+import { recoverLegacyReply, replyPage } from './session-results.js';
 import { turnRef } from './session-turns.js';
 import { policyScope } from './assignments.js';
 import { browseFolders, folderPolicy, identity, selectFolder } from './folders.js';
@@ -384,13 +385,23 @@ export async function laptopSession(
     record.turnStarted &&
     record.completionObserved &&
     !record.stopRequested;
-  const reply = done && typeof turn?.reply === 'string' ? JSON.parse(turn.reply) : undefined;
-  const result = reply
-    ? {
-        text: configuredRedactor()(reply.text).replaceAll(target.cwd, '[workspace]'),
-        truncated: reply.truncated,
-      }
-    : undefined;
+  let reply = done && typeof turn?.reply === 'string' ? JSON.parse(turn.reply) : undefined;
+  const offset = input.op === 'get_session_status' ? (input.resultOffset ?? 0) : 0;
+  if (reply?.truncated && input.op === 'get_session_status') {
+    const recovered = await recoverLegacyReply(db, record, reply.text);
+    // Revalidate after native history I/O, including revocation and folder replacement.
+    const [current] = sessionTargets(spoolPath, authorize(), input.target);
+    if (
+      !current ||
+      current.scope !== target.scope ||
+      current.cwd !== target.cwd ||
+      current.identity !== target.identity
+    )
+      throw new DotError('Original session target has changed.', 403);
+    if (recovered) reply = { text: recovered, truncated: false };
+  }
+  if (!reply && offset) throw new DotError('No result available for this turn.', 400);
+  const result = reply ? replyPage(reply, target.cwd, offset) : undefined;
   return {
     machine,
     target: target.name,
@@ -408,10 +419,14 @@ export async function laptopSession(
     exitCode: record.exitCode,
     title: record.mode === 'new' ? title : undefined,
     details:
-      pending && !prompt
-        ? 'Answer this private question in Codex Status.'
-        : record.status === 'ended' && !result
-          ? 'Final reply unavailable. Check the task in Codex Status.'
-          : 'Open the task in Codex Status for the full log and Stop.',
+      result?.nextOffset !== undefined
+        ? 'Continue get_session_status with this target and key and resultOffset equal to result.nextOffset. Join pages without separators. Count usage once.'
+        : result?.incomplete
+          ? 'Only the saved prefix is available. Check the original session on the laptop.'
+          : pending && !prompt
+            ? 'Answer this private question in Codex Status.'
+            : record.status === 'ended' && !result
+              ? 'Final reply unavailable. Check the task in Codex Status.'
+              : 'Open the task in Codex Status for the full log and Stop.',
   };
 }

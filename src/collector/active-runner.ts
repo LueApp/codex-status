@@ -7,6 +7,7 @@ import { RunQuestions } from './run-questions.js';
 import { messageQuestionSchema, questionAnswer } from '../shared/questions.js';
 import { ActiveSessionRpc, codexEnvironment } from './app-server.js';
 import { sanitize } from './redact.js';
+import { cleanReply, isFinalReply } from './dot-reply.js';
 import { ExecutionUsage, SessionMetricsReader } from './session-metrics.js';
 import { readActiveChildren } from './worker-activity.js';
 import { Spool } from './spool.js';
@@ -432,18 +433,12 @@ export async function runActive(options: {
       params.threadId === threadId &&
       turnId &&
       params.turnId === turnId &&
-      params.item?.type === 'agentMessage' &&
-      ['final', 'final_answer'].includes(params.item.phase) &&
-      params.item.delivery !== 'async' &&
-      !params.item.questions?.length &&
-      typeof params.item.text === 'string'
+      isFinalReply(params.item)
     ) {
       const report = planRunId && parsePlanReport(params.item.text, planRunId);
       const raw = report && !report.invalid ? report.remainingText : params.item.text;
-      const text = redact(raw || '')
-        .replace(/(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{43,}(?![A-Za-z0-9_-])/g, '[REDACTED]')
-        .trim();
-      finalReply = text ? { text: text.slice(0, 8000), truncated: text.length > 8000 } : undefined;
+      const text = cleanReply(raw || '', redact);
+      finalReply = text ? { text, truncated: false } : undefined;
     }
     if (
       method === 'turn/completed' &&

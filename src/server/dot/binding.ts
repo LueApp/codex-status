@@ -51,7 +51,16 @@ export const sessionArgs = {
   }),
   start_session: z.strictObject(turn),
   resume_session: z.strictObject({ ...turn, session: z.string().regex(/^l-[a-f0-9]{32}$/) }),
-  get_session_status: z.strictObject(sessionRef),
+  get_session_status: z.strictObject({
+    ...sessionRef,
+    resultOffset: z
+      .int()
+      .nonnegative()
+      .optional()
+      .describe(
+        'Copy result.nextOffset from the preceding page for this same target and key. Omit for the first page.',
+      ),
+  }),
   answer_session_question: z.strictObject({
     ...sessionRef,
     decision: decisionRef,
