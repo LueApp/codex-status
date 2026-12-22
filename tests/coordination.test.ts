@@ -15,6 +15,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -2535,6 +2536,146 @@ test('Dot standalone projects keep independent permissions, sessions and request
   }
 });
 
+test('Dot standalone folder picker starts and resumes in unregistered folders without leaking or replacing a named checkout', async () => {
+  const f = await fixture(2, 2);
+  let bridge: Awaited<ReturnType<typeof openBridge>> | undefined;
+  try {
+    const { paths, grant, key, state, config, call, list } = standaloneSetup(f, () => bridge!);
+    const root = join(f.dir, 'home');
+    const notes = join(root, 'teams', '测试 A');
+    const repo = join(root, 'teams', 'checkout');
+    mkdirSync(notes, { recursive: true });
+    mkdirSync(join(root, '.private'));
+    mkdirSync(join(root, 'many'));
+    for (let i = 0; i < 61; i++) mkdirSync(join(root, 'many', 'dir-' + i));
+    assert.equal(spawnSync('git', ['init', '-q', repo]).status, 0);
+    mkdirSync(join(repo, 'nested'));
+    writeFileSync(join(root, 'secret.txt'), 'hidden');
+    symlinkSync(f.dir, join(root, 'outside'));
+    symlinkSync(notes, join(root, 'alias'));
+    const configure = (...a: string[]) => {
+      const result = config(...a);
+      assert.equal(result.status, 0, result.stderr);
+    };
+    const browse = (path?: string, offset?: number) =>
+      call('list_session_folders', { path, offset });
+    const launch = (target: string, permission?: string) =>
+      call('start_session', {
+        target,
+        key: 'plain',
+        prompt: 'Inspect the requested folder',
+        permission,
+      });
+    const runs = () =>
+      f.server.store.db
+        .prepare('SELECT json FROM executions ORDER BY rowid')
+        .all()
+        .map((row) => JSON.parse(String(row.json)) as ExecutionRecord)
+        .filter((r) => r.standaloneDot);
+    bridge = await openBridge(paths, grant, key);
+    assert.ok((await browse()).error);
+    const enable = ['--browse', '--cwd', root];
+    for (const bad of [
+      [...enable, '--max-permission', 'full-access'],
+      [...enable, '--target', 'name'],
+      ['--browse', '--cwd', grant.cwd],
+      ['--browse', '--cwd', '/'],
+    ])
+      assert.notEqual(config(...bad).status, 0);
+    configure(...enable);
+    assert.equal(statSync(join(state, 'folders.json')).mode & 0o077, 0);
+    assert.deepEqual(await list(), {
+      service: 'online',
+      targets: [],
+      browse: { machine: 'fixture', tool: 'list_session_folders', maximum: 'read-only' },
+    });
+    const home = await browse();
+    assert.deepEqual(home.folders, ['many', 'teams']);
+    assert.equal(home.parent, null);
+    assert.equal(home.target, undefined);
+    assert.ok(!JSON.stringify(home).includes(f.dir));
+    const page = await browse('many');
+    assert.equal(page.nextOffset, 50);
+    assert.equal(
+      new Set([...page.folders, ...(await browse('many', page.nextOffset)).folders]).size,
+      61,
+    );
+    for (const path of [
+      '..',
+      'teams/../many',
+      f.dir,
+      'outside',
+      'alias',
+      '.private',
+      'teams/.config',
+      'secret.txt',
+      'teams/checkout/.git',
+      'missing',
+    ])
+      assert.ok((await browse(path)).error, path);
+    const picked = await browse('teams/测试 A');
+    assert.equal(picked.parent, 'teams');
+    assert.deepEqual(picked.permissions, ['read-only']);
+    const { target } = picked;
+    assert.equal((await browse(notes)).target, target);
+    assert.ok(target.startsWith('@') && !target.includes(root));
+    assert.ok((await launch(target, 'workspace-write')).error);
+    assert.ok((await launch(target.replace('测试 A', 'checkout'))).error);
+    assert.ok((await launch(notes)).error);
+    assert.equal(runs().length, 0);
+    const result = await launch(target);
+    assert.equal(result.state, 'starting', JSON.stringify(result));
+    const finished = await f.ended(runs()[0].id);
+    assert.equal(finished.status, 'ended', finished.error ?? '');
+    assert.equal(finished.cwd, notes);
+    assert.equal(finished.runSettings?.skipGitRepoCheck, true);
+    const session = (await call('get_session_status', { target, key: 'plain' })).session;
+    assert.ok(session);
+    assert.equal((await launch(target)).session, session);
+    assert.equal(runs().length, 1);
+    await bridge.close();
+    bridge = undefined;
+    await f.restart();
+    bridge = await openBridge(paths, grant, key);
+    assert.equal((await browse(notes)).target, target);
+    assert.equal((await call('list_sessions', { target })).sessions[0].session, session);
+    const resume = (target: string) =>
+      call('resume_session', { target, session, key: 'again', prompt: 'Continue here' });
+    assert.ok((await resume((await browse(repo)).target)).error);
+    assert.equal((await resume(target)).mode, 'resume');
+    assert.equal((await f.ended(runs()[1].id)).sessionId, finished.sessionId);
+    renameSync(notes, notes + '-old');
+    mkdirSync(notes);
+    assert.ok((await launch(target)).error);
+    assert.notEqual((await browse(notes)).target, target);
+    configure('--disable', '--browse');
+    assert.ok((await browse()).error);
+    configure(...enable, '--max-permission', 'workspace-write');
+    const before = (await browse(repo)).target;
+    configure('--target', 'named', '--cwd', repo);
+    assert.equal((await browse(repo)).target, 'named');
+    assert.deepEqual((await browse(join(repo, 'nested'))).permissions, ['read-only']);
+    assert.ok((await launch(before, 'workspace-write')).error);
+    assert.ok((await launch('named', 'workspace-write')).error);
+    const fresh = (await browse(notes)).target;
+    assert.equal((await launch(fresh, 'workspace-write')).state, 'starting');
+    const written = await f.ended(runs()[2].id);
+    assert.equal(written.status, 'ended', written.error ?? '');
+    assert.equal(written.runSettings?.sandbox, 'workspace-write');
+    configure('--disable', '--target', 'named');
+    assert.ok((await browse(repo)).error);
+    assert.ok((await launch(before)).error);
+    configure('--disable');
+    assert.ok((await browse()).error);
+    assert.ok((await launch(fresh)).error);
+    assert.equal(runs().length, 3);
+    assert.equal(f.events().length, 0);
+  } finally {
+    await bridge?.close();
+    await f.close();
+  }
+});
+
 test('Dot automatic assignments are local to one grant and queue once without a dashboard vote', async () => {
   const f = await fixture(1, 2);
   try {
@@ -2774,6 +2915,7 @@ test('Dot submits one private brief through MCP, reviewed by A with one slot, a 
         'cancel_project_task',
         'answer_project_question',
         'list_session_targets',
+        'list_session_folders',
         'list_sessions',
         'start_session',
         'resume_session',

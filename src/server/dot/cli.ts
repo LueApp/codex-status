@@ -26,6 +26,7 @@ import { activeGrant, digest, grant, privatePath, resolveTarget, target } from '
 import { files, localCall, runTunnel } from './connection.js';
 import { eligibleForAutomatic, policyFile, policyScope } from './assignments.js';
 import { available, configuredTargets, prepareSession, sessionFile } from './sessions.js';
+import { folderFile, folderPolicy, prepareFolders, storedFolders } from './folders.js';
 
 process.umask(0o077);
 const home = homedir();
@@ -46,7 +47,8 @@ const help = `Codex Status Dot · one coordinator and multiple standalone projec
   status
   assignments --project NAME --policy automatic|review
   sessions --target NAME --cwd ABSOLUTE_GIT_ROOT [--max-permission read-only|workspace-write|full-access]
-  sessions --disable [--target NAME]
+  sessions --browse [--cwd ABSOLUTE_ROOT] [--max-permission read-only|workspace-write]
+  sessions --disable [--target NAME|--browse]
   profiles [--effort LEVEL --tier fast|default] [--auto-base FULL_COMMIT_ID]
   connect [--trust-private-tunnel]
   stop
@@ -55,7 +57,8 @@ const help = `Codex Status Dot · one coordinator and multiple standalone projec
 Connect prompts on your terminal. Never paste credentials into chat. By default the dashboard operator approves each brief.
 Automatic queues briefs from every caller on this private connection while all sessions are sandboxed. Permission changes still need review.
 Repeat sessions for each checkout. All private callers can start and resume independent sessions up to each local maximum (default read-only).
-Use sessions --disable --target NAME to remove one checkout. Without --target this disables all standalone checkouts.
+Sessions --browse allows all private callers to list visible subfolders and run sessions there, including outside Git. Defaults to Home and read-only.
+Use sessions --disable --target NAME to remove one checkout, --disable --browse for browsing, or --disable alone for both.
 Full access disables the sandbox. Even read-only can read beyond the checkout. Output stays on the dashboard.
 The optional trust mode gives every caller of this private tunnel direct access to the saved coordinator's permissions.
 Stop suspends connectivity. Disconnect also withdraws the grant and deletes the local tunnel credentials.
@@ -201,6 +204,7 @@ async function main() {
       project: { type: 'string' },
       policy: { type: 'string' },
       target: { type: 'string' },
+      browse: { type: 'boolean' },
       'max-permission': { type: 'string' },
       disable: { type: 'boolean' },
       cwd: { type: 'string' },
@@ -219,8 +223,9 @@ async function main() {
     (cmd !== 'connect' && v['trust-private-tunnel']) ||
     (cmd !== 'assignments' && v.policy !== undefined) ||
     (cmd !== 'assignments' && cmd !== 'prepare' && v.project !== undefined) ||
+    (v.browse && v.target !== undefined) ||
     (cmd !== 'sessions' &&
-      (v.target !== undefined || v['max-permission'] !== undefined || v.disable)) ||
+      (v.target !== undefined || v['max-permission'] !== undefined || v.disable || v.browse)) ||
     (cmd !== 'sessions' && cmd !== 'prepare' && v.cwd !== undefined) ||
     (cmd !== 'prepare' && (v.client || v['replace-draft']))
   )
@@ -291,6 +296,7 @@ async function main() {
             grantFile,
             policyFile(paths.spool),
             sessionFile(paths.spool),
+            folderFile(paths.spool),
             join(state, 'results.sqlite'),
             join(state, 'attention.sqlite'),
           ])
@@ -312,16 +318,28 @@ async function main() {
     const name = profileRef.optional().parse(v.target);
     if (existsSync(state)) {
       withSessionLock(state, () => {
-        if (!name) return saveTargets(paths.spool, []);
+        if (!name) {
+          rmSync(folderFile(paths.spool), { force: true });
+          if (!v.browse) saveTargets(paths.spool, []);
+          return;
+        }
         const saved = configuredTargets(paths.spool);
         const keep = saved.filter((t) => t.name !== name);
         if (keep.length === saved.length)
           throw Error('No such standalone target. Check status for the exact name.');
+        // A revoked named checkout cannot silently become a browsable target.
+        const file = folderFile(paths.spool);
+        if (existsSync(file)) {
+          const p = storedFolders(paths.spool);
+          const cwd = saved.find((t) => t.name === name)!.cwd;
+          if (!p.excluded.includes(cwd))
+            store(file, JSON.stringify({ ...p, excluded: [...p.excluded, cwd] }));
+        }
         saveTargets(paths.spool, keep);
       });
     }
     console.log(
-      `Disabled standalone Dot access for ${name ?? 'all targets'}. Existing tasks are unchanged.`,
+      `Disabled standalone Dot access for ${name ?? (v.browse ? 'folder browsing' : 'all targets')}. Existing tasks are unchanged.`,
     );
     return;
   }
@@ -341,6 +359,11 @@ async function main() {
       Object.keys(approvedProfiles(paths.spool, b.group)).join(', ') || 'none',
     );
     if (current) {
+      const browsing = folderPolicy(paths.spool, current);
+      console.log(
+        'Folder browsing',
+        browsing ? browsing.cwd + ' · maximum ' + browsing.maximum : 'disabled or unavailable',
+      );
       const targets = configuredTargets(paths.spool);
       if (!targets.length) console.log('Standalone session target disabled');
       for (const saved of targets)
@@ -369,6 +392,31 @@ async function main() {
   if (JSON.stringify(binding) !== JSON.stringify(b))
     throw Error('Project profile or coordinator changed. Check enrollment before reconnecting.');
   if (cmd === 'sessions') {
+    if (v.browse) {
+      if (!current || policyScope(current) !== policyScope({ ...current, ...b }))
+        throw Error('Check the current Dot connection.');
+      const p = prepareFolders(current, v.cwd ?? home, v['max-permission'] ?? 'read-only');
+      const file = folderFile(paths.spool);
+      withSessionLock(state, () => {
+        if (activeGrant(paths.spool)?.id !== current.id)
+          throw Error('Dot connection changed. Check status.');
+        if (existsSync(file)) {
+          const prior = folderPolicy(paths.spool, current);
+          if (prior?.cwd === p.cwd && prior.maximum === p.maximum) return;
+          throw Error(
+            'Disable browsing with sessions --disable --browse before changing its root or permission.',
+          );
+        }
+        store(file, JSON.stringify(p));
+      });
+      console.log(
+        'Enabled folder browsing and standalone sessions for all callers on this connection under',
+        p.cwd,
+        '· maximum',
+        p.maximum,
+      );
+      return;
+    }
     if (
       !v.target ||
       !v.cwd ||
@@ -394,6 +442,15 @@ async function main() {
       if (saved.some((t) => t.cwd === target.cwd || t.identity === target.identity))
         throw Error('This checkout is already registered. Use its existing target name.');
       saveTargets(paths.spool, [...saved, target]);
+      const file = folderFile(paths.spool);
+      if (existsSync(file)) {
+        const p = storedFolders(paths.spool);
+        if (p.excluded.includes(target.cwd))
+          store(
+            file,
+            JSON.stringify({ ...p, excluded: p.excluded.filter((x) => x !== target.cwd) }),
+          );
+      }
     });
     console.log(
       'Enabled standalone starts and resumes for all callers on this connection',

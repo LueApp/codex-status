@@ -1,12 +1,32 @@
 # Connect standalone projects and a coordinator to Dot
 
-Codex Status 0.42.0 on Linux lets one private MCP connection start or resume independent sessions in multiple Git checkouts. For delegated work the connection routes briefs to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard tracks queue, execution and acceptance state. An explicit coordinator note is the answer returned to Dot.
+Codex Status 0.43.0 on Linux lets one private MCP connection browse folders and start or resume independent sessions on your laptop. For delegated work the connection routes briefs to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard tracks queue, execution and acceptance state. An explicit coordinator note is the answer returned to Dot.
 
 ## Start or resume a standalone laptop session
 
-Service 0.42.0 keeps your 0.41.0 checkout and permission limit. It uses the same five tools. If you are upgrading from an older plugin without those tools, refresh the existing plugin in ChatGPT once. Keep the laptop, Codex Status service, collector and tunnel online. Use `list_session_targets` to check this connection even if another app reports the laptop offline. An online response with `no-active-target` means the laptop answered but has no usable standalone checkout.
+Keep the laptop, Codex Status service, collector and tunnel online. Use `list_session_targets` to check this connection even if another app reports the laptop offline. If the service reports `browse` but Dot lacks `list_session_folders`, refresh the existing plugin in ChatGPT once. An online response with `no-active-target` means the laptop answered but has no usable named target or browsing root.
 
 Standalone access starts disabled. It is independent of automatic project queuing and worker profiles. It uses the existing connection for authentication, so the original project binding must remain valid. No assignment, worker, worktree or project subscription is created. **Every caller on the connection** can start and resume tasks in each configured checkout up to its own maximum. The service launches those requests without another dashboard approval. Model usage can accrue.
+
+### Browse folders without registering projects
+
+When browsing is enabled, ask Dot directly.
+
+> On my laptop, find Projects/robot in Codex Status and start one read-only session there to review the README. If the folder is ambiguous, ask me before starting.
+
+For a new connection, the laptop operator can enable browsing once for all visible subfolders of Home. Upgrading preserves existing named project permissions and leaves browsing off until enabled.
+
+```sh
+bridge="$HOME/.local/lib/codex-status/dist/server/dot/cli.js"
+node "$bridge" sessions --browse
+node "$bridge" status
+```
+
+The default maximum for discovered folders is `read-only`. To allow edits under a specific root, use `sessions --browse --cwd "$HOME/Projects" --max-permission workspace-write` for that connection. Use `sessions --disable --browse` before changing the root or maximum. This revokes the previous folder selections and keeps named targets available.
+
+Every caller on that connection can see relative folder names and start or resume sessions there, including outside Git. The root is for navigation. Pick a subfolder to launch. Hidden directories, symlinks and the coordinator checkout are excluded. A named checkout keeps its own permissions. Overlapping folders have a read-only ceiling. Full access requires a named checkout. The browsing root controls folder selection. Codex may read files outside that root even in read-only mode.
+
+### Optional named checkouts
 
 Run these commands on the laptop from the root of a separate Git checkout. Choose your own short name in place of `example`.
 
@@ -43,15 +63,16 @@ Then ask Dot to continue.
 
 | Tool | What to supply and check |
 | --- | --- |
-| `list_session_targets` | Takes no arguments. Check the live service, machine, target and allowed permissions. |
+| `list_session_targets` | Takes no arguments. Check the live service, named targets and `browse` availability. |
+| `list_session_folders` | Omit `path` for the root or pass a relative path or an absolute path under it. Pass `nextOffset` as `offset` for the next 50 folders. A scan stops after 1,000 entries. If `truncated` is true, use a known path directly. Copy the selected folder’s exact `target` for the other tools. |
 | `list_sessions` | Supply `target`. Returns opaque references and last update times for saved or recently launched independent sessions. Use `nextOffset` as `offset` to page. Archived sessions, subagents and currently enrolled participants are excluded. Ask for clarification if the session is ambiguous. |
 | `start_session` | Supply `target`, a fresh `key`, `prompt` and optional `permission`. A new task appears in Overview with the target name and key. |
 | `resume_session` | Supply the same fields with a fresh key and the exact `session` reference from a status or list response. Busy sessions and changed directories can prevent launch. |
 | `get_session_status` | Supply the original `target` and `key`. A reservation can be `starting` before a turn begins. Check `turnStarted`, `state`, `needsInput` and `exitCode`. Find the output, questions and Stop control on the task in Codex Status. |
 
-Use a key of up to 64 letters, digits, dots, underscores or hyphens beginning with a letter or digit. Limit prompts to 4,000 characters and omit credentials. After an uncertain delivery check the same key first. Retrying identical input reuses the reservation. Changed input with the same key conflicts. Standalone status does not forward transcripts, native session IDs, directory paths or final answers to Dot. Project notifications apply only to coordinator requests.
+Use a key of up to 64 letters, digits, dots, underscores or hyphens beginning with a letter or digit. Limit prompts to 4,000 characters and omit credentials. After an uncertain delivery check the same key first. Retrying identical input reuses the reservation. Changed input with the same key conflicts. Folder selections include a relative path. Standalone status does not forward transcripts, native session IDs or final answers to Dot. Project notifications apply only to coordinator requests.
 
-To remove just `example`, run `node "$bridge" sessions --disable --target example`. To change its directory or maximum, remove that target first and then register it again. An identical registration is safe to repeat. **Omitting `--target` from `sessions --disable` removes every standalone target.** Disconnecting also clears them all. Removing access prevents remote starts, resumes and status checks for that target. Use the dashboard to stop an already running task.
+To remove just `example`, run `node "$bridge" sessions --disable --target example`. This also excludes that checkout from the current browsing policy. To change its directory or maximum, remove that target first and then register it again. An identical registration is safe to repeat. **Running `sessions --disable` alone clears browsing and every named target.** Disconnecting also clears them all. Use the dashboard to stop an already running task.
 
 ## Use a connected project
 

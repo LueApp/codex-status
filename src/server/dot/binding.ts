@@ -34,11 +34,21 @@ const brief = z
   .min(1)
   .max(4000)
   .regex(/^[^\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]+$/u);
-const sessionRef = { target: profileRef, key: profileRef };
+// A named checkout or the exact folder handle issued by the laptop. Neither
+// form accepts a caller-supplied cwd, sandbox flag or project binding.
+const sessionTarget = z.union([profileRef, z.string().regex(/^@[a-f0-9]{32}\/.{1,4000}$/u)]);
+const sessionRef = { target: sessionTarget, key: profileRef };
 const turn = { ...sessionRef, prompt: brief, permission: sessionPermission.optional() };
 export const sessionArgs = {
   list_session_targets: z.strictObject({}),
-  list_sessions: z.strictObject({ target: profileRef, offset: z.int().nonnegative().optional() }),
+  list_session_folders: z.strictObject({
+    path: z.string().min(1).max(4000).optional(),
+    offset: z.int().nonnegative().optional(),
+  }),
+  list_sessions: z.strictObject({
+    target: sessionTarget,
+    offset: z.int().nonnegative().optional(),
+  }),
   start_session: z.strictObject(turn),
   resume_session: z.strictObject({ ...turn, session: z.string().regex(/^l-[a-f0-9]{32}$/) }),
   get_session_status: z.strictObject(sessionRef),
@@ -46,6 +56,10 @@ export const sessionArgs = {
 export const sessionInput = z.discriminatedUnion('op', [
   sessionArgs.list_session_targets.extend({
     op: z.literal('list_session_targets'),
+    project: profileRef,
+  }),
+  sessionArgs.list_session_folders.extend({
+    op: z.literal('list_session_folders'),
     project: profileRef,
   }),
   sessionArgs.list_sessions.extend({ op: z.literal('list_sessions'), project: profileRef }),

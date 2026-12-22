@@ -33,8 +33,12 @@ export async function workingDirectory(input: string, allowRelative = false) {
   }
 }
 
-export async function listDirectories(input = homedir()): Promise<DirectoryListing> {
+export async function listDirectories(
+  input = homedir(),
+  options?: { include: (name: string) => boolean; physicalOnly: boolean; limit: number },
+): Promise<DirectoryListing> {
   const path = await workingDirectory(input);
+  const limit = options?.limit ?? 100;
   const folders: DirectoryListing['folders'] = [];
   let scanned = 0,
     truncated = false;
@@ -45,9 +49,10 @@ export async function listDirectories(input = homedir()): Promise<DirectoryListi
         truncated = true;
         break;
       }
+      if (options && !options.include(entry.name)) continue;
       const child = join(path, entry.name);
       let directory = entry.isDirectory();
-      if (entry.isSymbolicLink()) {
+      if (!options?.physicalOnly && entry.isSymbolicLink()) {
         try {
           directory = (await stat(child)).isDirectory();
         } catch {
@@ -55,7 +60,7 @@ export async function listDirectories(input = homedir()): Promise<DirectoryListi
         }
       }
       if (directory && child.length <= 4000) folders.push({ name: entry.name, path: child });
-      if (folders.length > 100) {
+      if (folders.length > limit) {
         truncated = true;
         break;
       }
@@ -67,7 +72,7 @@ export async function listDirectories(input = homedir()): Promise<DirectoryListi
   return {
     path,
     parent: dirname(path) === path ? null : dirname(path),
-    folders: folders.slice(0, 100),
+    folders: folders.slice(0, limit),
     truncated,
   };
 }

@@ -1,5 +1,5 @@
-import { readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { configuredRedactor } from '../../collector/redact.js';
@@ -9,7 +9,7 @@ import {
   type SessionPermission,
 } from '../../shared/coordination.js';
 import { executionSchema, type ExecutionRecord } from '../../shared/execution.js';
-import { physicalDirectory, writerRoot } from '../coordination-workspace.js';
+import { containsDirectory, physicalDirectory, writerRoot } from '../coordination-workspace.js';
 import { nativeWriterBusy } from '../native-writer.js';
 import {
   ExecutionCapacityError,
@@ -17,6 +17,7 @@ import {
   type Executions,
 } from '../execution.js';
 import { policyScope } from './assignments.js';
+import { browseFolders, folderPolicy, identity, selectFolder } from './folders.js';
 import { digest, DotError, privatePath, type Grant, type SessionInput } from './binding.js';
 
 // The tunnel identifies the caller. A separate, local opt-in identifies the
@@ -29,10 +30,6 @@ const targetSchema = z.strictObject({
   identity: z.string(),
   maximum: sessionPermission,
 });
-function identity(cwd: string) {
-  const { dev, ino } = statSync(cwd, { bigint: true });
-  return dev + ':' + ino;
-}
 export function prepareSession(b: Grant, name: string, cwd: string, maximum: SessionPermission) {
   if (b.mode !== 'review' || name === b.project || !profileRef.safeParse(name).success)
     throw new DotError('Choose a distinct session target name on a reviewed connection.');
@@ -80,9 +77,26 @@ export function available(t: Target, b: Grant) {
 }
 export function sessionTargets(spool: string, b: Grant, name?: string): Target[] {
   try {
-    return configuredTargets(spool).filter(
-      (t) => (name === undefined || t.name === name) && available(t, b),
-    );
+    const saved = configuredTargets(spool);
+    if (name?.startsWith('@')) {
+      const policy = folderPolicy(spool, b);
+      if (!policy) return [];
+      const selected = selectFolder(policy, b, name.slice(name.indexOf('/') + 1));
+      if (selected.name !== name || selected.cwd === policy.cwd) return [];
+      // Always use the named checkout's permissions and session references
+      // for an exact match. A second handle must never raise its ceiling.
+      if (saved.some((t) => t.cwd === selected.cwd || t.identity === selected.identity)) return [];
+      if (
+        containsDirectory(selected.cwd, b.cwd) ||
+        policy.excluded.some((x) => containsDirectory(selected.cwd, x)) ||
+        saved.some(
+          (t) => containsDirectory(selected.cwd, t.cwd) || containsDirectory(t.cwd, selected.cwd),
+        )
+      )
+        selected.maximum = 'read-only';
+      return [selected];
+    }
+    return saved.filter((t) => (name === undefined || t.name === name) && available(t, b));
   } catch {
     // A corrupt or non-private registry confers no authority.
     return [];
@@ -145,26 +159,53 @@ export async function laptopSession(
   const b = authorize();
   const { spoolPath, machine, enabled, collectorId } = runs.config;
   const modes = sessionPermission.options;
+  const describe = ({ name, maximum }: Target) => ({
+    machine,
+    target: name,
+    permissions: modes.slice(0, modes.indexOf(maximum) + 1),
+  });
   if (input.op === 'list_session_targets') {
     const targets = enabled ? sessionTargets(spoolPath, b) : [];
+    const browse = enabled && folderPolicy(spoolPath, b);
     return {
       service: 'online',
+      browse: browse
+        ? { machine, tool: 'list_session_folders', maximum: browse.maximum }
+        : undefined,
       unavailable: !enabled
         ? 'execution-disabled'
-        : !targets.length
+        : !targets.length && !browse
           ? 'no-active-target'
           : undefined,
-      targets: targets.map(({ name, maximum }) => ({
-        machine,
-        target: name,
-        permissions: modes.slice(0, modes.indexOf(maximum) + 1),
-      })),
+      targets: targets.map(describe),
+    };
+  }
+  if (input.op === 'list_session_folders') {
+    if (!enabled) throw new DotError('Execution is disabled on this laptop.', 403);
+    const { selected, current, path, parent, folders, nextOffset, truncated } = await browseFolders(
+      spoolPath,
+      authorize,
+      input.path,
+      input.offset,
+    );
+    const exact = sessionTargets(spoolPath, current).find((t) => t.cwd === selected.cwd);
+    const target = exact ?? sessionTargets(spoolPath, current, selected.name)[0];
+    return {
+      machine,
+      path,
+      parent,
+      folders,
+      nextOffset,
+      truncated,
+      ...(target
+        ? describe(target)
+        : { unavailable: path === '.' ? 'browse-only' : 'target-unavailable' }),
     };
   }
   const [target] = sessionTargets(spoolPath, b, input.target);
   if (!target)
     throw new DotError(
-      'Session target unavailable. Check list_session_targets. Do not submit to a different project.',
+      'Session target unavailable. Check list_session_targets or browse again with list_session_folders. Do not substitute another project.',
       403,
     );
   const saved = () => candidates(db, collectorId, machine, target);
@@ -182,7 +223,8 @@ export async function laptopSession(
   }
   const { key } = input;
   const id = executionId(b, target.name, key);
-  const title = 'Dot · ' + target.name + ' · ' + key;
+  const fromFolder = target.name.startsWith('@');
+  const title = 'Dot · ' + (fromFolder ? basename(target.cwd) : target.name) + ' · ' + key;
   let record: ExecutionRecord;
   if (input.op === 'get_session_status') {
     const row = db.prepare('SELECT json FROM executions WHERE id=?').get(id);
@@ -211,7 +253,7 @@ export async function laptopSession(
       cwd: target.cwd,
       sandbox: permission === 'read-only' ? 'read-only' : 'workspace-write',
       bypass: permission === 'full-access',
-      skipGitRepoCheck: false,
+      skipGitRepoCheck: fromFolder,
       title,
       prompt: input.prompt,
     });
