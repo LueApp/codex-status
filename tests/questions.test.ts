@@ -302,3 +302,34 @@ test('only the operator can answer the matching live execution once; refresh, re
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a mismatched or missing asynchronous turn acknowledgement cannot confirm or repeat delivery', async () => {
+  for (const response of [{ turnId: 'other' }, {}]) {
+    const rpc = new ActiveSessionRpc();
+    let calls = 0,
+      token = '';
+    const receipts: boolean[] = [];
+    rpc.request = async () => {
+      calls++;
+      return response;
+    };
+    const live = new RunQuestions(
+      rpc,
+      (s) => s,
+      (message) => {
+        if (message.type === 'question') token = message.prompt.token;
+        else receipts.push(message.answered);
+      },
+    );
+    live.openMessage(
+      { itemId: 'item', questions: [{ title: 'Continue?', options: ['Yes'] }] },
+      'thread',
+      'turn',
+    );
+    const input = { token, answers: [{ option: 0 }] };
+    assert.equal(await live.answer(input), false);
+    assert.equal(await live.answer(input), false);
+    assert.equal(calls, 1);
+    assert.deepEqual(receipts, [false]);
+  }
+});

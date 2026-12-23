@@ -44,6 +44,14 @@ if (args[0] === 'app-server') {
     return JSON.parse(result.stdout).result;
   };
   let activePrompt = '';
+  const stackChoice = {
+    title:
+      'Your no-force-push instructions still apply. Should I make one local merge of the corrected upgrade branch into the stacked feature branch and push normally? Both MRs stay drafts with main untouched.',
+    options: [
+      'Allow one local branch integration only',
+      'Keep the feature branch on its current base',
+    ],
+  };
   let finishTimer;
   let keepAlive;
   let attempts = 0;
@@ -666,6 +674,18 @@ if (args[0] === 'app-server') {
           });
           break;
         }
+        if (prompt.startsWith('ASYNC_STACK')) {
+          const item = {
+            id: 'stack',
+            type: 'agentMessage',
+            delivery: 'async',
+            phase: 'commentary',
+            text: stackChoice.title,
+            questions: [stackChoice],
+          };
+          send({ method: 'item/completed', params: { threadId, turnId: activeTurn, item } });
+          break;
+        }
         if (prompt.startsWith('ASYNC_CHOICE')) {
           const text = 'Time remaining: about 1 minute.\nWhich fruit?\n- Apple\n- Pear';
           const item = {
@@ -824,6 +844,39 @@ if (args[0] === 'app-server') {
         break;
       }
       case 'turn/steer':
+        if (activePrompt.startsWith('ASYNC_STACK')) {
+          const choice = activePrompt.startsWith('ASYNC_STACK_TEXT')
+            ? 'Keep the current base'
+            : stackChoice.options[0];
+          if (
+            params.threadId !== threadId ||
+            params.expectedTurnId !== activeTurn ||
+            params.input[0]?.text !== stackChoice.title + '\n' + choice
+          ) {
+            send({ id: request.id, error: { code: -32602, message: 'Wrong turn or choice' } });
+            break;
+          }
+          respond(request, { turnId: activeTurn });
+          send({
+            method: 'item/completed',
+            params: {
+              threadId,
+              turnId: activeTurn,
+              item: {
+                id: 'confirmed',
+                type: 'agentMessage',
+                phase: 'final_answer',
+                text: 'Continued on original turn',
+              },
+            },
+          });
+          send({
+            method: 'turn/completed',
+            params: { threadId, turn: { id: activeTurn, status: 'completed' } },
+          });
+          activeTurn = null;
+          break;
+        }
         if (activePrompt.startsWith('ASYNC_CHOICE_LIVE')) {
           if (
             params.threadId !== threadId ||

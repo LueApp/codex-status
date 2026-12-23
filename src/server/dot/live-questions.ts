@@ -56,16 +56,33 @@ const credential =
 const location = /(?:^|[\s"'`(:=])(?:~?\/|[a-z]:\\)|:\/\//i;
 const operatorAction =
   /\b(?:permissions?|full[ -]access|unsandboxed|sudo|bypass|disable (?:the )?sandbox|approv(?:e|al)|purchas(?:e|es)|payments?|deploy(?:ment)?|publish|delete|erase|overwrite|force[ -]push)\b/i;
-export function privateText(text: string, redact = configuredRedactor()) {
-  return (
-    redact(text) !== text ||
-    credential.test(text) ||
-    location.test(text) ||
-    operatorAction.test(text)
-  );
+function sensitiveText(text: string, redact = configuredRedactor()) {
+  return redact(text) !== text || credential.test(text) || location.test(text);
 }
-export function shareable(prompt: QuestionControl) {
-  if (prompt.questions.some((q) => q.isSecret)) return false;
+export function privateText(text: string, redact = configuredRedactor()) {
+  return sensitiveText(text, redact) || operatorAction.test(text);
+}
+
+// A statement of an existing prohibition can contain "force-push". Recognize
+// only that grammatical use in a standalone question body. Never normalize
+// the data sent to Dot, options, answers, or the input to the redactor.
+const existingConstraint =
+  /(?<![\w-])no[ -]force[ -]push(?= (?:instructions?|rules?|polic(?:y|ies)|constraints?) (?:still )?(?:(?:prevent|forbid|prohibit|block|disallow|remain|stay)s?|appl(?:y|ies))\b)/gi;
+const privilegedGit = [
+  /--force\b|\bpush\b[^.?!\n]{0,100}\s-f\b/i,
+  /\b(?:push|merge|rebase)\b[^.?!\n]{0,120}\b(?:into|to|onto) (?:the )?(?:protected |origin\/)?(?:main|master|protected branch)\b/i,
+  /\bgit push\b[^.?!\n]{0,100}[ :](?:refs\/heads\/)?(?:main|master)\b/i,
+  /\b(?:ignore|override|relax|lift|waive|remove|suspend|violate|circumvent)\b[^.?!\n]{0,100}\bno[ -]force[ -]push\b/i,
+];
+export function privateSessionAnswer(text: string) {
+  return privateText(text) || privilegedGit.some((rule) => rule.test(text));
+}
+export function shareable(prompt: QuestionControl, scope: 'project' | 'standalone' = 'project') {
+  if (
+    prompt.questions.some((q) => q.isSecret) ||
+    Buffer.byteLength(JSON.stringify(prompt.questions)) > 6000
+  )
+    return false;
   const text = prompt.questions
     .flatMap((q) => [
       q.header,
@@ -73,7 +90,14 @@ export function shareable(prompt: QuestionControl) {
       ...(q.options ?? []).flatMap((o) => [o.label, o.description]),
     ])
     .join('\n');
-  return Buffer.byteLength(JSON.stringify(prompt.questions)) <= 6000 && !privateText(text);
+  if (scope === 'project') return !privateText(text);
+  if (sensitiveText(text) || privilegedGit.some((rule) => rule.test(text))) return false;
+  return prompt.questions.every(
+    (q) =>
+      !operatorAction.test(q.header) &&
+      !operatorAction.test(q.question.replace(existingConstraint, 'restriction')) &&
+      !q.options?.some((o) => operatorAction.test(o.label) || operatorAction.test(o.description)),
+  );
 }
 
 export class LiveQuestions {

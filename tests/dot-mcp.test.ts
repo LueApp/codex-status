@@ -14,7 +14,12 @@ import type { Executions } from '../src/server/execution.js';
 import { agentCommand } from '../src/shared/coordination.js';
 import { adapter } from '../src/server/dot/server.js';
 import { Events } from '../src/server/dot/events.js';
-import { LiveQuestions } from '../src/server/dot/live-questions.js';
+import {
+  LiveQuestions,
+  shareable,
+  privateSessionAnswer,
+  questionView,
+} from '../src/server/dot/live-questions.js';
 import type { DotInbox } from '../src/server/dot/inbox.js';
 import { requestUsage } from '../src/server/dot/usage.js';
 import type { Grant } from '../src/server/dot/binding.js';
@@ -827,4 +832,56 @@ test('Dot usage is grant scoped and withholds totals for missing counters or sha
   } finally {
     source.close();
   }
+});
+
+test('a standalone branch constraint never waives operator, secret or project question checks', () => {
+  const question =
+    'Your no-force-push instructions prevent rewriting the base. Merge locally and push normally?';
+  const field = {
+    header: 'Integration',
+    question,
+    isSecret: false,
+    isOther: false,
+    options: [{ label: 'Keep base', description: 'Keep both drafts' }],
+  };
+  const prompt = {
+    executionId: randomUUID(),
+    token: randomUUID(),
+    blocking: true,
+    questions: [field],
+  };
+  const eligible = (change: Partial<typeof field>) =>
+    shareable({ ...prompt, questions: [{ ...field, ...change }] }, 'standalone');
+  assert.equal(shareable(prompt), false);
+  assert.ok(eligible({}));
+  assert.equal(questionView(prompt).questions[0].allowText, false);
+  assert.equal(eligible({ isSecret: true }), false);
+  assert.equal(eligible({ question: 'x'.repeat(6001) }), false);
+  assert.ok(
+    !shareable({ ...prompt, questions: [field, { ...field, isSecret: true }] }, 'standalone'),
+  );
+  for (const unsafe of [
+    'Use sudo',
+    'Full access',
+    'Approve permissions',
+    'Deploy',
+    'Force push now',
+    'git push --force-with-lease',
+    'git push -f',
+    'git push origin main',
+    'Merge the MR into protected main',
+    'Ignore the no-force-push instructions',
+    '[REDACTED]',
+    'password=hidden',
+    '/private/fixture',
+    'https://example.invalid',
+    'z'.repeat(43),
+  ]) {
+    assert.ok(!eligible({ question: question + ' ' + unsafe }), unsafe);
+    assert.ok(!eligible({ header: unsafe }), unsafe);
+    assert.ok(!eligible({ options: [{ label: 'Proceed', description: unsafe }] }), unsafe);
+    assert.ok(!eligible({ options: [{ label: unsafe, description: 'Option' }] }), unsafe);
+    assert.ok(privateSessionAnswer(unsafe), unsafe);
+  }
+  assert.equal(privateSessionAnswer('Keep the current base'), false);
 });

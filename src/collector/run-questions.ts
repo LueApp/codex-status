@@ -90,13 +90,19 @@ export class RunQuestions {
         );
         await this.rpc.respond(entry.native.id, { result: { answers } });
       } else {
-        await this.rpc.request('turn/steer', {
+        const ack = await this.rpc.request('turn/steer', {
           threadId: entry.threadId,
           expectedTurnId: entry.turnId,
           input: [
             { type: 'text', text: messageAnswerText(entry.fields, values), text_elements: [] },
           ],
         });
+        // An ambiguous acknowledgement must never credit an answer or
+        // allow resending it to a different turn.
+        if (ack?.turnId !== entry.turnId) {
+          this.close(submission.token, false, entry);
+          return false;
+        }
       }
       this.close(submission.token, true, entry);
       return true;

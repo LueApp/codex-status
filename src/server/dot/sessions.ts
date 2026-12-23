@@ -25,7 +25,7 @@ import {
   type Executions,
 } from '../execution.js';
 import { answerValues } from '../../shared/questions.js';
-import { privateText, shareable, questionView } from './live-questions.js';
+import { privateSessionAnswer, shareable, questionView } from './live-questions.js';
 import { recoverLegacyReply, replyPage } from './session-results.js';
 import { resultGuidance } from './reporting.js';
 import { turnRef } from './session-turns.js';
@@ -571,7 +571,7 @@ export async function laptopSession(
       : undefined;
   const pending = control?.executionId === record.id ? control : undefined;
   // An old key on this same thread must never obtain a later turn's question.
-  const prompt = turn && pending && shareable(pending) ? pending : undefined;
+  const prompt = turn && pending && shareable(pending, 'standalone') ? pending : undefined;
   const decision = prompt && 'q-' + digest(JSON.stringify([b.id, id, prompt.token])).slice(0, 32);
   if (input.op === 'answer_session_question') {
     const fingerprint = digest(JSON.stringify([input.answers, input.respondent]));
@@ -579,6 +579,7 @@ export async function laptopSession(
       target: target.name,
       key,
       decision: input.decision,
+      turn: turnRef(id),
       answered: true,
       respondent: input.respondent,
       answeredAt,
@@ -598,7 +599,7 @@ export async function laptopSession(
     const { answers } = input;
     if (
       !answerValues(prompt.questions, { answers }) ||
-      answers.some((a) => 'text' in a && privateText(a.text))
+      answers.some((a) => 'text' in a && privateSessionAnswer(a.text))
     )
       throw new DotError('Choose a listed option or supply allowed non-sensitive text.', 400);
     let answeredAt = 0;
@@ -659,15 +660,17 @@ export async function laptopSession(
       ? resultDetails(result)
       : issue
         ? issue.message
-        : pending && !prompt
-          ? 'Answer this private question in Codex Status.'
-          : record.status === 'starting' && !record.turnStarted
-            ? 'Reserved. Turn start pending. Check get_session_status with the original target and key.'
-            : !record.turnStarted
-              ? 'Turn start unconfirmed. Inspect the original task in Codex Status. Do not launch a replacement.'
-              : record.status === 'ended'
-                ? 'Final reply unavailable. Check the task in Codex Status.'
-                : 'Open the task in Codex Status for the full log and Stop.',
+        : prompt
+          ? 'Answer this decision with answer_session_question. Recheck the same turn for progress.'
+          : pending
+            ? 'Answer this private question in Codex Status.'
+            : record.status === 'starting' && !record.turnStarted
+              ? 'Reserved. Turn start pending. Check get_session_status with the original target and key.'
+              : !record.turnStarted
+                ? 'Turn start unconfirmed. Inspect the original task in Codex Status. Do not launch a replacement.'
+                : record.status === 'ended'
+                  ? 'Final reply unavailable. Check the task in Codex Status.'
+                  : 'Open the task in Codex Status for the full log and Stop.',
   };
 }
 

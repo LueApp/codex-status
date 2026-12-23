@@ -3069,6 +3069,117 @@ test('Dot standalone folder picker starts and resumes in unregistered folders wi
   }
 });
 
+test('Dot standalone stacked branch question relays the exact async choices and answers only the current turn', async () => {
+  const f = await fixture(2, 2);
+  let bridge: Awaited<ReturnType<typeof openBridge>> | undefined;
+  try {
+    const { paths, grant, key, config, call } = standaloneSetup(f, () => bridge!);
+    const root = join(f.dir, 'projects'),
+      folder = join(root, 'stack');
+    mkdirSync(folder, { recursive: true });
+    assert.equal(config('--browse', '--cwd', root).status, 0);
+    bridge = await openBridge(paths, grant, key);
+    const { target } = await call('list_session_folders', { path: folder });
+    const latest = () =>
+      String(
+        f.server.store.db
+          .prepare(
+            "SELECT id FROM executions WHERE json_extract(json,'$.standaloneDot')=1 ORDER BY rowid DESC LIMIT 1",
+          )
+          .get()!.id,
+      );
+    const status = (key: string) => call('get_session_status', { target, key });
+    const wait = async (key: string) => {
+      for (let i = 0; i < 150; i++) {
+        const info = await status(key);
+        if (info.needsInput) return info;
+        await delay(60);
+      }
+      assert.fail('No live question');
+    };
+    const start = async (key: string, prompt: string) => {
+      const r = await call('start_session', { target, key, prompt });
+      assert.ok(r.turn);
+      return latest();
+    };
+    const id = await start('branch', 'ASYNC_STACK');
+    const a = await wait('branch');
+    assert.ok(a.question, a.details);
+    assert.equal(a.question.blocking, false);
+    assert.deepEqual(a.question.questions, [
+      {
+        header: '',
+        question:
+          'Your no-force-push instructions still apply. Should I make one local merge of the corrected upgrade branch into the stacked feature branch and push normally? Both MRs stay drafts with main untouched.',
+        allowText: true,
+        options: [
+          { option: 0, label: 'Allow one local branch integration only', description: '' },
+          { option: 1, label: 'Keep the feature branch on its current base', description: '' },
+        ],
+      },
+    ]);
+    assert.match(a.question.decision, /^q-[a-f0-9]{32}$/);
+    const other = await start('peer', 'ASYNC_STACK_TEXT');
+    const b = await wait('peer');
+    assert.notEqual(a.turn, b.turn);
+    assert.notEqual(a.question.decision, b.question.decision);
+    const answer = (extra: object = {}) =>
+      call('answer_session_question', {
+        target,
+        key: 'branch',
+        decision: a.question.decision,
+        answers: [{ option: 0 }],
+        respondent: 'user',
+        ...extra,
+      });
+    for (const bad of [
+      { target: 'other' },
+      { key: 'peer' },
+      { decision: b.question.decision },
+      { answers: [{ option: 2 }] },
+      { answers: [{ text: 'git push --force' }] },
+      { answers: [{ text: 'Deploy it' }] },
+      { answers: [{ text: 'password=hidden' }] },
+    ])
+      assert.ok((await answer(bad)).error);
+    const receipt = await answer();
+    assert.equal(receipt.answered, true);
+    assert.equal(receipt.respondent, 'user');
+    assert.equal(receipt.turn, a.turn);
+    assert.equal((await f.ended(id)).status, 'ended');
+    const after = await status('branch');
+    assert.equal(after.needsInput, false);
+    assert.equal(after.turn, a.turn);
+    assert.equal(after.result.text, 'Continued on original turn');
+    assert.equal(after.question, undefined);
+    assert.deepEqual(await answer(), receipt);
+    assert.ok((await answer({ respondent: 'dot' })).error);
+    assert.ok((await answer({ answers: [{ option: 1 }] })).error);
+    assert.deepEqual((await status('peer')).question, b.question);
+    const direct = await answer({
+      key: 'peer',
+      decision: b.question.decision,
+      answers: [{ text: 'Keep the current base' }],
+      respondent: 'dot',
+    });
+    assert.equal(direct.respondent, 'dot');
+    assert.equal(direct.turn, b.turn);
+    assert.equal((await f.ended(other)).status, 'ended');
+    const peer = await status('peer');
+    assert.equal(peer.turn, b.turn);
+    assert.equal(peer.result.text, 'Continued on original turn');
+    const log = readFileSync(join(f.dir, 'calls'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((x) => JSON.parse(x));
+    assert.equal(log.filter((c) => c.method === 'turn/steer').length, 2);
+    assert.equal(f.events().length, 0);
+  } finally {
+    await bridge?.close();
+    await f.close();
+  }
+});
+
 test('Dot standalone turn results, questions, notifications and per-turn permission changes remain isolated on resume', async () => {
   const f = await fixture(2, 2);
   let bridge: Awaited<ReturnType<typeof openBridge>> | undefined;
