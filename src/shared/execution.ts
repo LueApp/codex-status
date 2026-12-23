@@ -83,6 +83,8 @@ export type LaunchBlocker = z.infer<typeof launchBlocker>;
 export interface ExecutionRecord {
   id: string;
   standaloneDot?: true;
+  // Absent before the first standalone question. No prompt or answer is stored.
+  unconfirmedQuestions?: number;
   mode: string;
   status: 'starting' | 'running' | 'ended' | 'failed' | 'unknown' | 'stopped';
   taskId: string | null;

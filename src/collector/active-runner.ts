@@ -316,8 +316,10 @@ export async function runActive(options: {
   let stopRequested = false;
   let interrupted = false;
   let resolveTurn: ((result: any) => void) | undefined;
+  let askedForInput = false;
   const questions = new RunQuestions(rpc, redact, (message) => {
-    if (message.type === 'question')
+    if (message.type === 'question') {
+      askedForInput = true;
       emit({
         kind: 'notice',
         attention: true,
@@ -326,7 +328,7 @@ export async function runActive(options: {
           8000,
         ),
       });
-    else if (message.answered)
+    } else if (message.answered)
       emit({
         kind: 'notice',
         attention: true,
@@ -877,7 +879,7 @@ export async function runActive(options: {
             '. Contract v2. Use help on first use, contract change or error.');
     }
     const prompt =
-      monitoredPrompt(userInput, requestProgress, planRunId) +
+      monitoredPrompt(userInput, requestProgress, planRunId, undefined, standaloneDot) +
       (reporting === 'review'
         ? '\nGive the decision and next action.'
         : reporting === 'routine'
@@ -946,6 +948,7 @@ export async function runActive(options: {
         result?.status !== 'failed' ||
         stopRequested ||
         assigned ||
+        (standaloneDot && askedForInput) ||
         ordinary ||
         speed === 'priority' ||
         retry >= maxTurnRetries

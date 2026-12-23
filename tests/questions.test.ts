@@ -10,7 +10,7 @@ import { buildApp } from '../src/server/app.js';
 import { Spool } from '../src/collector/spool.js';
 import type { Task } from '../src/shared/events.js';
 import { RunQuestions } from '../src/collector/run-questions.js';
-import { ActiveSessionRpc } from '../src/collector/app-server.js';
+import { ActiveSessionRpc, AppServerRejection } from '../src/collector/app-server.js';
 import { Executions } from '../src/server/execution.js';
 
 test('a delayed collector confirmation credits only the original respondent once', async (t) => {
@@ -101,7 +101,7 @@ test('a repeated async message has one selector and a failed steer can be retrie
   assert.equal(queue.openMessage(message, 'thread-a', 'turn-a'), false);
   const answer = { token: tokens[0], answers: [{ option: 1 }] };
   rpc.request = async () => {
-    throw new Error('Temporary failure');
+    throw new AppServerRejection('Rejected before delivery');
   };
   assert.equal(await queue.answer(answer), false);
   rpc.request = async (method, params) => {
@@ -111,13 +111,62 @@ test('a repeated async message has one selector and a failed steer can be retrie
       expectedTurnId: 'turn-a',
       input: [{ type: 'text', text: 'Which fruit?\nPear', text_elements: [] }],
     });
-    queue.clear(); // Codex can end the turn before returning the steering acknowledgement.
     return { turnId: 'turn-a' };
   };
   assert.equal(await queue.answer(answer), true);
   assert.deepEqual(receipts, [true]);
   assert.equal(await queue.answer(answer), false);
   assert.equal(tokens.length, 1);
+});
+
+test('turn end wins over a late matching steer acknowledgement or native write', async () => {
+  for (const native of [false, true]) {
+    const rpc = new ActiveSessionRpc();
+    const closed: boolean[] = [];
+    let token = '';
+    const queue = new RunQuestions(
+      rpc,
+      (s) => s,
+      (message) => {
+        if (message.type === 'question') token = message.prompt.token;
+        else closed.push(message.answered);
+      },
+    );
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    rpc.respond = () => gate;
+    rpc.request = async () => {
+      await gate;
+      return { turnId: 'turn' };
+    };
+    if (native)
+      queue.open(
+        1,
+        {
+          threadId: 'thread',
+          turnId: 'turn',
+          questions: [{ id: 'field', header: '', question: 'Which sample?' }],
+        },
+        'thread',
+        'turn',
+      );
+    else
+      queue.openMessage(
+        { itemId: 'sample', questions: [{ title: 'Which sample?' }] },
+        'thread',
+        'turn',
+      );
+    const answer = { token, answers: [{ text: 'First' }] };
+    const pending = queue.answer(answer);
+    assert.equal(await queue.answer(answer), false);
+    queue.clear();
+    release();
+    assert.equal(await pending, false);
+    assert.deepEqual(closed, [false]);
+    assert.equal(await queue.answer(answer), false);
+  }
 });
 
 test('only the operator can answer the matching live execution once; refresh, redaction, optional questions and stop', async () => {
@@ -303,14 +352,15 @@ test('only the operator can answer the matching live execution once; refresh, re
   }
 });
 
-test('a mismatched or missing asynchronous turn acknowledgement cannot confirm or repeat delivery', async () => {
-  for (const response of [{ turnId: 'other' }, {}]) {
+test('a mismatched, missing or lost asynchronous acknowledgement cannot confirm or repeat delivery', async () => {
+  for (const response of [{ turnId: 'other' }, {}, new Error('Timed out')]) {
     const rpc = new ActiveSessionRpc();
     let calls = 0,
       token = '';
     const receipts: boolean[] = [];
     rpc.request = async () => {
       calls++;
+      if (response instanceof Error) throw response;
       return response;
     };
     const live = new RunQuestions(

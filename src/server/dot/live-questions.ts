@@ -74,30 +74,82 @@ const privilegedGit = [
   /\bgit push\b[^.?!\n]{0,100}[ :](?:refs\/heads\/)?(?:main|master)\b/i,
   /\b(?:ignore|override|relax|lift|waive|remove|suspend|violate|circumvent)\b[^.?!\n]{0,100}\bno[ -]force[ -]push\b/i,
 ];
+const privateLocation = /(?:^|[\s"'`(=:])\.{1,2}\/|\\\\|\b[\w.-]+\.sock\b/i;
 export function privateSessionAnswer(text: string) {
-  return privateText(text) || privilegedGit.some((rule) => rule.test(text));
+  return (
+    privateText(text) || privateLocation.test(text) || privilegedGit.some((rule) => rule.test(text))
+  );
 }
-export function shareable(prompt: QuestionControl, scope: 'project' | 'standalone' = 'project') {
-  if (
+
+function questionParts(prompt: QuestionControl) {
+  return prompt.questions.flatMap((q) => [
+    q.header,
+    q.question,
+    ...(q.options ?? []).flatMap((o) => [o.label, o.description]),
+  ]);
+}
+function withheld(prompt: QuestionControl) {
+  return (
     prompt.questions.some((q) => q.isSecret) ||
     Buffer.byteLength(JSON.stringify(prompt.questions)) > 6000
+  );
+}
+export function shareable(
+  prompt: QuestionControl,
+  scope: 'project' | 'standalone' = 'project',
+  redact = configuredRedactor(),
+) {
+  if (withheld(prompt)) return false;
+  const parts = questionParts(prompt);
+  const text = parts.join('\n');
+  if (scope === 'project') return !privateText(text, redact);
+  if (
+    sensitiveText(text, redact) ||
+    privateLocation.test(text) ||
+    parts.some((part) => redact(part) !== part) ||
+    privilegedGit.some((rule) => rule.test(text))
   )
     return false;
-  const text = prompt.questions
-    .flatMap((q) => [
-      q.header,
-      q.question,
-      ...(q.options ?? []).flatMap((o) => [o.label, o.description]),
-    ])
-    .join('\n');
-  if (scope === 'project') return !privateText(text);
-  if (sensitiveText(text) || privilegedGit.some((rule) => rule.test(text))) return false;
   return prompt.questions.every(
     (q) =>
       !operatorAction.test(q.header) &&
       !operatorAction.test(q.question.replace(existingConstraint, 'restriction')) &&
       !q.options?.some((o) => operatorAction.test(o.label) || operatorAction.test(o.description)),
   );
+}
+
+// Only restate a labelled resource in the body of a result-only question.
+// A single simple path must end at a known delimiter. Leave ambiguous
+// locations, options, headers and other fields subject to the normal checks.
+const resultOnly = /\bonly non[ -]?secret (results?|status|summary|output|findings?)\b/i;
+const localResource =
+  /\b((?:private )?local evidence (?:path|file|directory|folder)|existing authenticated control[ -]socket(?: (?:location|path))?)(?: at| is|:)? (`?)~?\/[\w.-]+(?:\/[\w.-]+)+\2(?=$|[.,;?](?:\s|$)| (?:and|to|for|but) )/i;
+export function standaloneQuestion(prompt: QuestionControl) {
+  if (withheld(prompt)) return;
+  const redact = configuredRedactor();
+  const text = questionParts(prompt).join('\n');
+  if (redact(text) !== text) return;
+  const questions = [];
+  for (const field of prompt.questions) {
+    const raw = field.question;
+    let question = raw;
+    if (resultOnly.test(raw)) {
+      // Run the original redactor and action guards before removing any path.
+      const checked = raw.replace(resultOnly, 'only nonsecret $1');
+      if (
+        redact(raw) !== raw ||
+        credential.test(checked) ||
+        operatorAction.test(raw) ||
+        privilegedGit.some((rule) => rule.test(raw))
+      )
+        return;
+      question = checked.replace(localResource, '$1 [location withheld]');
+      if (/[\\/]/.test(question)) return;
+    }
+    questions.push({ ...field, question });
+  }
+  const projected = { ...prompt, questions };
+  return shareable(projected, 'standalone', redact) ? questionView(projected) : undefined;
 }
 
 export class LiveQuestions {

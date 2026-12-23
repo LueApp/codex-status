@@ -11,6 +11,7 @@ import { once } from 'node:events';
 import { Coordination } from '../src/server/coordination.js';
 import type { Store } from '../src/server/store.js';
 import type { Executions } from '../src/server/execution.js';
+import { messageFields, messageQuestionSchema } from '../src/shared/questions.js';
 import { agentCommand } from '../src/shared/coordination.js';
 import { adapter } from '../src/server/dot/server.js';
 import { Events } from '../src/server/dot/events.js';
@@ -18,6 +19,7 @@ import {
   LiveQuestions,
   shareable,
   privateSessionAnswer,
+  standaloneQuestion,
   questionView,
 } from '../src/server/dot/live-questions.js';
 import type { DotInbox } from '../src/server/dot/inbox.js';
@@ -884,4 +886,97 @@ test('a standalone branch constraint never waives operator, secret or project qu
     assert.ok(privateSessionAnswer(unsafe), unsafe);
   }
   assert.equal(privateSessionAnswer('Keep the current base'), false);
+});
+
+test('standalone evidence and control socket restatements keep paths, secrets and operator actions local', () => {
+  const question =
+    'Check the existing authenticated control socket at /run/fixture/canary.sock and return only non-secret status?';
+  const field = {
+    header: 'Status',
+    question,
+    isSecret: false,
+    isOther: true,
+    options: [{ label: 'Check locally', description: 'Read status' }],
+  };
+  const prompt = {
+    executionId: randomUUID(),
+    token: randomUUID(),
+    blocking: true,
+    questions: [field],
+  };
+  const view = (changes: Partial<typeof field>) =>
+    standaloneQuestion({ ...prompt, questions: [{ ...field, ...changes }] });
+  assert.equal(shareable(prompt), false);
+  assert.equal(shareable(prompt, 'standalone'), false, 'raw view is unsafe');
+  const safe = view({})!;
+  assert.equal(
+    safe.questions[0].question,
+    'Check the existing authenticated control socket [location withheld] and return only nonsecret status?',
+  );
+  assert.equal(safe.questions[0].allowText, true);
+  assert.equal(safe.questions[0].options![0].option, 0);
+  assert.equal(prompt.questions[0].question, question);
+  assert.doesNotMatch(JSON.stringify(safe), /canary|\/run|\.sock/);
+  for (const body of [
+    'Where is the existing authenticated control-socket location? Report only non-secret results.',
+    'Check private local evidence paths and report only non-secret findings?',
+    'Can you check the local evidence directory ~/fixture/private and return only nonsecret output?',
+    'Which trace should I review?',
+  ]) {
+    const projected = view({ question: body });
+    assert.ok(projected);
+    assert.doesNotMatch(JSON.stringify(projected), /fixture/);
+  }
+  const secret = messageQuestionSchema.parse({
+    itemId: 'async',
+    questions: [{ title: question, isSecret: true }],
+  });
+  assert.equal(standaloneQuestion({ ...prompt, questions: messageFields(secret) }), undefined);
+  assert.equal(view({ isSecret: true }), undefined);
+  assert.equal(
+    standaloneQuestion({ ...prompt, questions: [field, { ...field, isSecret: true }] }),
+    undefined,
+  );
+  assert.equal(view({ question: question.replace('canary', 'x'.repeat(6000)) }), undefined);
+  assert.equal(view({ question: question.replace('canary', 'sk-synthetic1234567890') }), undefined);
+  assert.equal(view({ question: question.replace('canary', 'a'.repeat(43)) }), undefined);
+  assert.equal(
+    view({ question: question.replace(' and return only non-secret status', '') }),
+    undefined,
+  );
+  assert.equal(view({ question: question.replace('canary', 'unquoted path') }), undefined);
+  for (const unsafe of [
+    'password=hidden',
+    'Bearer fixture',
+    'Send credentials',
+    'access token',
+    '[REDACTED]',
+    'sk-synthetic1234567890',
+    'z'.repeat(43),
+    'https://fixture.invalid',
+    '/unrelated/private',
+    '../private',
+    'C:\\private',
+    'sudo',
+    'Approve permissions',
+    'Delete it',
+    'git push --force',
+  ]) {
+    assert.equal(view({ question: question + ' ' + unsafe }), undefined, unsafe);
+    assert.equal(view({ header: unsafe }), undefined, unsafe);
+    assert.equal(view({ options: [{ label: unsafe, description: '' }] }), undefined, unsafe);
+    assert.equal(view({ options: [{ label: 'Check', description: unsafe }] }), undefined, unsafe);
+    assert.ok(privateSessionAnswer(unsafe), unsafe);
+  }
+  const key = 'CODEX_STATUS_FIXTURE_SECRET';
+  const before = process.env[key];
+  try {
+    process.env[key] = 'canary';
+    assert.equal(view({}), undefined);
+    process.env[key] = 'location withheld';
+    assert.equal(view({}), undefined);
+  } finally {
+    if (before === undefined) delete process.env[key];
+    else process.env[key] = before;
+  }
 });

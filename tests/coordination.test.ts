@@ -3174,7 +3174,7 @@ test('Dot standalone folder picker starts and resumes in unregistered folders wi
     };
     const browse = (path?: string, offset?: number) =>
       call('list_session_folders', { path, offset });
-    const reviewKey = 'codex-status-architecture-review-2026-12-22';
+    const reviewKey = 'Codex-status-architecture-review-2026-12-22';
     assert.equal(reviewKey.length, 43);
     const launch = (target: string, permission?: string) =>
       call('start_session', {
@@ -3244,6 +3244,9 @@ test('Dot standalone folder picker starts and resumes in unregistered folders wi
     const opaque = 'Ab3x'.repeat(10) + '9Qz';
     for (const [field, value] of [
       ['key', opaque],
+      ['key', key],
+      ['key', 'review-' + opaque],
+      ['key', 'sk-' + 'abcde'.repeat(3)],
       ['key', 'sk-' + reviewKey.slice(3)],
       ['prompt', 'Bearer fake-bearer-value'],
       ['prompt', 'Review ' + opaque],
@@ -3284,7 +3287,7 @@ test('Dot standalone folder picker starts and resumes in unregistered folders wi
       call('resume_session', {
         target,
         session,
-        key: reviewKey.replaceAll('-', '_'),
+        key: reviewKey.toLowerCase().replaceAll('-', '_'),
         prompt: 'Continue here',
       });
     assert.ok((await resume((await browse(repo)).target)).error);
@@ -3318,6 +3321,117 @@ test('Dot standalone folder picker starts and resumes in unregistered folders wi
     assert.ok((await launch(fresh)).error);
     assert.equal(runs().length, 3);
     assert.equal(f.events().length, 0);
+  } finally {
+    await bridge?.close();
+    await f.close();
+  }
+});
+
+test('Dot standalone local evidence uses a safe view and never credits a closed decision', async () => {
+  const f = await fixture(2, 2);
+  let bridge: Awaited<ReturnType<typeof openBridge>> | undefined;
+  try {
+    const { paths, grant, key, config, call } = standaloneSetup(f, () => bridge!);
+    const root = join(f.dir, 'projects');
+    const folder = join(root, 'evidence');
+    mkdirSync(folder, { recursive: true });
+    assert.equal(config('--browse', '--cwd', root).status, 0);
+    bridge = await openBridge(paths, grant, key);
+    const { target } = await call('list_session_folders', { path: folder });
+    const db = f.server.store.db;
+    const latest = () =>
+      String(
+        db
+          .prepare(
+            "SELECT id FROM executions WHERE json_extract(json,'$.standaloneDot')=1 ORDER BY rowid DESC LIMIT 1",
+          )
+          .get()!.id,
+      );
+    const calls = () =>
+      readFileSync(join(f.dir, 'calls'), 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+    const before = calls().filter((c) => c.method === 'turn/start').length;
+    const status = (key: string) => call('get_session_status', { target, key });
+    let session: string | undefined;
+    for (const late of [false, true]) {
+      const ref = { target, key: late ? 'socket-check-2' : 'evidence-1' };
+      const request = { ...ref, session, prompt: late ? 'ASYNC_EVIDENCE_LATE' : 'ASYNC_EVIDENCE' };
+      const op = session ? 'resume_session' : 'start_session';
+      const launch = await call(op, request);
+      assert.ok(launch.turn);
+      const id = latest();
+      let info = await status(ref.key);
+      for (let i = 0; i < 150 && !info.needsInput; i++) {
+        await delay(60);
+        info = await status(ref.key);
+      }
+      assert.ok(info.question, info.details);
+      assert.equal(info.decisionState, 'live');
+      assert.equal(info.turn, launch.turn);
+      if (session) assert.equal(info.session, session);
+      session = info.session;
+      assert.doesNotMatch(JSON.stringify(info), /canary|trace\.log|\/home\//);
+      assert.match(info.question.questions[0].question, /local evidence/i);
+      assert.equal(info.question.questions[0].options[0].label, 'Check locally');
+      const answer = (answers = [{ option: 0 }] as object[]) =>
+        call('answer_session_question', {
+          ...ref,
+          decision: info.question.decision,
+          answers,
+          respondent: 'user',
+        });
+      assert.ok((await answer([{ text: '/home/fixture/canary/trace.log' }])).error);
+      const response = await answer();
+      assert.equal((await f.ended(id)).status, 'ended');
+      const ended = await status(ref.key);
+      assert.equal(ended.turn, launch.turn);
+      assert.equal(ended.needsInput, false);
+      assert.equal(ended.question, undefined);
+      assert.doesNotMatch(JSON.stringify(ended), /canary|trace\.log/);
+      const again = await answer();
+      if (late) {
+        assert.match(response.error.message, /not confirmed/i);
+        assert.match(again.error.message, /ended/i);
+        assert.equal(ended.decisionState, 'ended');
+        assert.equal(
+          db.prepare('SELECT 1 FROM dot_session_answers WHERE execution=?').get(id),
+          undefined,
+        );
+      } else {
+        assert.equal(response.answered, true);
+        assert.equal(response.turn, launch.turn);
+        assert.equal(ended.decisionState, 'delivered');
+        assert.deepEqual(again, response);
+        assert.ok((await answer([{ option: 1 }])).error);
+      }
+      assert.equal((await call(op, request)).turn, launch.turn);
+    }
+    for (const mode of ['ENDED', 'FAILED']) {
+      const key = mode === 'ENDED' ? 'check-3' : 'codex-status-architecture-review-2026-12-22-v2';
+      const next = await call('resume_session', {
+        target,
+        key,
+        session,
+        prompt: 'ASYNC_CHOICE_' + mode,
+      });
+      assert.ok(next.turn);
+      await f.ended(latest());
+      const done = await status(key);
+      assert.equal(done.state, mode.toLowerCase());
+      assert.equal(done.decisionState, 'ended');
+      assert.equal(done.needsInput, false);
+      assert.equal(done.question, undefined);
+    }
+    const starts = calls()
+      .filter((c) => c.method === 'turn/start')
+      .slice(before);
+    assert.equal(starts.length, 4);
+    assert.ok(
+      starts.every((c) => c.params.input[0].text.includes('keep this turn open until answered')),
+    );
+    assert.equal(calls().filter((c) => c.method === 'turn/steer').length, 2);
   } finally {
     await bridge?.close();
     await f.close();
@@ -3626,6 +3740,7 @@ test('Dot standalone turn results, questions, notifications and per-turn permiss
     );
     const secret = await waitForInput('fourth');
     assert.equal(secret.question, undefined);
+    assert.equal(secret.decisionState, 'private');
     assert.ok(!JSON.stringify(secret).includes('Platform'));
     assert.ok((await answer({ key: 'fourth' })).error);
     await f.stop(latest());

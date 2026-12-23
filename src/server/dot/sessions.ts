@@ -27,7 +27,7 @@ import {
   type Executions,
 } from '../execution.js';
 import { answerValues } from '../../shared/questions.js';
-import { privateSessionAnswer, shareable, questionView } from './live-questions.js';
+import { privateSessionAnswer, standaloneQuestion } from './live-questions.js';
 import { recoverLegacyReply, replyPage } from './session-results.js';
 import { resultGuidance } from './reporting.js';
 import { turnRef } from './session-turns.js';
@@ -140,7 +140,21 @@ const sessionRef = (t: Target, thread: string) =>
 // Allow ordinary multi-part labels only in the key field. The prompt, known
 // credentials and configured redaction rules never get this exception.
 const opaqueToken = /\b[A-Za-z0-9_-]{43}\b|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/;
-const taskLabel = /^(?:[a-z0-9]+(?:[-_][a-z0-9]+){2,}|[A-Z0-9]+(?:[-_][A-Z0-9]+){2,})$/;
+function taskLabel(key: string) {
+  // Preserve the existing one-case 43-character keys on identical retries.
+  if (
+    key.length === 43 &&
+    /^(?:[a-z0-9]+(?:[-_][a-z0-9]+){2,}|[A-Z0-9]+(?:[-_][A-Z0-9]+){2,})$/.test(key)
+  )
+    return true;
+  // A hyphen also creates a word boundary inside a longer label. Only
+  // extend the exception to short words, acronyms and numeric components.
+  const parts = key.split(/[-_.]/);
+  return (
+    parts.length >= 3 &&
+    parts.every((part) => part.length <= 16 && /^(?:(?:[A-Z]?[a-z]+|[A-Z]+)\d*|\d+)$/.test(part))
+  );
+}
 
 // Project only fixed public guidance, never the native error or diagnostic text.
 const withheldMessages: Record<LaunchBlocker, string> = {
@@ -217,7 +231,7 @@ function checkTurnInput(b: Grant, key: string, prompt: string) {
   if (
     redact(key) !== key ||
     digest(key) === b.tokenHash ||
-    (opaqueToken.test(key) && !(key.length === 43 && taskLabel.test(key)))
+    (opaqueToken.test(key) && !taskLabel(key))
   )
     throw new DotError(
       'The session request key looks like a credential. Use a short task label such as review-1. No turn started.',
@@ -584,14 +598,31 @@ export async function laptopSession(
       turn.identity !== target.identity)
   )
     throw new DotError('Original session target has changed.', 403);
+  const ended = record.completionObserved || ['ended', 'failed', 'stopped'].includes(record.status);
   const control =
-    record.status === 'running' && record.turnStarted && !record.stopRequested && record.taskId
+    !ended &&
+    record.status === 'running' &&
+    record.turnStarted &&
+    !record.stopRequested &&
+    record.taskId
       ? runs.taskControls(record.taskId)?.questionControl
       : undefined;
   const pending = control?.executionId === record.id ? control : undefined;
   // An old key on this same thread must never obtain a later turn's question.
-  const prompt = turn && pending && shareable(pending, 'standalone') ? pending : undefined;
-  const decision = prompt && 'q-' + digest(JSON.stringify([b.id, id, prompt.token])).slice(0, 32);
+  const view = turn && pending && standaloneQuestion(pending);
+  const decision =
+    view && pending && 'q-' + digest(JSON.stringify([b.id, id, pending.token])).slice(0, 32);
+  const decisionState = view
+    ? 'live'
+    : pending
+      ? 'private'
+      : record.unconfirmedQuestions === undefined
+        ? undefined
+        : record.unconfirmedQuestions === 0
+          ? 'delivered'
+          : ended
+            ? 'ended'
+            : 'unavailable';
   if (input.op === 'answer_session_question') {
     const fingerprint = digest(JSON.stringify([input.answers, input.respondent]));
     const receipt = (answeredAt: number) => ({
@@ -600,6 +631,7 @@ export async function laptopSession(
       decision: input.decision,
       turn: turnRef(id),
       answered: true,
+      decisionState: 'delivered',
       respondent: input.respondent,
       answeredAt,
     });
@@ -613,24 +645,32 @@ export async function laptopSession(
         throw new DotError('This decision already has a different answer.');
       return receipt(Number(prior.answeredAt));
     }
-    if (!enabled || !prompt || decision !== input.decision)
+    if (ended)
+      throw new DotError(
+        'Decision unavailable. The turn ended without confirmed delivery for this decision. Do not resend or restart.',
+      );
+    if (!enabled || !pending || decision !== input.decision)
       throw new DotError('Decision unavailable. Check get_session_status or the dashboard.');
     const { answers } = input;
     if (
-      !answerValues(prompt.questions, { answers }) ||
+      !answerValues(pending.questions, { answers }) ||
       answers.some((a) => 'text' in a && privateSessionAnswer(a.text))
     )
       throw new DotError('Choose a listed option or supply allowed non-sensitive text.', 400);
-    let answeredAt = 0;
+    let answeredAt: number | undefined;
     try {
-      await runs.answer(id, { token: prompt.token, answers }, () => {
-        answeredAt = Date.now();
+      await runs.answer(id, { token: pending.token, answers }, () => {
+        const at = Date.now();
         db.prepare(
           'INSERT INTO dot_session_answers(execution,decision,fingerprint,answeredAt) VALUES(?,?,?,?)',
-        ).run(id, decision, fingerprint, answeredAt);
+        ).run(id, decision, fingerprint, at);
+        answeredAt = at;
       });
+      if (answeredAt === undefined) throw new Error('Missing receipt');
     } catch {
-      throw new DotError('Answer not confirmed. Recheck get_session_status before taking action.');
+      throw new DotError(
+        'Answer not confirmed. Recheck get_session_status. Do not resend or restart.',
+      );
     }
     return receipt(answeredAt);
   }
@@ -665,7 +705,8 @@ export async function laptopSession(
     turn: turnRef(id),
     result,
     ...turnMetrics(record),
-    question: prompt ? { decision, ...questionView(prompt) } : undefined,
+    question: view ? { decision, ...view } : undefined,
+    decisionState,
     mode: record.mode,
     state: record.status,
     permission: record.runSettings.bypass ? 'full-access' : record.runSettings.sandbox,
@@ -679,17 +720,19 @@ export async function laptopSession(
       ? resultDetails(result)
       : issue
         ? issue.message
-        : prompt
+        : view
           ? 'Answer this decision with answer_session_question. Recheck the same turn for progress.'
           : pending
-            ? 'Answer this private question in Codex Status.'
-            : record.status === 'starting' && !record.turnStarted
-              ? 'Reserved. Turn start pending. Check get_session_status with the original target and key.'
-              : !record.turnStarted
-                ? 'Turn start unconfirmed. Inspect the original task in Codex Status. Do not launch a replacement.'
-                : record.status === 'ended'
-                  ? 'Final reply unavailable. Check the task in Codex Status.'
-                  : 'Open the task in Codex Status for the full log and Stop.',
+            ? 'Use Codex Status for this private question. Keep sensitive information local.'
+            : decisionState === 'ended'
+              ? 'The turn ended with an unconfirmed decision. Do not resend the answer or restart automatically.'
+              : record.status === 'starting' && !record.turnStarted
+                ? 'Reserved. Turn start pending. Check get_session_status with the original target and key.'
+                : !record.turnStarted
+                  ? 'Turn start unconfirmed. Inspect the original task in Codex Status. Do not launch a replacement.'
+                  : record.status === 'ended'
+                    ? 'Final reply unavailable. Check the task in Codex Status.'
+                    : 'Open the task in Codex Status for the full log and Stop.',
   };
 }
 

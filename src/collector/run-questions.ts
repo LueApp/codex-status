@@ -9,7 +9,7 @@ import {
   type QuestionPrompt,
 } from '../shared/questions.js';
 import { sanitize } from './redact.js';
-import type { ActiveSessionRpc, RpcId } from './app-server.js';
+import { AppServerRejection, type ActiveSessionRpc, type RpcId } from './app-server.js';
 
 interface PendingQuestion {
   fields: QuestionPrompt['questions'];
@@ -104,21 +104,22 @@ export class RunQuestions {
           return false;
         }
       }
-      this.close(submission.token, true, entry);
-      return true;
-    } catch {
-      // A rejected steer can be retried while the same question and turn are still live.
-      entry.sending = false;
-      if (entry.native || !this.pending.has(submission.token))
-        this.close(submission.token, false, entry);
+      // A matching acknowledgement after turn/completed is too late.
+      return this.close(submission.token, true, entry);
+    } catch (error) {
+      // Only an explicit rejection permits a retry. A transport failure
+      // leaves delivery uncertain, even if the same turn is still open.
+      if (!entry.native && error instanceof AppServerRejection) entry.sending = false;
+      else this.close(submission.token, false, entry);
       return false;
     }
   }
 
   private close(token: string, answered: boolean, entry = this.pending.get(token)) {
-    if (!entry) return;
+    if (!entry || this.pending.get(token) !== entry) return false;
     this.pending.delete(token);
     this.publish({ type: 'question-closed', token, answered, itemId: entry.itemId });
+    return true;
   }
   resolved(id: RpcId, threadId: string) {
     for (const [token, entry] of this.pending)
@@ -132,9 +133,7 @@ export class RunQuestions {
         void this.rpc
           .respond(entry.native.id, { error: { code: -32000, message: 'Dashboard disconnected' } })
           .catch(() => {});
-      // An in-flight answer reports its own delivery result, even if the turn ends first.
-      if (entry.sending) this.pending.delete(token);
-      else this.close(token, false);
+      this.close(token, false, entry);
     }
     this.seen.clear();
   }

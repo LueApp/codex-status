@@ -44,6 +44,11 @@ if (args[0] === 'app-server') {
     return JSON.parse(result.stdout).result;
   };
   let activePrompt = '';
+  const evidenceChoice = {
+    title:
+      'Check the private local evidence file at `/home/fixture/canary/trace.log` and report only non-secret results?',
+    options: ['Check locally', 'Skip'],
+  };
   const stackChoice = {
     title:
       'Your no-force-push instructions still apply. Should I make one local merge of the corrected upgrade branch into the stacked feature branch and push normally? Both MRs stay drafts with main untouched.',
@@ -716,6 +721,18 @@ if (args[0] === 'app-server') {
           });
           break;
         }
+        if (prompt.startsWith('ASYNC_EVIDENCE')) {
+          const item = {
+            id: 'evidence',
+            type: 'agentMessage',
+            delivery: 'async',
+            phase: 'commentary',
+            text: evidenceChoice.title,
+            questions: [evidenceChoice],
+          };
+          send({ method: 'item/completed', params: { threadId, turnId: activeTurn, item } });
+          break;
+        }
         if (prompt.startsWith('ASYNC_STACK')) {
           const item = {
             id: 'stack',
@@ -749,7 +766,13 @@ if (args[0] === 'app-server') {
           if (!prompt.startsWith('ASYNC_CHOICE_LIVE')) {
             send({
               method: 'turn/completed',
-              params: { threadId, turn: { id: activeTurn, status: 'completed' } },
+              params: {
+                threadId,
+                turn: {
+                  id: activeTurn,
+                  status: prompt.endsWith('_FAILED') ? 'failed' : 'completed',
+                },
+              },
             });
             activeTurn = null;
           }
@@ -886,6 +909,26 @@ if (args[0] === 'app-server') {
         break;
       }
       case 'turn/steer':
+        if (activePrompt.startsWith('ASYNC_EVIDENCE')) {
+          if (
+            !activeTurn ||
+            params.threadId !== threadId ||
+            params.expectedTurnId !== activeTurn ||
+            params.input[0]?.text !== evidenceChoice.title + '\nCheck locally'
+          ) {
+            send({ id: request.id, error: { code: -32602, message: 'Wrong question or turn' } });
+            break;
+          }
+          const late = activePrompt.startsWith('ASYNC_EVIDENCE_LATE');
+          if (!late) respond(request, { turnId: activeTurn });
+          send({
+            method: 'turn/completed',
+            params: { threadId, turn: { id: activeTurn, status: 'completed' } },
+          });
+          if (late) respond(request, { turnId: activeTurn });
+          activeTurn = null;
+          break;
+        }
         if (activePrompt.startsWith('ASYNC_STACK')) {
           const choice = activePrompt.startsWith('ASYNC_STACK_TEXT')
             ? 'Keep the current base'

@@ -40,16 +40,21 @@ export function monitoredPrompt(
   enabled = true,
   planRunId?: string,
   home = homedir(),
+  standalone = false,
 ) {
   // Keep the user's request first so Codex's saved-session previews retain it.
   if (!enabled) return prompt;
   const preferences = machinePreferences(home);
   const extra =
+    (standalone
+      ? '\nFor a required decision, ask one live question and keep this turn open until answered. Prefer blocking input when available. Describe local evidence or an existing control socket by role. Ask for a nonsecret choice or result. Keep private paths and credentials local.\n'
+      : '') +
     (preferences
       ? '\nOptional workflow preferences from this machine. Apply when relevant and follow the current request.\n' +
         preferences +
         '\n'
-      : '') + (planRunId ? planReportInstructions(planRunId) : '');
+      : '') +
+    (planRunId ? planReportInstructions(planRunId) : '');
   return (
     prompt +
     progressInstructions.replace(

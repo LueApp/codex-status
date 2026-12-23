@@ -84,7 +84,12 @@ export class StatusSource {
       FROM dot_session_events e JOIN dot_session_turns t ON t.execution=e.execution
       JOIN executions x ON x.id=e.execution
       WHERE e.seq>? AND e.seq<=? AND t.scope=?
-        AND (e.kind='finished' OR json_extract(x.json,'$.status')='running') ORDER BY e.seq`,
+        AND (e.kind='finished' OR (
+          json_extract(x.json,'$.status')='running'
+          AND NOT coalesce(json_extract(x.json,'$.completionObserved'),0)
+          AND NOT coalesce(json_extract(x.json,'$.stopRequested'),0)
+          AND json_extract(x.json,'$.unconfirmedQuestions')>0
+        )) ORDER BY e.seq`,
       )
       .iterate(after, last, policyScope(this.binding));
     for (const row of rows) {

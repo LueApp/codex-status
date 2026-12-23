@@ -31,6 +31,7 @@ export const messageQuestionSchema = z
       .array(
         z.object({
           title: z.string().trim().min(1).max(8000),
+          isSecret: z.boolean().optional(),
           options: z.array(z.string().min(1).max(2000)).max(32).nullish(),
         }),
       )
@@ -45,7 +46,7 @@ export function messageFields(message: MessageQuestion): QuestionPrompt['questio
     header: '',
     question: q.title,
     isOther: true,
-    isSecret: false,
+    isSecret: q.isSecret === true,
     options: q.options?.map((label) => ({ label, description: '' })),
   }));
 }

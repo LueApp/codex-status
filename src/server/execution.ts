@@ -674,6 +674,7 @@ export class Executions {
           }
         }
         if (record.turnMetrics && message.type === 'retry-turn') {
+          delete record.completionObserved;
           delete record.turnMetrics.runMs;
           delete record.turnMetrics.rerouted;
           this.save(record);
@@ -759,18 +760,38 @@ export class Executions {
         'type' in message
       ) {
         const control = this.controls.get(record.id);
-        if (control && message.type === 'turn-closed') delete control.turnId;
-        if (control && message.type === 'question' && 'prompt' in message) {
+        if (
+          control &&
+          (message.type === 'completed-native-turn' || message.type === 'turn-closed')
+        ) {
+          delete control.turnId;
+          // The runner may still be flushing output. Retire the controls now,
+          // before a late question-closed can create a decision receipt.
+          for (const q of control.questions.values()) q.finish?.(false);
+          control.questions.clear();
+          this.changed();
+        }
+        if (control?.turnId && message.type === 'question' && 'prompt' in message) {
           const prompt = message.prompt as QuestionPrompt;
           control.questions.set(prompt.token, { prompt });
-          if (standalone) sessionNotice(this.store.db, record.id, 'question');
+          if (standalone) {
+            record.unconfirmedQuestions = (record.unconfirmedQuestions ?? 0) + 1;
+            this.save(record);
+            sessionNotice(this.store.db, record.id, 'question');
+          }
           this.changed();
         }
         if (control && 'token' in message && typeof message.token === 'string') {
           const question = control.questions.get(message.token);
-          if (message.type === 'question-closed') {
+          if (question && message.type === 'question-closed') {
             control.questions.delete(message.token);
-            question?.finish?.('answered' in message && message.answered === true);
+            const accepted =
+              !record.stopRequested && 'answered' in message && message.answered === true;
+            if (accepted && record.unconfirmedQuestions) {
+              record.unconfirmedQuestions--;
+              this.save(record);
+            }
+            question.finish?.(accepted);
             this.changed();
           } else if (message.type === 'answer-error') question?.finish?.(false);
         }
