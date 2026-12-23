@@ -1,8 +1,9 @@
 import {
   capabilities,
+  fastIdentity,
   selectSettings,
-  validatePaidIntent,
-  PaidFastError,
+  validateFastConsent,
+  FastRequestError,
   type Workload,
   publicSetting,
 } from '../collector/dot-models.js';
@@ -17,6 +18,7 @@ import type { Store } from './store.js';
 import {
   runSettingsSchema,
   launchBlocker,
+  fastRefusal,
   retryContext,
   matchesRetryAttempt,
   type ExecutionRecord,
@@ -355,11 +357,11 @@ export class Executions {
     coordination?: CoordinatedLaunch,
     standaloneDotGuard?: (cwd: string) => SessionBinding,
     workload?: Workload,
-    paidFastUntil?: number,
+    meteredUntil?: number,
   ) {
     if (!this.config.enabled) throw new Error('Execution is disabled on this service');
     const digest = createHash('sha256')
-      .update(JSON.stringify({ ...input, workload, paidFastUntil }))
+      .update(JSON.stringify({ ...input, workload, meteredUntil }))
       .digest('hex');
     const reserved = () => {
       const row = this.store.db
@@ -378,9 +380,9 @@ export class Executions {
     };
     const existing = reserved();
     if (existing) return existing;
-    if (paidFastUntil !== undefined) {
-      if (!standaloneDotGuard || coordination) throw new PaidFastError('paid-fast-consent-invalid');
-      validatePaidIntent(paidFastUntil, { ...input, workload });
+    if (meteredUntil !== undefined) {
+      if (!standaloneDotGuard || coordination) throw new FastRequestError('fast-consent-invalid');
+      validateFastConsent(meteredUntil, { ...input, workload });
     }
     this.checkSession(input);
     if (this.children.size >= this.maxConcurrentRuns)
@@ -398,6 +400,7 @@ export class Executions {
     const cwd = await workingDirectory(requestedDirectory ?? '');
     // Fingerprint caller intent, never a mutable catalog result. Duplicate keys
     // return the original receipt even if the account or model list changed.
+    let identity = '';
     const requested = {
       model: input.model,
       reasoningEffort: input.reasoningEffort,
@@ -412,11 +415,12 @@ export class Executions {
       const catalog = await capabilities(
         cwd,
         grant.scope + grant.identity,
-        paidFastUntil !== undefined,
+        meteredUntil !== undefined,
       );
       const prior = reserved();
       if (prior) return prior;
-      input = { ...input, ...selectSettings(catalog, { ...input, workload, paidFastUntil }) };
+      input = { ...input, ...selectSettings(catalog, { ...input, workload, meteredUntil }) };
+      if (meteredUntil !== undefined) identity = catalog[fastIdentity] ?? '';
     }
     // Filesystem/session lookup yields. Re-check identity and capacity before
     // reserving a run so concurrent retries cannot launch duplicate processes.
@@ -444,8 +448,8 @@ export class Executions {
       : input.prompt;
     const billingPolicy = !standaloneDotGuard
       ? undefined
-      : paidFastUntil !== undefined
-        ? 'existing-credits-only'
+      : meteredUntil !== undefined
+        ? 'metered-authorized'
         : input.serviceTier
           ? 'included-only'
           : 'inherited';
@@ -584,7 +588,8 @@ export class Executions {
     const env = {
       ...process.env,
       CODEX_STATUS_CREATION: coordination?.creation ? '1' : '',
-      CODEX_STATUS_PAID_FAST_UNTIL: paidFastUntil?.toString() ?? '',
+      CODEX_STATUS_FAST_IDENTITY: identity,
+      CODEX_STATUS_METERED_UNTIL: meteredUntil?.toString() ?? '',
       CODEX_STATUS_DOT_PERMISSION: standaloneDotGuard
         ? 'standalone'
         : coordination?.dotPermission
@@ -646,6 +651,19 @@ export class Executions {
           const reason = launchBlocker.safeParse('reason' in message ? message.reason : null);
           if (reason.success) record.turnMetrics.blocker = reason.data;
           this.save(record);
+        }
+        if (record.standaloneDot && record.turnMetrics && input.serviceTier === 'fast') {
+          if (message.type === 'fast-accepted' && record.turnStarted) {
+            record.turnMetrics.fastAccepted = true;
+            this.save(record);
+          }
+          if (message.type === 'fast-refused' && 'reason' in message) {
+            const refusal = fastRefusal.safeParse(message.reason);
+            if (refusal.success) {
+              record.turnMetrics.fastRefusal = refusal.data;
+              this.save(record);
+            }
+          }
         }
         if (record.turnMetrics && message.type === 'retry-turn') {
           delete record.turnMetrics.runMs;

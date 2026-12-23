@@ -1,6 +1,6 @@
 # Connect standalone projects and a coordinator to Dot
 
-Codex Status 0.49.3 on Linux lets one private MCP connection browse folders and start or resume independent sessions on your laptop. For delegated work the connection routes briefs to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard tracks queue, execution and acceptance state. For delegated work, Dot receives the coordinator’s explicit note. For a standalone turn, Dot can read the final reply directly.
+Codex Status 0.49.4 on Linux lets one private MCP connection browse folders and start or resume independent sessions on your laptop. For delegated work the connection routes briefs to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard tracks queue, execution and acceptance state. For delegated work, Dot receives the coordinator’s explicit note. For a standalone turn, Dot can read the final reply directly.
 
 ## Start or resume a standalone laptop session
 
@@ -113,27 +113,29 @@ Omit all settings to keep the existing CLI or thread defaults. This legacy path 
 - A catalog entry indicates support only. Check `fastReason` for restrictions. Included-only Fast additionally requires a matching personal Plus or Pro plan, positive included allowance, and provider-reported zero spend limits with no credits or blocks across the returned quota buckets. Missing evidence blocks Fast. No billing settings are changed.
 - On `get_session_status`, `settings.serviceTierForTurn` records the native override submitted on confirmed start. Thread settings and submissions cannot prove actual inference speed. `launchIssue` gives a bounded code and safe guidance. For `nonstandard-inherited-speed`, no turn started. With separate explicit approval, set Standard in the native desktop thread and verify before requesting a new turn. Never bypass an eligibility refusal. For `launch-unconfirmed`, inspect the original key without launching a replacement.
 
-### Existing credits for one Fast turn
+### One Fast turn with authorized metered usage
 
-Check `get_session_capabilities` for the exact target. The legacy `serviceTiers`, `canSelect` and `canSelectFast` describe included-only selection. `more` indicates that the model list was truncated. The separate paid path requires `canSelectPaidFast: true` and the effective model in `paidFastModels`. Stop on a refusal and report `paidFastReason`. Never change the tier, drop settings or switch billing policies to retry.
+Ask for Fast in ordinary language. For example, “Use Fast for this replay turn. I accept metered usage.” Dot can carry that approval forward for this exact request without asking again. Urgency alone grants nothing. No permission extends to other turns, billing changes, credit purchases or automatic reload settings.
 
-**Provider limitation.** Codex CLI 0.177.4 advertises model tiers and a one-turn speed override. Its [account rate-limit read](https://developers.openai.com/codex/app-server/) reports ordinary included usage and spend restrictions. It provides no verified entitlement for priority using only existing credits. The adapter therefore withholds paid launches (`paid-fast-unverified`) even with credits and clear controls. A supported upstream verification contract and adapter are required. No purchase, billing change, API key fallback or paid probe is performed.
+Dot checks `get_session_capabilities` on the exact target. `canSelect` and `canSelectFast` retain their included-only meanings. With explicit acceptance of metering, check `canRequestFast`, `fastRequestReason` and the effective model’s `fastTier`. `serviceTiers` lists requestable speeds under either policy. `more` concerns catalog pagination only.
 
-When provider verification is available, use `start_session` or `resume_session` **only** after the owner explicitly requests Fast and separately authorizes use of existing credits for that exact target, task and turn. Dot attests to that approval. Include all three fields below, substituting the request key and a UTC expiry within ten minutes. Omit model, effort, workload and thread settings. These fields permit no future turn.
+For `start_session` or `resume_session`, Dot adds the following fields, substituting the launch key and a UTC expiry no more than ten minutes away. Leave model, workload, effort and thread settings unset. This is a caller attestation, scoped by the authenticated target, key and full request digest. Earlier existing-credit-only consent is never interpreted as permission for metered usage.
 
 ```json
 {
   "serviceTier": "fast",
   "fastIntent": "user-requested",
-  "paidFastConsent": {
-    "use": "existing-credits-this-turn",
+  "fastConsent": {
+    "usage": "metered",
     "key": "<same launch key>",
     "expiresAt": "<UTC timestamp ending in Z>"
   }
 }
 ```
 
-A launch rechecks the provider before reservation and dispatch. An identical reserved request returns its original receipt. Changed consent conflicts with a used key. On uncertainty read the original key. `settings.billingPolicy` records the requested policy only. Compare `settings.requested.serviceTier` with `settings.admittedSpeed` on confirmed start. `observedSpeed` and `observedBilling` remain null without per-turn evidence. Neither a receipt nor a thread usage estimate proves a charge.
+Codex Status checks the signed-in ChatGPT identity, effective Fast policy, spend restrictions and model support before submitting [one native turn](https://developers.openai.com/codex/app-server/) with `serviceTierForTurn: "priority"`. The provider enforces its limits. Neither an included allowance nor a credit balance establishes Fast entitlement. [Metering can consume credits](https://help.openai.com/en/articles/12642688-chatgpt-rate-card-for-plus-pro-and-business). No cost is predicted or guaranteed. Codex Status never changes billing settings or sends a second request at a different tier.
+
+On uncertainty, look up the same target and key. Identical reserved input returns the existing receipt. Changing consent conflicts with a reserved key. `settings.billingPolicy` records the policy only. `fastRequest` distinguishes withheld, rejected, unconfirmed and accepted. Acceptance means App Server acknowledged a matching turn start. A subsequent provider limit or access refusal supersedes it. Check `launchIssue` and `turnStarted`. `admittedSpeed` describes the accepted request. `observedSpeed` and `observedBilling` remain null without per-turn evidence.
 
 For projects, use `get_project_status` with `includeSessions`. The coordinator can inspect pinned settings and choose among approved Standard profiles for new work. Keep the existing owner on follow-ups. This release does not change previously approved project settings, grant new access or add a dispatch turn.
 

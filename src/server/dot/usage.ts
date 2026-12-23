@@ -90,8 +90,28 @@ export function turnMetrics(
           ...(record.standaloneDot && meta.billingPolicy
             ? {
                 billingPolicy: meta.billingPolicy,
+                ...(meta.requested.serviceTier === 'fast'
+                  ? {
+                      fastRequest: meta.withheld
+                        ? 'withheld'
+                        : meta.fastRefusal
+                          ? 'rejected'
+                          : meta.fastAccepted
+                            ? 'accepted'
+                            : 'unconfirmed',
+                      ...(meta.billingPolicy === 'metered-authorized'
+                        ? {
+                            billingDisclosure:
+                              'Fast may consume metered usage or credits. Actual charge unknown.',
+                          }
+                        : {}),
+                    }
+                  : {}),
                 admittedSpeed:
-                  record.turnStarted && meta.serviceTierForTurn === 'priority'
+                  record.turnStarted &&
+                  meta.fastAccepted &&
+                  !meta.fastRefusal &&
+                  meta.serviceTierForTurn === 'priority'
                     ? 'fast'
                     : record.turnStarted && meta.serviceTierForTurn === 'default'
                       ? 'default'

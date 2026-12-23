@@ -2236,8 +2236,8 @@ test('Dot standalone Fast is explicit and turn-only, with scoped withholding, sa
       (
         await start({
           ...fast,
-          paidFastConsent: {
-            use: 'existing-credits-this-turn',
+          fastConsent: {
+            usage: 'metered',
             key: 'first',
             expiresAt: new Date(Date.now() + 60000).toISOString(),
           },
@@ -2332,6 +2332,134 @@ test('Dot standalone Fast is explicit and turn-only, with scoped withholding, sa
   }
 });
 
+test('Dot standalone Fast submits authorized metered priority once, respects late provider vetoes and reports refusals', async () => {
+  const f = await fixture(2, 2);
+  let bridge: Awaited<ReturnType<typeof openBridge>> | undefined;
+  try {
+    const { paths, grant, key, config, call, rpc } = standaloneSetup(f, () => bridge!);
+    const target = 'priority',
+      checkout = join(f.dir, target);
+    mkdirSync(checkout);
+    assert.equal(spawnSync('git', ['init', '-q', checkout]).status, 0);
+    assert.equal(config('--target', target, '--cwd', checkout).status, 0);
+    writeFileSync(join(f.dir, 'credits'), '');
+    bridge = await openBridge(paths, grant, key);
+    const tools = (await rpc('tools/list', {})).result.tools;
+    for (const name of ['start_session', 'resume_session']) {
+      const props = tools.find((t: any) => t.name === name).inputSchema.properties;
+      assert.ok(props.fastConsent);
+      assert.ok(!props.paidFastConsent);
+    }
+    const log = () =>
+      readFileSync(join(f.dir, 'calls'), 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+    const startAt = log().length;
+    const turns = () =>
+      log()
+        .slice(startAt)
+        .filter((c) => c.method === 'turn/start');
+    const request = (key: string, prompt = 'check') => ({
+      target,
+      key,
+      prompt,
+      serviceTier: 'fast',
+      fastIntent: 'user-requested',
+      fastConsent: {
+        usage: 'metered',
+        key,
+        expiresAt: new Date(Date.now() + 300000).toISOString(),
+      },
+    });
+    const first = request('first');
+    const done = async (key: string) => {
+      const row = f.server.store.db
+        .prepare(
+          "SELECT id FROM executions WHERE json_extract(json,'$.cwd')=? ORDER BY rowid DESC LIMIT 1",
+        )
+        .get(checkout)!;
+      const saved = await f.ended(String(row.id));
+      assert.equal(saved.runSettings?.serviceTier, undefined);
+      assert.doesNotMatch(
+        JSON.stringify(saved),
+        /fastConsent|expiresAt|fixture-private|METERED_UNTIL/,
+      );
+      const status = await call('get_session_status', { target, key });
+      assert.doesNotMatch(JSON.stringify(status), /fixture-private|expiresAt|accountId|balance/);
+      assert.equal(status.settings.billingPolicy, 'metered-authorized');
+      assert.equal(status.settings.requested.serviceTier, 'fast');
+      assert.equal(status.settings.observedSpeed, null);
+      assert.equal(status.settings.observedBilling, null);
+      assert.match(status.settings.billingDisclosure, /unknown/);
+      return status;
+    };
+    const receipt = await call('start_session', first);
+    assert.ok(receipt.turn, JSON.stringify(receipt));
+    const accepted = await done('first');
+    assert.equal(accepted.settings.fastRequest, 'accepted');
+    assert.equal(accepted.settings.admittedSpeed, 'fast');
+    assert.equal(accepted.state, 'ended');
+    assert.equal((await call('start_session', first)).turn, accepted.turn);
+    assert.match(
+      (await call('start_session', { ...first, fastConsent: undefined })).error.message,
+      /different input/,
+    );
+    assert.equal(turns().length, 1);
+    const resume = async (key: string, prompt?: string) => {
+      const args = { ...request(key, prompt), session: accepted.session };
+      const r = await call('resume_session', args);
+      assert.ok(r.turn, JSON.stringify(r));
+      const result = await done(key);
+      assert.equal((await call('resume_session', args)).turn, r.turn);
+      return result;
+    };
+    assert.equal((await resume('resume')).settings.admittedSpeed, 'fast');
+    for (const [flag, reason] of [
+      ['disable-fast', 'fast-disabled'],
+      ['block-spend', 'fast-spend-blocked'],
+      ['switch-account', 'fast-identity-unverified'],
+    ]) {
+      const path = join(checkout, flag);
+      writeFileSync(path, '');
+      const held = await resume(flag);
+      rmSync(path);
+      assert.equal(held.launchIssue.code, reason);
+      assert.equal(held.turnStarted, false);
+      assert.equal(held.settings.fastRequest, 'withheld');
+    }
+    assert.equal(turns().length, 2);
+    for (const [key, prompt, code, started] of [
+      ['denied', 'FAST_REFUSE', 'fast-request-rejected', false],
+      ['limited', 'FAST_LIMIT', 'fast-limit-reached', true],
+      ['disabled', 'FAST_DENY', 'fast-access-denied', true],
+      ['lost', 'FAST_DISCONNECT', 'launch-unconfirmed', false],
+    ] as const) {
+      const r = await resume(key, prompt);
+      assert.equal(r.turnStarted, started);
+      assert.equal(r.launchIssue.code, code);
+      assert.equal(r.settings.fastRequest, key === 'lost' ? 'unconfirmed' : 'rejected');
+      assert.equal(r.settings.admittedSpeed, null);
+    }
+    assert.equal(turns().length, 6);
+    assert.ok(turns().every((c) => c.params.serviceTierForTurn === 'priority'));
+    for (const c of log().slice(startAt)) {
+      assert.ok(
+        !/account\/(login|rateLimitResetCredit)|config\/.*write|enablement\/set/.test(c.method),
+      );
+      if (['thread/start', 'thread/resume', 'turn/start'].includes(c.method)) {
+        assert.equal(c.params.serviceTier, undefined);
+        assert.equal(c.params.model, undefined);
+        assert.equal(c.params.effort, undefined);
+        assert.equal(c.params.fastConsent, undefined);
+      }
+    }
+  } finally {
+    await bridge?.close();
+    await f.close();
+  }
+});
+
 test('Dot standalone blocked selection withholds inherited Fast and recovers after an authorized native Standard reset', async () => {
   const f = await fixture(2, 2);
   let bridge: Awaited<ReturnType<typeof openBridge>> | undefined;
@@ -2354,9 +2482,9 @@ test('Dot standalone blocked selection withholds inherited Fast and recovers aft
     assert.equal(caps.canSelect, false);
     assert.equal(caps.canSelectFast, false);
     assert.equal(caps.fastReason, 'included-only-unverified');
-    assert.equal(caps.paidFastReason, 'paid-fast-unverified');
-    assert.equal(caps.canSelectPaidFast, false);
-    assert.deepEqual(caps.serviceTiers, ['default']);
+    assert.equal(caps.fastRequestReason, null);
+    assert.equal(caps.canRequestFast, true);
+    assert.deepEqual(caps.serviceTiers, ['default', 'fast']);
     assert.equal(caps.more, false);
     assert.ok(caps.models.some((m: any) => m.fastTier === 'priority'));
     const paid = (key: string, ms = 60000) => ({
@@ -2365,8 +2493,8 @@ test('Dot standalone blocked selection withholds inherited Fast and recovers aft
       prompt: 'check',
       serviceTier: 'fast',
       fastIntent: 'user-requested',
-      paidFastConsent: {
-        use: 'existing-credits-this-turn',
+      fastConsent: {
+        usage: 'metered',
         key,
         expiresAt: new Date(Date.now() + ms).toISOString(),
       },
@@ -2377,16 +2505,11 @@ test('Dot standalone blocked selection withholds inherited Fast and recovers aft
       { ...paidRequest, key: 'another' },
       { ...paidRequest, serviceTier: 'default' },
     ])
-      assert.match((await call('start_session', invalid)).error.message, /Invalid paid Fast/);
+      assert.match((await call('start_session', invalid)).error.message, /Invalid Fast/);
     assert.match(
       (await call('start_session', paid('expired', -1000))).error.message,
-      /paid-fast-consent-invalid/,
+      /fast-consent-invalid/,
     );
-    for (let i = 0; i < 2; i++)
-      assert.match(
-        (await call('start_session', paidRequest)).error.message,
-        /not started.*paid-fast-unverified/,
-      );
     for (const opts of [
       { serviceTier: 'default' },
       { serviceTier: 'fast', fastIntent: 'user-requested' },
@@ -2418,10 +2541,6 @@ test('Dot standalone blocked selection withholds inherited Fast and recovers aft
     assert.equal(
       (await call('get_session_status', { target, key: 'legacy' })).settings.billingPolicy,
       'inherited',
-    );
-    assert.match(
-      (await call('resume_session', { ...paid('paid-resume'), session })).error.message,
-      /not started.*paid-fast-unverified/,
     );
     assert.ok(
       !log()
@@ -2494,7 +2613,17 @@ test('Dot standalone settings validate before launch, preserve scope and idempot
     assert.equal(calls('model/list').length, 1);
     assert.equal(calls('thread/start').length, 0);
     assert.equal(JSON.stringify(a).includes('must-not-leak'), false);
-    assert.deepEqual(a.serviceTiers, ['default']);
+    assert.deepEqual(a.serviceTiers, ['default', 'fast']);
+    assert.equal(a.canRequestFast, true);
+    assert.equal(a.canSelectFast, false);
+    const unapproved = await call('start_session', {
+      target,
+      key: 'not-approved',
+      prompt: 'check',
+      serviceTier: 'fast',
+      fastIntent: 'user-requested',
+    });
+    assert.match(unapproved.error.message, /not started.*fast-included-only-unverified/);
     const ref = { target, key: 'select-1' };
     const start = (extra: object = {}) =>
       call('start_session', { ...ref, prompt: 'REROUTE', workload: 'complex', ...extra });

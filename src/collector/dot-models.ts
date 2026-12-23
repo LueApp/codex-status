@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -6,7 +7,7 @@ import { promisify } from 'node:util';
 import { CatalogRpc, codexEnvironment } from './app-server.js';
 import { configuredRedactor } from './redact.js';
 import { effortSchema } from '../shared/models.js';
-import { paidFastBlockers, type PaidFastBlocker } from '../shared/execution.js';
+import { fastBlockers, type FastBlocker } from '../shared/execution.js';
 
 export type Workload = 'routine' | 'balanced' | 'complex';
 type Reader = Pick<CatalogRpc, 'request'>;
@@ -18,33 +19,50 @@ type Model = {
   fastTier: 'priority' | null;
 };
 export class SelectionError extends Error {}
-export class PaidFastError extends SelectionError {
-  constructor(readonly code: PaidFastBlocker) {
-    super(code + ': ' + paidFastBlockers[code] + ' No fallback.');
+export class FastRequestError extends SelectionError {
+  constructor(readonly code: FastBlocker) {
+    super(code + ': ' + fastBlockers[code] + ' No fallback.');
   }
 }
 
-// Internal provider boundary, never a Dot input, CLI setting or field guessed
-// from an RPC response. CLI 0.177.4 has no such verifier. In particular,
-// ordinaryUsageAllowed only describes included usage. A future adapter must
-// verify both priority access and a route limited to existing credits on the
-// same signed-in account. The mock in tests exercises that contract.
-type VerifyPaidFast = (
-  rpc: Reader,
-  cwd: string,
-) => Promise<
-  | 'denied'
-  | {
-      accountId: string;
-      tier: 'priority';
-      billing: 'existing-credits-only';
-      models: string[];
-      validUntil: number;
-    }
-  | null
->;
+// An ephemeral comparison only. Symbols are omitted from JSON, including
+// the MCP capability response. Never store account identifiers in a receipt.
+export const fastIdentity = Symbol('fast identity');
 
-export function validatePaidIntent(
+async function fastPolicy(rpc: Reader, threadId?: string): Promise<FastBlocker | null> {
+  try {
+    const { requirements: r } = await rpc.request('configRequirements/read', {});
+    if (r === undefined) return 'fast-policy-unavailable';
+    if (
+      r?.allowLocal === false ||
+      r?.featureRequirements?.fast_mode === false ||
+      (r?.allowedModelProviders != null && !r.allowedModelProviders.includes('openai')) ||
+      (r?.modelProvider != null && r.modelProvider !== 'openai') ||
+      (r?.allowedLoginMethods != null && !r.allowedLoginMethods.includes('chatgpt'))
+    )
+      return 'fast-disabled';
+    if (
+      r?.modelProviders?.openai ||
+      r?.modelCatalogJson ||
+      (r?.chatgptBaseUrl && !/^https:\/\/chatgpt\.com\/backend-api\/?$/.test(r.chatgptBaseUrl))
+    )
+      return 'fast-policy-unavailable';
+    let cursor: string | null = null;
+    for (let i = 0; i < 4; i++) {
+      const page = await rpc.request('experimentalFeature/list', { limit: 500, cursor, threadId });
+      const fast = page.data.find((f: { name: string }) => f.name === 'fast_mode');
+      if (fast?.enabled === false) return 'fast-disabled';
+      if (fast?.enabled === true) return null;
+      if (!page.nextCursor || typeof page.nextCursor !== 'string') break;
+      cursor = page.nextCursor;
+    }
+  } catch {
+    /* An unavailable effective config cannot authorize Fast. */
+  }
+  return 'fast-policy-unavailable';
+}
+
+export function validateFastConsent(
   until: number,
   input: {
     serviceTier?: string;
@@ -63,7 +81,7 @@ export function validatePaidIntent(
     until <= now ||
     until > now + 600_000
   )
-    throw new PaidFastError('paid-fast-consent-invalid');
+    throw new FastRequestError('fast-consent-invalid');
 }
 
 export function publicSetting(
@@ -108,7 +126,7 @@ export async function turnTier() {
   }
 }
 
-export async function readSelection(rpc: Reader, cwd: string, verifyPaidFast?: VerifyPaidFast) {
+export async function readSelection(rpc: Reader, cwd: string, threadId?: string) {
   const redact = configuredRedactor();
   const { config } = await rpc.request('config/read', { includeLayers: false, cwd });
   if (
@@ -126,7 +144,7 @@ export async function readSelection(rpc: Reader, cwd: string, verifyPaidFast?: V
     process.env.CODEX_API_KEY
   )
     throw new SelectionError('Included provider unverified.');
-  const { account } = await rpc.request('account/read', { refreshToken: false });
+  const { account, userId } = await rpc.request('account/read', { refreshToken: false });
   if (account?.type !== 'chatgpt') throw new SelectionError('ChatGPT account required.');
   const models: Model[] = [];
   const seen = new Set<string>();
@@ -186,7 +204,10 @@ export async function readSelection(rpc: Reader, cwd: string, verifyPaidFast?: V
     };
     // Ordinary allowance alone cannot rule out automatic credit fallback.
     const limits = await rpc
-      .request('account/rateLimits/read', { excludeResetCreditDetails: true })
+      .request('account/rateLimits/read', {
+        excludeResetCreditDetails: true,
+        ...(threadId ? { threadId } : {}),
+      })
       .catch(() => null);
     const bucket = limits?.rateLimits;
     const included =
@@ -218,65 +239,52 @@ export async function readSelection(rpc: Reader, cwd: string, verifyPaidFast?: V
       !Array.isArray(extra) &&
       Object.keys(extra).length > 0 &&
       Object.values(extra).every(noFallback);
-    async function paidAccess(): Promise<{
-      paidFastReason: PaidFastBlocker | null;
-      paidFastModels: string[];
-      paidFastValidUntil: number | null;
-    }> {
-      const deny = (paidFastReason: PaidFastBlocker) => ({
-        paidFastReason,
-        paidFastModels: [],
-        paidFastValidUntil: null,
-      });
-      if (!models.some((m) => m.fastTier)) return deny('paid-fast-tier-unavailable');
-      const other =
-        extra && typeof extra === 'object' && !Array.isArray(extra) ? Object.values(extra) : [];
-      const all = [bucket, ...other];
+    // The official priority request is the admission point. Quota snapshots
+    // can veto a request but neither balances nor ordinaryUsageAllowed prove
+    // entitlement, cost or execution at a particular speed.
+    const identity =
+      typeof userId === 'string' &&
+      userId.trim() &&
+      typeof limits?.accountId === 'string' &&
+      limits.accountId.trim()
+        ? createHash('sha256')
+            .update(JSON.stringify([userId, limits.accountId]))
+            .digest('hex')
+        : null;
+    const all = [bucket, ...Object.values(extra ?? {})];
+    const requestReason = async (): Promise<FastBlocker | null> => {
+      if (!models.some((m) => m.fastTier)) return 'fast-tier-unavailable';
+      if (!identity) return 'fast-identity-unverified';
+      if (config.features?.fast_mode === false || config.forced_login_method === 'api')
+        return 'fast-disabled';
+      if (
+        config.model_catalog_json ||
+        !bucket ||
+        typeof bucket !== 'object' ||
+        Array.isArray(bucket)
+      )
+        return 'fast-policy-unavailable';
+      const policy = await fastPolicy(rpc, threadId);
+      if (policy) return policy;
       if (
         all.some(
-          (b) =>
-            b?.spendControlReached === true ||
-            b?.rateLimitReachedType != null ||
-            /^0+(?:\.0+)?$/.test(b?.individualLimit?.limit),
+          (b) => b?.spendControlReached === true || /^0+(?:\.0+)?$/.test(b?.individualLimit?.limit),
         )
       )
-        return deny('paid-fast-blocked');
-      if (
-        !other.length ||
-        all.some(
-          (b) =>
-            b?.spendControlReached !== false ||
-            b.rateLimitReachedType !== null ||
-            (b.individualLimit != null &&
-              (b.individualLimit.unit !== 'credit' ||
-                typeof b.individualLimit.limit !== 'string' ||
-                !/^(?:unlimited|[0-9]+(?:\.[0-9]+)?)$/.test(b.individualLimit.limit))),
-        )
-      )
-        return deny('paid-fast-controls-unverified');
-      const proof = await verifyPaidFast?.(rpc, cwd).catch(() => null);
-      if (proof === 'denied') return deny('paid-fast-denied');
-      if (
-        !proof ||
-        typeof limits.accountId !== 'string' ||
-        !limits.accountId ||
-        proof.accountId !== limits.accountId ||
-        proof.tier !== 'priority' ||
-        proof.billing !== 'existing-credits-only' ||
-        bucket.credits?.hasCredits !== true ||
-        bucket.credits.unlimited !== false ||
-        !Array.isArray(proof.models)
-      )
-        return deny('paid-fast-unverified');
-      if (!Number.isSafeInteger(proof.validUntil) || proof.validUntil <= Date.now())
-        return deny('paid-fast-stale');
-      const paidFastModels = models
-        .filter((m) => m.fastTier && proof.models.includes(m.model))
-        .map((m) => m.model);
-      if (!paidFastModels.length) return deny('paid-fast-tier-unavailable');
-      return { paidFastReason: null, paidFastModels, paidFastValidUntil: proof.validUntil };
-    }
-    return { models, defaults, included, more, fastIncluded, ...(await paidAccess()) };
+        return 'fast-spend-blocked';
+      if (all.some((b) => b?.rateLimitReachedType != null)) return 'fast-limit-reached';
+      return null;
+    };
+    const fastRequestReason = await requestReason();
+    return {
+      models,
+      defaults,
+      included,
+      more,
+      fastIncluded,
+      fastRequestReason,
+      [fastIdentity]: identity,
+    };
   }
 }
 
@@ -293,15 +301,12 @@ export function selectionPolicy(
     reason ??
     (!catalog.models.some((m) => m.fastTier)
       ? 'fast-not-advertised'
-      : !catalog.fastIncluded
-        ? 'fast-included-only-unverified'
-        : null);
-  const paidFastReason = !standard
-    ? 'paid-fast-tier-unavailable'
-    : (catalog.paidFastReason ??
-      (catalog.paidFastValidUntil && catalog.paidFastValidUntil > Date.now()
-        ? null
-        : 'paid-fast-stale'));
+      : catalog.fastRequestReason && catalog.fastRequestReason !== 'fast-spend-blocked'
+        ? catalog.fastRequestReason
+        : !catalog.fastIncluded
+          ? 'fast-included-only-unverified'
+          : null);
+  const fastRequestReason = standard ? catalog.fastRequestReason : 'fast-tier-unavailable';
   return {
     ...catalog,
     serviceTierForTurn: standard,
@@ -309,10 +314,8 @@ export function selectionPolicy(
     reason,
     canSelectFast: !fastReason,
     fastReason,
-    paidFastReason,
-    paidFastModels: paidFastReason ? [] : catalog.paidFastModels,
-    paidFastValidUntil: paidFastReason ? null : catalog.paidFastValidUntil,
-    canSelectPaidFast: paidFastReason === null,
+    fastRequestReason,
+    canRequestFast: fastRequestReason === null,
   };
 }
 
@@ -332,10 +335,9 @@ async function discover(cwd: string) {
       status: 'unknown',
       canSelect: false,
       canSelectFast: false,
-      canSelectPaidFast: false,
-      paidFastModels: [] as string[],
-      paidFastValidUntil: null,
-      paidFastReason: 'paid-fast-unverified' as const,
+      canRequestFast: false,
+      [fastIdentity]: null,
+      fastRequestReason: 'fast-policy-unavailable' as const,
       fastReason: 'catalog-unavailable',
       serviceTierForTurn: false,
       reason: 'catalog-unavailable',
@@ -354,11 +356,7 @@ export function capabilities(cwd: string, scope: string, fresh = false) {
   if (cache.size >= 16) cache.delete(cache.keys().next().value!);
   cache.delete(key);
   const value = discover(cwd);
-  // Do not retain positive paid access across calls. A launch always
-  // performs its own fresh discovery, including on the runner.
-  void value.then((c) => {
-    if (c.canSelectPaidFast && cache.get(key)?.value === value) cache.delete(key);
-  });
+  // Display only. Metered launches bypass this cache and recheck immediately before dispatch.
   cache.set(key, { until: Date.now() + 30000, value });
   return value;
 }
@@ -372,23 +370,17 @@ export function selectSettings(
     serviceTier?: string;
     workload?: Workload;
     mode: string;
-    paidFastUntil?: number;
+    meteredUntil?: number;
   },
 ) {
-  if (input.paidFastUntil !== undefined) {
-    validatePaidIntent(input.paidFastUntil, input);
+  if (input.meteredUntil !== undefined) {
+    validateFastConsent(input.meteredUntil, input);
     if (
-      catalog.paidFastReason !== null ||
-      catalog.canSelectPaidFast !== true ||
-      !catalog.paidFastModels?.length
+      catalog.fastRequestReason !== null ||
+      catalog.canRequestFast !== true ||
+      !catalog[fastIdentity]
     )
-      throw new PaidFastError(catalog.paidFastReason ?? 'paid-fast-unverified');
-    if (
-      !catalog.paidFastValidUntil ||
-      !Number.isSafeInteger(catalog.paidFastValidUntil) ||
-      catalog.paidFastValidUntil <= Date.now()
-    )
-      throw new PaidFastError('paid-fast-stale');
+      throw new FastRequestError(catalog.fastRequestReason ?? 'fast-policy-unavailable');
     return { serviceTier: 'fast' as const };
   }
   if (!catalog.canSelect)
@@ -437,14 +429,13 @@ export function turnSpeed(
   catalog: ReturnType<typeof selectionPolicy>,
   model: unknown,
   tier: unknown,
-  paidFastUntil?: number,
+  meteredUntil?: number,
 ) {
-  if (paidFastUntil !== undefined) {
-    if (tier !== 'fast') throw new PaidFastError('paid-fast-consent-invalid');
-    selectSettings(catalog, { mode: 'resume', serviceTier: tier, paidFastUntil });
+  if (meteredUntil !== undefined) {
+    if (tier !== 'fast') throw new FastRequestError('fast-consent-invalid');
+    selectSettings(catalog, { mode: 'resume', serviceTier: tier, meteredUntil });
     const entry = catalog.models.find((m) => m.model === model);
-    if (!entry?.fastTier || !catalog.paidFastModels.includes(entry.model))
-      throw new PaidFastError('paid-fast-tier-unavailable');
+    if (entry?.fastTier !== 'priority') throw new FastRequestError('fast-tier-unavailable');
     return entry.fastTier;
   }
   if (!catalog.canSelect) throw new SelectionError('Included-only selection unavailable.');

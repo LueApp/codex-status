@@ -167,7 +167,23 @@ if (args[0] === 'app-server') {
         respond(request, {});
         break;
       case 'account/read':
-        respond(request, { account: { type: 'chatgpt', planType: 'pro' } });
+        respond(request, {
+          userId: 'fixture-private-user',
+          account: { type: 'chatgpt', planType: 'pro' },
+        });
+        break;
+      case 'configRequirements/read':
+        respond(request, { requirements: null });
+        break;
+      case 'experimentalFeature/list':
+        respond(request, {
+          data: [
+            {
+              name: 'fast_mode',
+              enabled: !(params.threadId && fs.existsSync(join(cwd, 'disable-fast'))),
+            },
+          ],
+        });
         break;
       case 'account/rateLimits/read': {
         const accountRoot = process.env.CODEX_STATUS_FIXTURE_CWD ?? cwd;
@@ -182,10 +198,14 @@ if (args[0] === 'app-server') {
               fs.existsSync(join(cwd, 'late-credits')),
             unlimited: false,
           },
-          spendControlReached: false,
+          spendControlReached: !!params.threadId && fs.existsSync(join(cwd, 'block-spend')),
           rateLimitReachedType: null,
         };
         respond(request, {
+          accountId:
+            params.threadId && fs.existsSync(join(cwd, 'switch-account'))
+              ? 'fixture-private-other'
+              : 'fixture-private-account',
           ordinaryUsageAllowed: true,
           rateLimits: bucket,
           rateLimitsByLimitId: { codex: bucket },
@@ -409,6 +429,13 @@ if (args[0] === 'app-server') {
         attempts++;
         recordTurn(request);
         const prompt = activePrompt.split('\n\n<codex_status_reporting>')[0];
+        if (prompt === 'FAST_REFUSE') {
+          send({ id: request.id, error: { code: -32602, message: 'fixture-private-refusal' } });
+          break;
+        }
+        if (prompt === 'FAST_DISCONNECT') {
+          process.exit(0);
+        }
         if (prompt === 'FAIL_SPLIT') {
           const secret = process.env.CODEX_STATUS_FIXTURE_SECRET ?? 'fixture-private-secret-value';
           send({ id: request.id, error: { code: -32000, message: secret } });
@@ -420,6 +447,21 @@ if (args[0] === 'app-server') {
           method: 'turn/started',
           params: { threadId, turn: { id: activeTurn, status: 'inProgress' } },
         });
+        if (prompt === 'FAST_LIMIT' || prompt === 'FAST_DENY') {
+          const error = {
+            message: 'fixture-private-limit-detail',
+            codexErrorInfo: prompt === 'FAST_DENY' ? 'unauthorized' : 'usageLimitExceeded',
+          };
+          send({
+            method: 'error',
+            params: { threadId, turnId: activeTurn, error, willRetry: false },
+          });
+          send({
+            method: 'turn/completed',
+            params: { threadId, turn: { id: activeTurn, status: 'failed', error } },
+          });
+          break;
+        }
         if (prompt === 'REROUTE') {
           for (const turnId of [activeTurn, randomUUID()])
             send({

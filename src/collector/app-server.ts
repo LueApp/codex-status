@@ -11,7 +11,7 @@ export function codexEnvironment(env: NodeJS.ProcessEnv = process.env) {
   const result = { ...env };
   for (const key of Object.keys(result))
     if (
-      /^(COLLECTOR_|CF_|DASHBOARD_|VIEWER_|REMOTE_|RELAY_|SESSION_SECRET|SPOOL_PATH|REDACTION_FILE|CODEX_STATUS_(?:CREATION|REPORTING|ASSIGNED_GROUP|REPORT_TARGET|DOT_PERMISSION|PAID_FAST_UNTIL)$)/.test(
+      /^(COLLECTOR_|CF_|DASHBOARD_|VIEWER_|REMOTE_|RELAY_|SESSION_SECRET|SPOOL_PATH|REDACTION_FILE|CODEX_STATUS_(?:CREATION|REPORTING|ASSIGNED_GROUP|REPORT_TARGET|DOT_PERMISSION|METERED_UNTIL|FAST_IDENTITY|PAID_FAST_UNTIL)$)/.test(
         key,
       )
     )
@@ -19,6 +19,8 @@ export function codexEnvironment(env: NodeJS.ProcessEnv = process.env) {
   return result;
 }
 
+// A JSON-RPC error response is distinct from an interrupted transport or a lost reply.
+export class AppServerRejection extends Error {}
 export type RpcId = number | string;
 
 /** A writable App Server connection owned by one monitored run. */
@@ -92,7 +94,7 @@ export class ActiveSessionRpc {
             this.pending.delete(message.id);
             if (message.error)
               waiter.reject(
-                new Error(
+                new AppServerRejection(
                   String(message.error.message ?? 'App Server request failed').slice(0, 500),
                 ),
               );
@@ -224,6 +226,8 @@ export class CatalogRpc {
       | 'thread/items/list'
       | 'account/read'
       | 'account/rateLimits/read'
+      | 'configRequirements/read'
+      | 'experimentalFeature/list'
       | 'model/list'
       | 'config/read',
     params: unknown,
@@ -237,6 +241,8 @@ export class CatalogRpc {
         'thread/items/list',
         'account/read',
         'account/rateLimits/read',
+        'configRequirements/read',
+        'experimentalFeature/list',
         'model/list',
         'config/read',
       ].includes(method)

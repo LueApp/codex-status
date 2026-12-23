@@ -38,10 +38,14 @@ function fixture(limits: unknown = allowance, config: object = {}, type = 'chatg
       switch (method) {
         case 'account/read':
           assert.equal(p.refreshToken, false);
-          return { account: { type, email: 'private', planType: 'pro' } };
+          return { userId: 'private-user', account: { type, email: 'private', planType: 'pro' } };
         case 'account/rateLimits/read':
           assert.equal(p.excludeResetCreditDetails, true);
           return limits;
+        case 'configRequirements/read':
+          return { requirements: null };
+        case 'experimentalFeature/list':
+          return { data: [{ name: 'fast_mode', enabled: true }] };
         case 'config/read':
           return {
             config: {
@@ -209,7 +213,12 @@ test('Fast requires paired intent, a fresh supported turn field, a listed native
   ])
     assert.ok(!sessionArgs.start_session.safeParse({ ...args, ...change }).success);
   const capped = { ...bucket, planType: 'pro', individualLimit: { limit: '0', unit: 'credit' } };
-  const verified = { ...allowance, rateLimits: capped, rateLimitsByLimitId: { codex: capped } };
+  const verified = {
+    accountId: 'private-account',
+    ...allowance,
+    rateLimits: capped,
+    rateLimitsByLimitId: { codex: capped },
+  };
   const catalog = await readSelection(fixture(verified), '.');
   const eligible = selectionPolicy(catalog, true);
   assert.equal(eligible.canSelectFast, true);
@@ -284,15 +293,15 @@ const paid = {
   prompt: 'check',
   serviceTier: 'fast',
   fastIntent: 'user-requested',
-  paidFastConsent: {
-    use: 'existing-credits-this-turn',
+  fastConsent: {
+    usage: 'metered',
     key: 'urgent',
     expiresAt: new Date(Date.now() + 300000).toISOString(),
   },
 };
-test('paid Fast intent is separate, scoped to the key and incompatible with sticky settings', () => {
+test('Fast usage consent is separate, scoped to the key and incompatible with sticky settings', () => {
   assert.equal(
-    codexEnvironment({ CODEX_STATUS_PAID_FAST_UNTIL: 'private' }).CODEX_STATUS_PAID_FAST_UNTIL,
+    codexEnvironment({ CODEX_STATUS_METERED_UNTIL: 'private' }).CODEX_STATUS_METERED_UNTIL,
     undefined,
   );
   for (const schema of [sessionArgs.start_session, sessionArgs.resume_session]) {
@@ -308,10 +317,18 @@ test('paid Fast intent is separate, scoped to the key and incompatible with stic
       { reasoningEffort: 'low' },
       { settingsScope: 'thread' },
       { workload: 'routine' },
-      { paidFastConsent: true },
-      { paidFastConsent: { ...paid.paidFastConsent, use: 'always' } },
-      { paidFastConsent: { ...paid.paidFastConsent, expiresAt: 'next week' } },
-      { paidFastConsent: { ...paid.paidFastConsent, allowPurchase: true } },
+      { fastConsent: true },
+      {
+        paidFastConsent: {
+          use: 'existing-credits-this-turn',
+          key: 'urgent',
+          expiresAt: paid.fastConsent.expiresAt,
+        },
+        fastConsent: undefined,
+      },
+      { fastConsent: { ...paid.fastConsent, use: 'always' } },
+      { fastConsent: { ...paid.fastConsent, expiresAt: 'next week' } },
+      { fastConsent: { ...paid.fastConsent, allowPurchase: true } },
     ])
       assert.ok(!schema.safeParse({ ...launch, ...change }).success);
   }
@@ -327,123 +344,136 @@ const creditLimits = {
   ordinaryUsageAllowed: true,
   rateLimits: creditBucket,
   rateLimitsByLimitId: { codex: creditBucket },
-  // Unrecognized wire extensions can never grant access.
-  paidFastAllowed: true,
-  canSelectPaidFast: true,
 };
-const proof = () => ({
-  accountId: 'private-account',
-  tier: 'priority' as const,
-  billing: 'existing-credits-only' as const,
-  validUntil: Date.now() + 15000,
-  models: ['primary', 'not-listed'],
-});
-const paidLaunch = () => ({
-  mode: 'resume',
-  serviceTier: 'fast',
-  paidFastUntil: Date.now() + 60000,
-});
-
-test('paid Fast needs independently verified existing-credit entitlement at dispatch, never a balance or advertised tier', async () => {
-  const rpc = fixture(creditLimits);
-  const actual = selectionPolicy(await readSelection(rpc, '.'), true);
-  assert.equal(actual.more, false);
-  assert.equal(actual.paidFastReason, 'paid-fast-unverified');
-  assert.equal(actual.canSelectPaidFast, false);
-  assert.throws(() => selectSettings(actual, paidLaunch()), /paid-fast-unverified/);
-  assert.doesNotMatch(JSON.stringify(actual), /private|balance|accountId|hasCredits|not-listed/);
-  const verified = await readSelection(rpc, '.', async (reader, cwd) => {
-    assert.equal(reader, rpc);
-    assert.equal(cwd, '.');
-    return proof();
-  });
-  const c = selectionPolicy(verified, true);
-  assert.equal(c.canSelectPaidFast, true);
-  assert.equal(c.canSelectFast, false);
-  assert.equal(c.canSelect, false);
-  assert.deepEqual(c.paidFastModels, ['primary']);
-  assert.doesNotMatch(JSON.stringify(c), /private|balance|accountId|hasCredits|not-listed/);
-  for (const mode of ['new', 'resume']) {
-    const input = { ...paidLaunch(), mode };
-    assert.deepEqual(selectSettings(c, input), { serviceTier: 'fast' });
-    assert.equal(turnSpeed(c, 'primary', 'fast', input.paidFastUntil), 'priority');
-    assert.throws(() => turnSpeed(c, 'small', 'fast', input.paidFastUntil), /tier-unavailable/);
-    assert.throws(() => turnSpeed(c, 'primary', 'default', input.paidFastUntil), /consent-invalid/);
+const metered = () => ({ mode: 'resume', serviceTier: 'fast', meteredUntil: Date.now() + 60000 });
+test('Fast requests use official priority even with unknown cost, without weakening included-only selection', async () => {
+  for (const limits of [
+    creditLimits,
+    {
+      ...creditLimits,
+      ordinaryUsageAllowed: false,
+      rateLimits: { ...bucket, credits: null },
+      rateLimitsByLimitId: null,
+    },
+    {
+      ...creditLimits,
+      ordinaryUsageAllowed: null,
+      rateLimits: { ...bucket, credits: null, spendControlReached: null },
+    },
+    {
+      ...creditLimits,
+      rateLimits: { ...creditBucket, individualLimit: { limit: '20', unit: 'credit' } },
+    },
+  ]) {
+    const rpc = fixture(limits);
+    const c = selectionPolicy(await readSelection(rpc, '.'), true);
+    assert.equal(c.canRequestFast, true);
+    assert.equal(c.canSelectFast, false);
+    assert.equal(c.canSelect, false);
+    assert.equal(c.more, false);
+    assert.equal(c.fastRequestReason, null);
+    assert.doesNotMatch(JSON.stringify(c), /private|balance|accountId|hasCredits|userId/);
     assert.throws(
-      () => turnSpeed(selectionPolicy(verified, false), 'primary', 'fast', input.paidFastUntil),
-      /tier-unavailable/,
+      () => selectSettings(c, { mode: 'resume', serviceTier: 'fast' }),
+      /included-only/,
     );
-    assert.throws(() => turnSpeed(c, 'primary', 'fast'), /Included-only/);
-    assert.throws(() => selectSettings(c, { ...input, paidFastUntil: undefined }), /included-only/);
-    for (const paidFastUntil of [NaN, 0, Date.now() - 1, Date.now() + 900000])
-      assert.throws(() => selectSettings(c, { ...input, paidFastUntil }), /consent-invalid/);
-    assert.throws(
-      () => turnSpeed({ ...c, paidFastValidUntil: 1 }, 'primary', 'fast', input.paidFastUntil),
-      /stale/,
-    );
-    // Grant disappeared between catalog lookup and turn/start.
-    assert.throws(() => turnSpeed(actual, 'primary', 'fast', input.paidFastUntil), /unverified/);
+    for (const mode of ['new', 'resume']) {
+      const input = { ...metered(), mode };
+      assert.deepEqual(selectSettings(c, input), { serviceTier: 'fast' });
+      assert.equal(turnSpeed(c, 'primary', 'fast', input.meteredUntil), 'priority');
+      assert.throws(() => turnSpeed(c, 'missing', 'fast', input.meteredUntil), /tier-unavailable/);
+      assert.throws(
+        () => turnSpeed(c, 'primary', 'default', input.meteredUntil),
+        /consent-invalid/,
+      );
+      assert.throws(() => turnSpeed(c, 'primary', 'fast'), /Included-only/);
+      for (const meteredUntil of [NaN, 0, Date.now() - 1, Date.now() + 900000])
+        assert.throws(() => selectSettings(c, { ...input, meteredUntil }), /consent-invalid/);
+    }
   }
 });
-
-test('paid Fast rejects provider denials, stale or mismatched grants and conflicting spend controls without fallback', async () => {
-  const policy = async (limits: unknown, check: Parameters<typeof readSelection>[2]) =>
-    selectionPolicy(await readSelection(fixture(limits), '.', check), true);
-  const allow = async () => proof();
-  const cases = [
-    await policy(creditLimits, async () => 'denied'),
-    await policy(creditLimits, async () => {
-      throw Error('private-account');
-    }),
-    await policy(creditLimits, async () => ({ ...proof(), accountId: 'different' })),
-    await policy(creditLimits, async () => ({ ...proof(), validUntil: Date.now() - 1 })),
-    await policy(creditLimits, async () => ({ ...proof(), models: ['not-listed'] })),
-    await policy(
-      creditLimits,
-      async () => ({ ...proof(), billing: 'other' }) as unknown as ReturnType<typeof proof>,
-    ),
-    await policy({ ...creditLimits, rateLimitsByLimitId: null }, allow),
-    ...(await Promise.all(
-      [
-        { spendControlReached: true },
-        { spendControlReached: null },
-        { rateLimitReachedType: 'rate_limit_reached' },
-        { individualLimit: { limit: '0.00', unit: 'credit' } },
-        { individualLimit: { limit: '1', unit: 'usd' } },
-      ].map((overrides) =>
-        policy(
-          {
-            ...creditLimits,
-            rateLimitsByLimitId: { codex: creditBucket, other: { ...creditBucket, ...overrides } },
+test('Fast rejects identity gaps, policy prohibitions, unsupported priority and spend or usage limits', async () => {
+  const check = async (overrides: Record<string, any>, reason: string, turnField = true) => {
+    const rpc = fixture(creditLimits);
+    const c = selectionPolicy(
+      await readSelection(
+        {
+          async request(method, p) {
+            return Object.hasOwn(overrides, method) ? overrides[method] : rpc.request(method, p);
           },
-          allow,
-        ),
+        },
+        '.',
       ),
-    )),
-    await policy({ ...creditLimits, rateLimits: { ...creditBucket, credits: null } }, allow),
-  ];
-  assert.equal(cases[0].paidFastReason, 'paid-fast-denied');
-  assert.equal(cases[3].paidFastReason, 'paid-fast-stale');
-  for (const denied of cases) {
-    assert.equal(denied.canSelectPaidFast, false);
-    assert.throws(() => selectSettings(denied, paidLaunch()), /paid-fast-/);
-    assert.doesNotMatch(JSON.stringify(denied), /private-account|private-balance/);
+      turnField,
+    );
+    assert.equal(c.canRequestFast, false);
+    assert.equal(c.fastRequestReason, reason);
+    assert.throws(() => selectSettings(c, metered()), new RegExp(reason));
+  };
+  await check({}, 'fast-tier-unavailable', false);
+  await check(
+    {
+      'model/list': {
+        data: [
+          {
+            ...model('primary', ['low']),
+            serviceTiers: [{ id: 'ultrafast' }],
+            additionalSpeedTiers: ['priority'],
+          },
+        ],
+      },
+    },
+    'fast-tier-unavailable',
+  );
+  await check({ 'account/read': { account: { type: 'chatgpt' } } }, 'fast-identity-unverified');
+  await check(
+    { 'account/rateLimits/read': { ...creditLimits, accountId: null } },
+    'fast-identity-unverified',
+  );
+  for (const restrictions of [
+    { allowLocal: false },
+    { allowedModelProviders: [] },
+    { allowedLoginMethods: [] },
+    { featureRequirements: { fast_mode: false } },
+  ]) {
+    await check({ 'configRequirements/read': { requirements: restrictions } }, 'fast-disabled');
+  }
+  await check(
+    { 'experimentalFeature/list': { data: [{ name: 'fast_mode', enabled: false }] } },
+    'fast-disabled',
+  );
+  await check({ 'experimentalFeature/list': { data: [] } }, 'fast-policy-unavailable');
+  await check({ 'config/read': { config: { features: { fast_mode: false } } } }, 'fast-disabled');
+  for (const change of [
+    { spendControlReached: true },
+    { individualLimit: { limit: '0.00', unit: 'credit' } },
+    { rateLimitReachedType: 'workspace_member_credits_depleted' },
+  ]) {
+    await check(
+      {
+        'account/rateLimits/read': {
+          ...creditLimits,
+          rateLimitsByLimitId: { codex: creditBucket, other: { ...creditBucket, ...change } },
+        },
+      },
+      change.rateLimitReachedType ? 'fast-limit-reached' : 'fast-spend-blocked',
+    );
   }
 });
-
 test('confirmed Fast submission and requested billing policy never imply observed spend', () => {
   const record = {
     standaloneDot: true,
     turnStarted: true,
     turnMetrics: {
-      billingPolicy: 'existing-credits-only',
+      billingPolicy: 'metered-authorized',
+      fastAccepted: true,
       requested: { serviceTier: 'fast' },
       submitted: { serviceTier: 'fast' },
       serviceTierForTurn: 'priority',
     },
   } as ExecutionRecord;
   const m = turnMetrics(record).settings!;
-  assert.equal(m.billingPolicy, 'existing-credits-only');
+  assert.equal(m.billingPolicy, 'metered-authorized');
   assert.equal(m.admittedSpeed, 'fast');
   assert.equal(m.observedSpeed, null);
   assert.equal(m.observedBilling, null);

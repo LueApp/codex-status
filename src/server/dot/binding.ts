@@ -55,26 +55,24 @@ const turn = {
   fastIntent: z
     .literal('user-requested')
     .optional()
-    .describe(
-      'Required only for an explicit user request for Fast on this turn. Never authorizes credits.',
-    ),
-  paidFastConsent: z
+    .describe('Required for Fast on this turn. By itself, permits only included usage.'),
+  fastConsent: z
     .strictObject({
-      use: z.literal('existing-credits-this-turn'),
+      usage: z.literal('metered'),
       key: profileRef,
       expiresAt: z.iso.datetime(),
     })
     .optional()
     .describe(
-      'Only with separate user approval of existing credits for this precise Fast turn. Repeat its key and supply a UTC expiry within ten minutes. No purchase or saved settings.',
+      'When the user already accepts metered Fast for this precise turn, attest once with the same key and a UTC expiry within ten minutes. Never infer from urgency. No purchases or saved settings.',
     ),
 };
 // A speed opt-in is scoped to this one request. No inferred intent from workload.
 const explicitSpeed = (input: z.infer<z.ZodObject<typeof turn>> & { settingsScope?: string }) =>
   (input.serviceTier === 'fast') === (input.fastIntent === 'user-requested') &&
-  (!input.paidFastConsent ||
+  (!input.fastConsent ||
     (input.serviceTier === 'fast' &&
-      input.paidFastConsent.key === input.key &&
+      input.fastConsent.key === input.key &&
       !input.model &&
       !input.reasoningEffort &&
       !input.workload &&

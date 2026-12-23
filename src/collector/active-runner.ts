@@ -1,5 +1,6 @@
 import {
-  PaidFastError,
+  FastRequestError,
+  fastIdentity,
   readSelection,
   selectSettings,
   selectionPolicy,
@@ -13,7 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { basename, dirname } from 'node:path';
 import { RunQuestions } from './run-questions.js';
 import { messageQuestionSchema, questionAnswer } from '../shared/questions.js';
-import { ActiveSessionRpc, codexEnvironment } from './app-server.js';
+import { ActiveSessionRpc, AppServerRejection, codexEnvironment } from './app-server.js';
 import { sanitize } from './redact.js';
 import { cleanReply, isFinalReply } from './dot-reply.js';
 import { ExecutionUsage, SessionMetricsReader } from './session-metrics.js';
@@ -297,9 +298,9 @@ export async function runActive(options: {
   const rpc = new ActiveSessionRpc();
   let threadId: string | null = null;
   const standaloneDot = process.env.CODEX_STATUS_DOT_PERMISSION === 'standalone';
-  const paidFastUntil =
-    standaloneDot && process.env.CODEX_STATUS_PAID_FAST_UNTIL
-      ? Number(process.env.CODEX_STATUS_PAID_FAST_UNTIL)
+  const meteredUntil =
+    standaloneDot && process.env.CODEX_STATUS_METERED_UNTIL
+      ? Number(process.env.CODEX_STATUS_METERED_UNTIL)
       : undefined;
   let finalReply: { text: string; truncated: boolean } | undefined;
   let turnId: string | null = null;
@@ -340,6 +341,16 @@ export async function runActive(options: {
   };
   let started = false;
   let submittedSpeed: 'default' | 'priority' | undefined;
+  // Match both pieces of App Server evidence, in either order. Neither proves
+  // inference speed or how the provider billed this turn.
+  let acknowledgedId: string | undefined, startedId: string | undefined;
+  function confirmFast() {
+    if (acknowledgedId && acknowledgedId === startedId && process.connected)
+      process.send?.({ type: 'fast-accepted', taskId }, () => {});
+  }
+  function refuseFast(reason: 'request-rejected' | 'access-denied' | 'limit-reached') {
+    if (process.connected) process.send?.({ type: 'fast-refused', taskId, reason }, () => {});
+  }
   let sawPlan = false;
   let compactSent = false;
   let compactEvidence: string | null = null;
@@ -433,6 +444,10 @@ export async function runActive(options: {
             () => {},
           );
       }
+      if (firstTurn && submittedSpeed === 'priority' && typeof turnId === 'string') {
+        startedId = turnId;
+        confirmFast();
+      }
       if (process.send && process.connected && turnId)
         process.send({ type: 'turn', taskId, turnId }, () => {});
       if (stopRequested && turnId && !stopPromise) {
@@ -494,6 +509,13 @@ export async function runActive(options: {
       turnId = null;
       if (process.connected) process.send?.({ type: 'turn-closed', taskId }, () => {});
       resolveTurn?.(params.turn);
+    }
+    if (method === 'error' && submittedSpeed === 'priority') {
+      emit({
+        kind: params.willRetry === true ? 'notice' : 'error',
+        text: 'Fast request reported an error. Check the original turn.',
+      });
+      return;
     }
     for (const event of appServerEvent(
       method,
@@ -616,34 +638,42 @@ export async function runActive(options: {
   try {
     if (process.env.CODEX_STATUS_REPORT_TARGET && process.env.CODEX_STATUS_ASSIGNED_GROUP)
       reportingTool = reportTool(spool.path, process.env.CODEX_STATUS_REPORT_TARGET);
-    if (paidFastUntil !== undefined && modelSettings.requestedServiceTier !== 'fast')
-      throw new PaidFastError('paid-fast-consent-invalid');
+    if (meteredUntil !== undefined && modelSettings.requestedServiceTier !== 'fast')
+      throw new FastRequestError('fast-consent-invalid');
     const selecting =
       standaloneDot && !!(settings.model || settings.effort || modelSettings.requestedServiceTier);
     await rpc.connect(reportingTool?.config, reportingTool || selecting ? cwd : undefined);
     const tier = modelSettings.requestedServiceTier;
     const verifySelection = async () => {
       blocker =
-        paidFastUntil !== undefined
-          ? 'paid-fast-unverified'
+        meteredUntil !== undefined
+          ? 'fast-policy-unavailable'
           : tier === 'fast'
             ? 'fast-unverified'
             : 'selection-unverified';
       // The cached service response never authorizes a native turn.
-      const catalog = selectionPolicy(await readSelection(rpc, cwd), await turnTier());
+      const catalog = selectionPolicy(
+        await readSelection(rpc, cwd, tier === 'fast' && threadId ? threadId : undefined),
+        await turnTier(),
+      );
+      if (
+        meteredUntil !== undefined &&
+        (!catalog[fastIdentity] || catalog[fastIdentity] !== process.env.CODEX_STATUS_FAST_IDENTITY)
+      )
+        throw new FastRequestError('fast-identity-unverified');
       selectSettings(catalog, {
         mode: sessionId ? 'resume' : 'new',
         model: settings.model,
         reasoningEffort: settings.effort,
         serviceTier: tier ?? undefined,
-        paidFastUntil,
+        meteredUntil,
       });
       return catalog;
     };
     const fresh = selecting
       ? await verifySelection().catch((error) => {
-          if (error instanceof PaidFastError) throw error;
-          if (paidFastUntil !== undefined) throw new PaidFastError('paid-fast-unverified');
+          if (error instanceof FastRequestError) throw error;
+          if (meteredUntil !== undefined) throw new FastRequestError('fast-policy-unavailable');
           throw new Error('Could not verify included-only settings. Turn withheld.');
         })
       : null;
@@ -698,7 +728,7 @@ export async function runActive(options: {
     if (fresh && thread.modelProvider !== 'openai')
       throw new Error('Included model provider unverified. Turn withheld.');
     const selectedModel = settings.model ?? thread.model;
-    const speed = fresh ? turnSpeed(fresh, selectedModel, tier, paidFastUntil) : undefined;
+    const speed = fresh ? turnSpeed(fresh, selectedModel, tier, meteredUntil) : undefined;
     if (standaloneDot && !speed && thread.serviceTier != null && thread.serviceTier !== 'default') {
       blocker = 'nonstandard-inherited-speed';
       throw new Error('Nonstandard inherited speed. Turn withheld.');
@@ -850,7 +880,7 @@ export async function runActive(options: {
       if (
         selecting &&
         (retry || speed === 'priority') &&
-        turnSpeed(await verifySelection(), selectedModel, tier, paidFastUntil) !== speed
+        turnSpeed(await verifySelection(), selectedModel, tier, meteredUntil) !== speed
       )
         throw new Error('Turn speed changed. Dispatch withheld.');
       if (retry && process.connected) process.send?.({ type: 'retry-turn', taskId }, () => {});
@@ -875,6 +905,22 @@ export async function runActive(options: {
               }
             : {}),
       });
+      if (speed === 'priority') {
+        if (turn?.turn?.status === 'failed') {
+          result = turn.turn;
+          break;
+        }
+        if (
+          typeof turn?.turn?.id !== 'string' ||
+          !turn.turn.id ||
+          (startedId && startedId !== turn.turn.id)
+        )
+          throw new Error('Fast turn start unconfirmed. Check the original key.');
+        if (turn.turn.status === 'inProgress') {
+          acknowledgedId = turn.turn.id;
+          confirmFast();
+        }
+      }
       turnId = turn.turn?.id ?? turnId;
       if (turnId && process.send && process.connected)
         process.send({ type: 'turn', taskId, turnId }, () => {});
@@ -910,6 +956,35 @@ export async function runActive(options: {
     }
     await stopPromise;
     const failed = result?.status === 'failed';
+    if (failed && submittedSpeed === 'priority') {
+      const info = result.error?.codexErrorInfo;
+      if (
+        [
+          'usageLimitExceeded',
+          'sessionBudgetExceeded',
+          'apiKeySpendLimitExceeded',
+          'projectSpendLimitExceeded',
+          'organizationSpendLimitExceeded',
+          'rateLimitExceeded',
+        ].includes(info)
+      )
+        refuseFast('limit-reached');
+      else if (
+        [
+          'unauthorized',
+          'modelNotFound',
+          'inferenceHookDenied',
+          'policyCapacityUnavailable',
+          'badRequest',
+        ].includes(info) ||
+        [401, 403].includes(info?.httpConnectionFailed?.httpStatusCode)
+      )
+        refuseFast('access-denied');
+      result = {
+        ...result,
+        error: { message: 'Fast turn failed. Check the original turn. No tier fallback.' },
+      };
+    }
     if (failed && assigned)
       process.stderr.write(
         redact(String(result.error?.message || 'Codex reported a failed turn.')).slice(0, 4000) +
@@ -941,7 +1016,11 @@ export async function runActive(options: {
     if (process.send && process.connected && stopped) process.send({ type: 'stopped' }, () => {});
     process.exitCode = failed ? 1 : 0;
   } catch (error) {
-    if (error instanceof PaidFastError) blocker = error.code;
+    if (error instanceof FastRequestError) blocker = error.code;
+    if (submittedSpeed === 'priority' && error instanceof AppServerRejection && !started) {
+      refuseFast('request-rejected');
+      error = new Error('App Server rejected Fast turn/start. No fallback.');
+    }
     if (standaloneDot && !submitted && !started && process.connected)
       process.send?.({ type: 'selection-withheld', taskId, reason: blocker }, () => {});
     interrupted = true;
