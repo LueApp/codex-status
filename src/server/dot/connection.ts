@@ -22,6 +22,9 @@ export type Paths = z.infer<typeof files>;
 export function localCall(port: number, key: string) {
   return async (input: DotInput) => {
     const launch = input.op === 'start_session' || input.op === 'resume_session';
+    const discovering =
+      input.op === 'get_session_capabilities' ||
+      (launch && (input.model || input.reasoningEffort || input.workload || input.serviceTier));
     const uncertain = (fallback: string) =>
       new RpcError(
         -32000,
@@ -43,7 +46,11 @@ export function localCall(port: number, key: string) {
         body: JSON.stringify(input),
         redirect: 'error',
         signal: AbortSignal.timeout(
-          input.op === 'answer' || input.op === 'answer_session_question' ? 12000 : 8000,
+          discovering
+            ? 15000
+            : input.op === 'answer' || input.op === 'answer_session_question'
+              ? 12000
+              : 8000,
         ),
       });
     } catch {

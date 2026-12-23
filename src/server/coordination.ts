@@ -1,3 +1,4 @@
+import { profileSettings } from '../collector/dot-models.js';
 import { messageField } from './coordination-payload.js';
 import { nativeWriterBusy, writerWait } from './native-writer.js';
 import { LiveQuestions } from './dot/live-questions.js';
@@ -1219,6 +1220,7 @@ export class Coordination {
     if (
       input.op === 'start_session' ||
       input.op === 'resume_session' ||
+      input.op === 'get_session_capabilities' ||
       input.op === 'list_sessions' ||
       input.op === 'list_session_targets' ||
       input.op === 'list_session_folders' ||
@@ -1390,8 +1392,9 @@ export class Coordination {
         paused: !!g.paused,
         participants: roster
           .slice(offset, offset + 8)
-          .map(({ thread, role, latestAssignment, latestReport, hold, control }) => ({
+          .map(({ thread, role, profile, latestAssignment, latestReport, hold, control }) => ({
             thread,
+            settings: actor.role === 'coordinator' ? profileSettings(profile) : undefined,
             role,
             latestAssignment,
             latestReport,

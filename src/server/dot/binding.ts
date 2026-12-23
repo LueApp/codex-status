@@ -38,7 +38,21 @@ const brief = z
 // form accepts a caller-supplied cwd, sandbox flag or project binding.
 const sessionTarget = z.union([profileRef, z.string().regex(/^@[a-f0-9]{32}\/.{1,4000}$/u)]);
 const sessionRef = { target: sessionTarget, key: profileRef };
-const turn = { ...sessionRef, prompt: brief, permission: sessionPermission.optional() };
+const turn = {
+  ...sessionRef,
+  prompt: brief,
+  permission: sessionPermission.optional(),
+  model: z
+    .string()
+    .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/)
+    .optional(),
+  reasoningEffort: z
+    .string()
+    .regex(/^[a-z][a-z0-9_-]{0,31}$/)
+    .optional(),
+  workload: z.enum(['routine', 'balanced', 'complex']).optional(),
+  serviceTier: z.literal('default').optional(),
+};
 export const sessionArgs = {
   list_session_targets: z.strictObject({}),
   list_session_folders: z.strictObject({
@@ -59,8 +73,13 @@ export const sessionArgs = {
       ),
     offset: z.int().nonnegative().optional(),
   }),
+  get_session_capabilities: z.strictObject({ target: sessionTarget }),
   start_session: z.strictObject(turn),
-  resume_session: z.strictObject({ ...turn, session: z.string().regex(/^l-[a-f0-9]{32}$/) }),
+  resume_session: z.strictObject({
+    ...turn,
+    settingsScope: z.literal('thread').optional(),
+    session: z.string().regex(/^l-[a-f0-9]{32}$/),
+  }),
   get_session_status: z.strictObject({
     ...sessionRef,
     resultOffset: z
@@ -88,6 +107,10 @@ export const sessionInput = z.discriminatedUnion('op', [
     project: profileRef,
   }),
   sessionArgs.list_sessions.extend({ op: z.literal('list_sessions'), project: profileRef }),
+  sessionArgs.get_session_capabilities.extend({
+    op: z.literal('get_session_capabilities'),
+    project: profileRef,
+  }),
   sessionArgs.start_session.extend({ op: z.literal('start_session'), project: profileRef }),
   sessionArgs.resume_session.extend({ op: z.literal('resume_session'), project: profileRef }),
   sessionArgs.answer_session_question.extend({

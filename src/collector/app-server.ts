@@ -161,10 +161,11 @@ export class CatalogRpc {
     }
   >();
   constructor(private env = codexEnvironment()) {}
-  async connect() {
+  async connect(cwd?: string) {
     if (this.process) return;
     const child = spawn('codex', ['app-server', '--listen', 'stdio://'], {
       env: this.env,
+      cwd,
       stdio: 'pipe',
     });
     this.process = child;
@@ -221,6 +222,8 @@ export class CatalogRpc {
       | 'thread/read'
       | 'thread/turns/list'
       | 'thread/items/list'
+      | 'account/read'
+      | 'account/rateLimits/read'
       | 'model/list'
       | 'config/read',
     params: unknown,
@@ -232,11 +235,16 @@ export class CatalogRpc {
         'thread/read',
         'thread/turns/list',
         'thread/items/list',
+        'account/read',
+        'account/rateLimits/read',
         'model/list',
         'config/read',
       ].includes(method)
     )
       return Promise.reject(new Error('Read-only catalog method required'));
+    // Catalog callers cannot request a credential refresh or extra credit details.
+    if (method === 'account/read') params = { refreshToken: false };
+    if (method === 'account/rateLimits/read') params = { excludeResetCreditDetails: true };
     if (!this.process) return Promise.reject(new Error('Catalog is disconnected'));
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {

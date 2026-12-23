@@ -766,6 +766,42 @@ test('Dot usage is grant scoped and withholds totals for missing counters or sha
     assert.match(source.nextResult(3, 4)!.data.text, /incomplete/);
     run('worker', 'integration', [2], 12);
     assert.match(source.nextResult(3, 4)!.data.text, /Measured Codex tokens 22 .*integration 12/);
+    // Three review wakes, two containing results. Two reports in one
+    // batch count once. An outcome alone is a service review only.
+    for (const [i, kind, id] of [
+      [5, 'outcome', 'wake'],
+      [6, 'report', 'batch'],
+      [7, 'report', 'batch'],
+      [8, 'report', 'last'],
+    ] as const)
+      message.run(
+        group,
+        'review' + i,
+        kind,
+        'T',
+        w,
+        a,
+        w,
+        JSON.stringify({ status: 'result' }),
+        id,
+        i,
+      );
+    for (const [id, seqs] of [
+      ['wake', [5]],
+      ['batch', [6, 7]],
+      ['last', [8]],
+    ] as const) {
+      run(id, 'coordinator', [...seqs], 1);
+      db.prepare(
+        "UPDATE executions SET json=json_set(json,'$.coordination.reporting','review') WHERE id=?",
+      ).run(id);
+    }
+    const counted = requestUsage(db, grant, 'R')!;
+    assert.equal(counted.reviewTurns, 3);
+    assert.equal(counted.resultReviewTurns, 2);
+    assert.equal(counted.totalTokens, 25);
+    assert.equal(counted.uncachedInputTokens, null);
+    db.exec('DELETE FROM coord_messages WHERE seq BETWEEN 5 AND 8');
     run('lead', 'coordinator', [1, 99], 99);
     const partial = requestUsage(db, grant, 'R')!;
     assert.equal(partial.excludedExecutions, 1);

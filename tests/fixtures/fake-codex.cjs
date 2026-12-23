@@ -7,6 +7,17 @@ const { createHash, randomUUID } = require('node:crypto');
 const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const args = process.argv.slice(2);
 
+if (args[0] === 'app-server' && args[1] === 'generate-ts') {
+  const dir = join(args[args.indexOf('--out') + 1], 'v2');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    join(dir, 'TurnStartParams.ts'),
+    process.env.CODEX_STATUS_FIXTURE_LEGACY
+      ? 'serviceTier?: string | null'
+      : 'serviceTierForTurn?: string | null',
+  );
+  process.exit(0);
+}
 if (args[0] === 'app-server') {
   let threadId = id;
   let cwd = process.env.CODEX_STATUS_FIXTURE_CWD;
@@ -142,12 +153,26 @@ if (args[0] === 'app-server') {
       case 'initialize':
         respond(request, {});
         break;
+      case 'account/read':
+        respond(request, { account: { type: 'chatgpt' } });
+        break;
+      case 'account/rateLimits/read':
+        respond(request, {
+          ordinaryUsageAllowed: true,
+          rateLimits: {
+            credits: { hasCredits: fs.existsSync(join(cwd, 'credits')), unlimited: false },
+            spendControlReached: false,
+            rateLimitReachedType: null,
+          },
+        });
+        break;
       case 'model/list':
         respond(request, {
           data: [
             {
               model: 'fixture-model',
               displayName: 'Fixture model',
+              isDefault: true,
               defaultReasoningEffort: 'medium',
               supportedReasoningEfforts: [
                 { reasoningEffort: 'medium' },
@@ -164,7 +189,9 @@ if (args[0] === 'app-server') {
             model: 'fixture-custom',
             model_reasoning_effort: 'high',
             service_tier: 'fast',
-            api_key: 'must-not-leak',
+            ...(process.env.CODEX_STATUS_FIXTURE_COORD_ROOT
+              ? { private_metadata: 'must-not-leak' }
+              : { api_key: 'must-not-leak' }),
           },
         });
         break;
@@ -226,6 +253,7 @@ if (args[0] === 'app-server') {
                   : 'workspaceWrite',
           },
           model: params.model ?? 'fixture-model',
+          modelProvider: 'openai',
           reasoningEffort: params.config?.model_reasoning_effort ?? null,
           approvalPolicy: params.approvalPolicy,
           ...(selectedServiceTier !== undefined ? { serviceTier: selectedServiceTier } : {}),
@@ -306,6 +334,7 @@ if (args[0] === 'app-server') {
                   : 'workspaceWrite',
           },
           model: params.model ?? 'fixture-model',
+          modelProvider: 'openai',
           reasoningEffort: params.config?.model_reasoning_effort ?? null,
           approvalPolicy: params.approvalPolicy,
           ...(selectedServiceTier !== undefined ? { serviceTier: selectedServiceTier } : {}),
@@ -360,6 +389,18 @@ if (args[0] === 'app-server') {
           method: 'turn/started',
           params: { threadId, turn: { id: activeTurn, status: 'inProgress' } },
         });
+        if (prompt === 'REROUTE') {
+          for (const turnId of [activeTurn, randomUUID()])
+            send({
+              method: 'model/rerouted',
+              params: {
+                threadId,
+                turnId,
+                fromModel: selectedModel,
+                toModel: turnId === activeTurn ? 'fixture-alternate' : 'wrong-turn',
+              },
+            });
+        }
         if (prompt.startsWith('WAIT_FOR_STOP_WITH_WORKER'))
           send({
             method: 'item/completed',

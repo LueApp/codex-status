@@ -59,6 +59,19 @@ export interface ExecutionRecord {
   error?: string | null;
   turnStarted?: boolean;
   completionObserved?: boolean;
+  turnMetrics?: {
+    requested: {
+      model?: string;
+      reasoningEffort?: string;
+      serviceTier?: string;
+      workload?: string;
+    };
+    submitted?: { model?: string; reasoningEffort?: string; serviceTier?: string };
+    thread?: { model?: string; reasoningEffort?: string; serviceTier?: string };
+    rerouted?: { from: string | null; to: string | null };
+    withheld?: true;
+    runMs?: number;
+  };
   usage?: {
     counters: NonNullable<import('./sessions.js').SessionMetrics['usage']>;
     measuredAt: string;

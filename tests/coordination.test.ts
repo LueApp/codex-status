@@ -2171,6 +2171,137 @@ function standaloneSetup(
   return { paths, grant, key, state, project, config, call, list, rpc };
 }
 
+test('Dot standalone settings validate before launch, preserve scope and idempotency and report reroutes', async () => {
+  const f = await fixture(2, 2);
+  let bridge: Awaited<ReturnType<typeof openBridge>> | undefined;
+  try {
+    const { paths, grant, key, config, call, rpc } = standaloneSetup(f, () => bridge!);
+    const checkout = join(f.dir, 'selection');
+    mkdirSync(checkout);
+    const target = 'selection';
+    assert.equal(spawnSync('git', ['init', '-q', checkout]).status, 0);
+    assert.equal(config('--target', target, '--cwd', checkout).status, 0);
+    bridge = await openBridge(paths, grant, key);
+    const tool = 'get_session_capabilities';
+    const { turnTier } = await import('../src/collector/dot-models.js');
+    process.env.CODEX_STATUS_FIXTURE_LEGACY = '1';
+    try {
+      assert.equal(await turnTier(), false);
+    } finally {
+      delete process.env.CODEX_STATUS_FIXTURE_LEGACY;
+    }
+    assert.equal(
+      (await rpc('tools/list', {})).result.tools.find((t: any) => t.name === tool).annotations
+        .readOnlyHint,
+      true,
+    );
+    assert.ok((await call(tool, { target: 'wrong' })).error);
+    const log = () =>
+      readFileSync(join(f.dir, 'calls'), 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+    const startCount = log().length;
+    const calls = (method: string) =>
+      log()
+        .slice(startCount)
+        .filter((c) => c.method === method);
+    const [a, b] = await Promise.all([call(tool, { target }), call(tool, { target })]);
+    assert.deepEqual(a, b);
+    assert.equal(a.canSelect, true, JSON.stringify(a));
+    assert.equal(calls('model/list').length, 1);
+    assert.equal(calls('thread/start').length, 0);
+    assert.equal(JSON.stringify(a).includes('must-not-leak'), false);
+    assert.deepEqual(a.serviceTiers, ['default']);
+    const ref = { target, key: 'select-1' };
+    const start = (extra: object = {}) =>
+      call('start_session', { ...ref, prompt: 'REROUTE', workload: 'complex', ...extra });
+    for (const bad of [
+      { model: 'absent' },
+      { reasoningEffort: 'low', workload: undefined },
+      { reasoningEffort: 'high' },
+      { serviceTier: 'fast' },
+      { permission: 'workspace-write' },
+    ])
+      assert.ok((await start(bad)).error);
+    const runs = () =>
+      f.server.store.db
+        .prepare("SELECT id FROM executions WHERE json_extract(json,'$.cwd')=?")
+        .all(checkout);
+    assert.equal(runs().length, 0);
+    const [first, again] = await Promise.all([start(), start()]);
+    assert.ok(first.turn);
+    assert.equal(first.turn, again.turn);
+    const one = await f.ended(String(runs()[0].id));
+    assert.equal(one.status, 'ended', one.error ?? '');
+    assert.equal(runs().length, 1);
+    const r = await call('get_session_status', ref);
+    assert.equal(r.settings.requested.workload, 'complex');
+    assert.equal(r.settings.requested.model, null);
+    assert.deepEqual(r.settings.submitted, {
+      model: 'fixture-model',
+      reasoningEffort: 'high',
+      serviceTier: 'default',
+    });
+    assert.equal(r.settings.thread.model, 'fixture-model');
+    assert.equal(r.settings.observed.model, 'fixture-alternate');
+    assert.equal(r.usage.uncachedInputTokens, 32);
+    assert.ok(Number.isSafeInteger(r.runMs));
+    assert.equal(calls('turn/start').length, 1);
+    assert.ok((await start({ workload: 'routine' })).error);
+    const resume = (extra: object) =>
+      call('resume_session', {
+        target,
+        key: 'select-2',
+        session: r.session,
+        prompt: 'Continue',
+        ...extra,
+      });
+    assert.ok((await resume({ model: 'fixture-model' })).error);
+    assert.equal(calls('thread/resume').length, 0);
+    const resumed = await resume({ serviceTier: 'default' });
+    assert.ok(resumed.turn, JSON.stringify(resumed));
+    assert.equal((await f.ended(String(runs()[1].id))).status, 'ended');
+    assert.deepEqual(
+      (await call('get_session_status', { target, key: 'select-2' })).settings.inherited,
+      ['model', 'reasoningEffort'],
+    );
+    await resume({
+      key: 'select-3',
+      settingsScope: 'thread',
+      model: 'fixture-model',
+      reasoningEffort: 'medium',
+    });
+    assert.equal((await f.ended(String(runs()[2].id))).status, 'ended');
+    assert.equal(calls('turn/start')[2].params.effort, 'medium');
+    assert.equal(calls('turn/start')[1].params.model, undefined);
+    for (const c of [...calls('thread/resume'), ...calls('thread/start'), ...calls('turn/start')]) {
+      assert.equal(c.params.serviceTier, undefined);
+      if (c.method === 'turn/start') assert.equal(c.params.serviceTierForTurn, 'default');
+      if (c.method === 'thread/resume') assert.equal(c.params.model, undefined);
+    }
+    // A positive cache does not authorize a turn after the account changes.
+    writeFileSync(join(f.dir, 'credits'), '');
+    assert.equal((await start()).turn, first.turn);
+    await start({ key: 'stale' });
+    assert.equal((await f.ended(String(runs()[3].id))).turnStarted, false);
+    assert.match(
+      (await call('get_session_status', { target, key: 'stale' })).details,
+      /withheld before launch/,
+    );
+    assert.equal(calls('turn/start').length, 3);
+    assert.equal(calls('thread/start').length, 1);
+    assert.ok(
+      log().every(
+        (c) => !c.method?.startsWith('config/write') && !c.method?.startsWith('account/login'),
+      ),
+    );
+  } finally {
+    await bridge?.close();
+    await f.close();
+  }
+});
+
 test('Dot standalone New task uses one locally approved checkout, no coordinator and one durable execution', async () => {
   const f = await fixture(2, 2);
   let bridge: Awaited<ReturnType<typeof openBridge>> | undefined;
@@ -2230,6 +2361,7 @@ test('Dot standalone New task uses one locally approved checkout, no coordinator
     const record = await f.ended(runs()[0].id);
     assert.equal(record.status, 'ended', record.error ?? '');
     assert.equal(record.mode, 'new');
+    assert.deepEqual(record.turnMetrics?.submitted, {});
     assert.ok(record.sessionId && !f.ids.some((id) => id === record.sessionId));
     assert.equal(record.coordination, undefined);
     assert.deepEqual(record.runSettings, {
@@ -3252,6 +3384,7 @@ test('Dot submits one private brief through MCP, reviewed by A with one slot, a 
         'list_session_targets',
         'list_session_folders',
         'list_sessions',
+        'get_session_capabilities',
         'start_session',
         'resume_session',
         'get_session_status',
@@ -3263,6 +3396,12 @@ test('Dot submits one private brief through MCP, reviewed by A with one slot, a 
     assert.equal((await call('get_project_status', { project })).sessions, undefined);
     const sessionView = await call('get_project_status', { project, includeSessions: true });
     assert.equal(sessionView.sessions.length, 2);
+    assert.equal(sessionView.sessions[1].profile.model, 'fixture-model');
+    assert.deepEqual(
+      (await f.call(f.A, ['inspect'])).participants[1].settings,
+      sessionView.sessions[1].profile,
+    );
+    assert.equal((await f.call(f.W, ['inspect'])).participants[0].settings, undefined);
     for (const privateValue of [f.A.thread, f.W.thread, f.dir, key])
       assert.ok(!JSON.stringify(sessionView).includes(privateValue));
     const { session, version } = sessionView.sessions.find((m: any) => m.role === 'worker');
@@ -4610,6 +4749,14 @@ test('Dot concurrent worker decisions retain distinct respondents across restart
     assert.equal(recovered.usage.status, 'complete');
     assert.equal(recovered.usage.executions, turnCount);
     assert.equal(recovered.usage.reviewTurns, turnCount - 3);
+    assert.equal(recovered.usage.resultReviewTurns, 0);
+    assert.equal(recovered.usage.turns.length, turnCount);
+    assert.ok(
+      recovered.usage.turns.every(
+        (t: any) => Number.isSafeInteger(t.queueMs) && Number.isSafeInteger(t.runMs),
+      ),
+    );
+    assert.equal(recovered.usage.uncachedInputTokens, 26 * turnCount);
     assert.equal(recovered.usage.totalTokens, 40 * turnCount);
     assert.equal(recovered.usage.cachedInputTokens, 6 * turnCount);
     assert.deepEqual(

@@ -1,3 +1,5 @@
+import { publicSetting, profileSettings } from '../../collector/dot-models.js';
+import { configuredRedactor } from '../../collector/redact.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ExecutionRecord } from '../../shared/execution.js';
 import { messageField } from '../coordination-payload.js';
@@ -14,11 +16,94 @@ type Counts = Record<(typeof fields)[number], number | null>;
 type Run = {
   role: string;
   review: boolean;
+  resultReview: boolean;
+  metrics: ReturnType<typeof turnMetrics>;
   counters?: Counts;
   pending: boolean;
   task: string;
   revision: number;
 };
+
+function validCounters(c: Counts) {
+  const counts = {} as Counts;
+  for (const field of fields) {
+    const n = c[field];
+    counts[field] = n != null && Number.isSafeInteger(n) && n >= 0 ? n : null;
+  }
+  if (
+    counts.inputTokens != null &&
+    counts.cachedInputTokens != null &&
+    counts.cachedInputTokens > counts.inputTokens
+  )
+    counts.cachedInputTokens = null;
+  if (
+    counts.outputTokens != null &&
+    counts.reasoningOutputTokens != null &&
+    counts.reasoningOutputTokens > counts.outputTokens
+  )
+    counts.reasoningOutputTokens = null;
+  return counts;
+}
+
+function uncached(c: Counts) {
+  return c.inputTokens != null &&
+    c.cachedInputTokens != null &&
+    c.inputTokens >= c.cachedInputTokens
+    ? c.inputTokens - c.cachedInputTokens
+    : null;
+}
+
+export function turnMetrics(
+  record: ExecutionRecord,
+  enqueued?: number,
+  redact = configuredRedactor(),
+) {
+  const clean = (v?: { model?: string; reasoningEffort?: string; serviceTier?: string }) =>
+    v ? profileSettings(v, redact) : null;
+  const meta = record.turnMetrics;
+  const queuedAt = Number(enqueued),
+    createdAt = Date.parse(record.createdAt);
+  const run = meta?.runMs;
+  const c = record.usage?.counters ? validCounters(record.usage.counters) : undefined;
+  return {
+    queueMs:
+      Number.isSafeInteger(queuedAt) && queuedAt > 0 && createdAt >= queuedAt
+        ? createdAt - queuedAt
+        : null,
+    runMs:
+      record.status !== 'running' &&
+      record.status !== 'unknown' &&
+      record.completionObserved &&
+      record.turnStarted &&
+      run != null &&
+      Number.isSafeInteger(run) &&
+      run >= 0
+        ? run
+        : null,
+    settings: meta
+      ? {
+          requested: {
+            ...clean(meta.requested),
+            workload: publicSetting(meta.requested.workload, redact),
+          },
+          submitted: clean(meta.submitted),
+          thread: clean(meta.thread),
+          inherited: meta.submitted
+            ? (['model', 'reasoningEffort', 'serviceTier'] as const).filter(
+                (k) => !meta.submitted?.[k],
+              )
+            : null,
+          observed: meta.rerouted
+            ? {
+                model: publicSetting(meta.rerouted.to, redact),
+                reroutedFrom: publicSetting(meta.rerouted.from, redact),
+              }
+            : null,
+        }
+      : null,
+    usage: c ? { ...c, uncachedInputTokens: uncached(c) } : undefined,
+  };
+}
 
 function summarize(runs: Run[]) {
   const counters = {} as Counts;
@@ -39,7 +124,13 @@ function summarize(runs: Run[]) {
     }
     counters[field] = runs.length ? sum : null;
   }
-  return { executions: runs.length, ...counters };
+  return {
+    executions: runs.length,
+    ...counters,
+    uncachedInputTokens: runs.every((r) => r.counters && uncached(r.counters) != null)
+      ? uncached(counters)
+      : null,
+  };
 }
 
 // One request can link multiple revisions and one review can consume several
@@ -66,7 +157,8 @@ export function requestUsage(db: DatabaseSync, grant: Grant, key: string) {
       SELECT m.seq,a.shared FROM assignments a JOIN coord_messages m ON m.gid=a.gid AND m.task=a.task
         AND m.revision=a.revision AND (m.seq=a.seq OR (m.kind IN ('report','outcome') AND m.seq>a.seq))
     )
-    SELECT m.seq,m.task,m.revision,m.execution,m.state,s.shared,e.json
+    SELECT m.seq,m.task,m.revision,m.execution,m.state,s.shared,e.json,m.enqueued,
+    (m.kind='report' AND ${messageField('m', 'status')} IN ('ready','result')) AS resultReport
     FROM scoped s JOIN coord_messages m ON m.seq=s.seq
     LEFT JOIN executions e ON e.id=m.execution ORDER BY m.seq`,
     )
@@ -75,6 +167,8 @@ export function requestUsage(db: DatabaseSync, grant: Grant, key: string) {
   const scoped = new Set(rows.filter((m) => !m.shared).map((m) => m.seq));
   const seen = new Set<string>();
   const runs: Run[] = [];
+  const redact = configuredRedactor();
+  const results = new Set(rows.filter((m) => m.resultReport).map((m) => Number(m.seq)));
   let excluded = 0,
     pending = 0;
   for (const m of rows) {
@@ -105,10 +199,12 @@ export function requestUsage(db: DatabaseSync, grant: Grant, key: string) {
     if (active) pending++;
     runs.push({
       role: c.role,
+      metrics: turnMetrics(record, Number(m.enqueued), redact),
+      resultReview: c.sequences.some((seq) => results.has(seq)),
       review: c.reporting === 'review' && !!record.turnStarted,
       task: String(m.task),
       revision: Number(m.revision),
-      counters: record.usage?.counters,
+      counters: record.usage?.counters ? validCounters(record.usage.counters) : undefined,
       pending: active,
     });
   }
@@ -124,6 +220,14 @@ export function requestUsage(db: DatabaseSync, grant: Grant, key: string) {
     ...summary,
     totalTokens: complete ? summary.totalTokens : null,
     reviewTurns: runs.filter((r) => r.review).length,
+    resultReviewTurns: runs.filter((r) => r.review && r.resultReview).length,
+    turns: runs.slice(-12).map((r) => ({
+      role: r.role,
+      review: r.review,
+      resultReview: r.review && r.resultReview,
+      ...r.metrics,
+    })),
+    moreTurns: runs.length > 12,
     excludedExecutions: excluded,
     roles,
     assignments: assigned.slice(-32).map((run) => ({

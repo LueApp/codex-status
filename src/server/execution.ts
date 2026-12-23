@@ -1,3 +1,9 @@
+import {
+  capabilities,
+  selectSettings,
+  type Workload,
+  publicSetting,
+} from '../collector/dot-models.js';
 import { fork, type ChildProcess } from 'node:child_process';
 import { basename } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -345,9 +351,12 @@ export class Executions {
     input: ExecutionRequest,
     coordination?: CoordinatedLaunch,
     standaloneDotGuard?: (cwd: string) => SessionBinding,
+    workload?: Workload,
   ) {
     if (!this.config.enabled) throw new Error('Execution is disabled on this service');
-    const digest = createHash('sha256').update(JSON.stringify(input)).digest('hex');
+    const digest = createHash('sha256')
+      .update(JSON.stringify(workload ? { ...input, workload } : input))
+      .digest('hex');
     const reserved = () => {
       const row = this.store.db
         .prepare('SELECT digest,json FROM executions WHERE id=?')
@@ -379,6 +388,24 @@ export class Executions {
       }
     }
     const cwd = await workingDirectory(requestedDirectory ?? '');
+    // Fingerprint caller intent, never a mutable catalog result. Duplicate keys
+    // return the original receipt even if the account or model list changed.
+    const requested = {
+      model: input.model,
+      reasoningEffort: input.reasoningEffort,
+      serviceTier: input.serviceTier,
+      workload,
+    };
+    if (
+      standaloneDotGuard &&
+      (input.model || input.reasoningEffort || input.serviceTier || workload)
+    ) {
+      const grant = standaloneDotGuard(cwd);
+      const catalog = await capabilities(cwd, grant.scope + grant.identity);
+      const prior = reserved();
+      if (prior) return prior;
+      input = { ...input, ...selectSettings(catalog, { ...input, workload }) };
+    }
     // Filesystem/session lookup yields. Re-check identity and capacity before
     // reserving a run so concurrent retries cannot launch duplicate processes.
     const raced = reserved();
@@ -412,6 +439,7 @@ export class Executions {
       createdAt: new Date().toISOString(),
       exitCode: null,
       turnStarted: false,
+      ...(standaloneDotGuard || coordination ? { turnMetrics: { requested } } : {}),
       cwd,
       model: input.model,
       reasoningEffort: input.reasoningEffort,
@@ -581,6 +609,7 @@ export class Executions {
     });
     child.stdin?.on('error', () => {});
     child.stdin?.end(prompt);
+    let startedAt: number | undefined;
     child.on('message', (message: unknown) => {
       if (
         message &&
@@ -589,7 +618,30 @@ export class Executions {
         'taskId' in message &&
         message.taskId === record.taskId
       ) {
+        if (record.turnMetrics && message.type === 'selection-withheld' && !record.turnStarted) {
+          record.turnMetrics.withheld = true;
+          this.save(record);
+        }
+        if (record.turnMetrics && message.type === 'retry-turn') {
+          delete record.turnMetrics.runMs;
+          delete record.turnMetrics.rerouted;
+          this.save(record);
+        }
+        if (
+          message.type === 'rerouted' &&
+          record.turnMetrics &&
+          'from' in message &&
+          'to' in message
+        ) {
+          record.turnMetrics.rerouted = {
+            from: publicSetting(message.from),
+            to: publicSetting(message.to),
+          };
+          this.save(record);
+        }
         if (message.type === 'completed-native-turn') {
+          if (record.turnMetrics && startedAt !== undefined)
+            record.turnMetrics.runMs = Math.round(performance.now() - startedAt);
           if (standalone && 'finalReply' in message && message.finalReply)
             this.store.db
               .prepare('UPDATE dot_session_turns SET reply=? WHERE execution=?')
@@ -685,6 +737,19 @@ export class Executions {
         (!input.sessionId || input.sessionId === message.id)
       ) {
         record.sessionId = message.id;
+        if (
+          record.turnMetrics &&
+          'resolved' in message &&
+          message.resolved &&
+          typeof message.resolved === 'object'
+        ) {
+          const resolved = message.resolved as Record<string, unknown>;
+          record.turnMetrics.thread = {
+            model: publicSetting(resolved.model) ?? undefined,
+            reasoningEffort: publicSetting(resolved.reasoningEffort) ?? undefined,
+            serviceTier: publicSetting(resolved.serviceTier) ?? undefined,
+          };
+        }
         if ('model' in message && typeof message.model === 'string') record.model = message.model;
         if ('reasoningEffort' in message && typeof message.reasoningEffort === 'string')
           record.reasoningEffort = message.reasoningEffort;
@@ -737,6 +802,13 @@ export class Executions {
         'id' in message &&
         message.id === record.taskId
       ) {
+        startedAt ??= performance.now();
+        if (record.turnMetrics)
+          record.turnMetrics.submitted = {
+            model: input.model,
+            reasoningEffort: input.reasoningEffort,
+            serviceTier: input.serviceTier,
+          };
         record.turnStarted = true;
         record.status = 'running';
         this.save(record);

@@ -1,3 +1,4 @@
+import { profileSettings } from '../../collector/dot-models.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type {
   PermissionDecision,
@@ -69,7 +70,13 @@ export function sessionList(db: DatabaseSync, b: Grant) {
         "SELECT task,revision FROM coord_messages WHERE gid=? AND kind='assignment' AND recipient=? ORDER BY seq DESC LIMIT 1",
       )
       .get(b.group, m.thread);
-    return { role: m.role, ...permissionInfo(db, b, m), latestAssignment: last };
+    const p: Profile = JSON.parse(m.profile);
+    return {
+      role: m.role,
+      profile: profileSettings(p),
+      ...permissionInfo(db, b, m),
+      latestAssignment: last,
+    };
   });
 }
 export function permissionReceipt(

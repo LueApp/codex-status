@@ -1,3 +1,5 @@
+import { capabilities, SelectionError } from '../../collector/dot-models.js';
+import { turnMetrics } from './usage.js';
 import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { setImmediate as yieldToService } from 'node:timers/promises';
@@ -354,6 +356,25 @@ export async function laptopSession(
       403,
     );
   const saved = () => candidates(db, collectorId, machine, target);
+  if (input.op === 'get_session_capabilities') {
+    if (!enabled) throw new DotError('Execution is disabled on this laptop.', 403);
+    const catalog = await capabilities(target.cwd, target.scope + target.identity);
+    const [latest] = sessionTargets(spoolPath, authorize(), input.target);
+    if (
+      !latest ||
+      latest.scope !== target.scope ||
+      latest.cwd !== target.cwd ||
+      latest.identity !== target.identity
+    )
+      throw new DotError('Session target changed.', 403);
+    return {
+      target: target.name,
+      ...catalog,
+      modelScope: 'thread',
+      effortScope: 'thread',
+      serviceTiers: catalog.serviceTierForTurn ? ['default'] : [],
+    };
+  }
   if (input.op === 'list_sessions') {
     const descriptionSharing = sharesDescriptions(spoolPath, target);
     const redact = configuredRedactor();
@@ -408,6 +429,15 @@ export async function laptopSession(
         throw new DotError('Refresh list_sessions and choose an exact standalone session.', 403);
       return matches[0].thread;
     };
+    if (
+      input.op === 'resume_session' &&
+      (input.model || input.reasoningEffort || input.workload) &&
+      input.settingsScope !== 'thread'
+    )
+      throw new DotError(
+        'Launch not started. Model and effort persist. Require explicit thread approval and settingsScope thread.',
+        400,
+      );
     const sessionId = resolveSession();
     const request = executionSchema.parse({
       id,
@@ -419,26 +449,36 @@ export async function laptopSession(
       skipGitRepoCheck: fromFolder,
       title,
       prompt: input.prompt,
+      model: input.model,
+      reasoningEffort: input.reasoningEffort,
+      serviceTier: input.serviceTier,
     });
     try {
-      record = await runs.launch(request, undefined, (cwd) => {
-        const [latest] = sessionTargets(spoolPath, authorize(), input.target);
-        if (
-          cwd !== target.cwd ||
-          !latest ||
-          latest.name !== target.name ||
-          latest.cwd !== cwd ||
-          latest.identity !== target.identity ||
-          latest.scope !== target.scope ||
-          latest.maximum !== target.maximum ||
-          resolveSession() !== sessionId
-        )
-          throw new DotError('Session target changed before launch.');
-        if (sessionId && nativeWriterBusy(sessionId)) throw new ExecutionSessionConflictError();
-        return latest;
-      });
+      record = await runs.launch(
+        request,
+        undefined,
+        (cwd) => {
+          const [latest] = sessionTargets(spoolPath, authorize(), input.target);
+          if (
+            cwd !== target.cwd ||
+            !latest ||
+            latest.name !== target.name ||
+            latest.cwd !== cwd ||
+            latest.identity !== target.identity ||
+            latest.scope !== target.scope ||
+            latest.maximum !== target.maximum ||
+            resolveSession() !== sessionId
+          )
+            throw new DotError('Session target changed before launch.');
+          if (sessionId && nativeWriterBusy(sessionId)) throw new ExecutionSessionConflictError();
+          return latest;
+        },
+        input.workload,
+      );
     } catch (error) {
       if (error instanceof DotError) throw error;
+      if (error instanceof SelectionError)
+        throw new DotError('Launch not started. ' + error.message, 400);
       if (error instanceof ExecutionCapacityError || error instanceof ExecutionSessionConflictError)
         throw new DotError('Launch not started. ' + error.message);
       if (error instanceof Error && error.message === 'Request ID conflict')
@@ -545,7 +585,7 @@ export async function laptopSession(
     key,
     turn: turnRef(id),
     result,
-    usage: record.usage?.counters,
+    ...turnMetrics(record),
     question: prompt ? { decision, ...questionView(prompt) } : undefined,
     mode: record.mode,
     state: record.status,
@@ -555,17 +595,20 @@ export async function laptopSession(
     needsInput: !!pending,
     exitCode: record.exitCode,
     title: record.mode === 'new' ? title : undefined,
-    details: result
-      ? resultDetails(result)
-      : pending && !prompt
-        ? 'Answer this private question in Codex Status.'
-        : record.status === 'starting' && !record.turnStarted
-          ? 'Reserved. Turn start pending. Check get_session_status with the original target and key.'
-          : !record.turnStarted
-            ? 'Turn start unconfirmed. Inspect the original task in Codex Status. Do not launch a replacement.'
-            : record.status === 'ended'
-              ? 'Final reply unavailable. Check the task in Codex Status.'
-              : 'Open the task in Codex Status for the full log and Stop.',
+    details:
+      record.turnMetrics?.withheld && !record.turnStarted
+        ? 'Turn withheld before launch. Verify included-only eligibility and settings with get_session_capabilities. Never bypass a billing refusal.'
+        : result
+          ? resultDetails(result)
+          : pending && !prompt
+            ? 'Answer this private question in Codex Status.'
+            : record.status === 'starting' && !record.turnStarted
+              ? 'Reserved. Turn start pending. Check get_session_status with the original target and key.'
+              : !record.turnStarted
+                ? 'Turn start unconfirmed. Inspect the original task in Codex Status. Do not launch a replacement.'
+                : record.status === 'ended'
+                  ? 'Final reply unavailable. Check the task in Codex Status.'
+                  : 'Open the task in Codex Status for the full log and Stop.',
   };
 }
 

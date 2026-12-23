@@ -1,3 +1,4 @@
+import { readSelection, selectSettings, turnTier } from './dot-models.js';
 import { checkHelper, enrolledHelper, reportTool } from './coordination-helper.js';
 import { shellWord } from '../shared/coordination.js';
 import { randomUUID } from 'node:crypto';
@@ -347,6 +348,19 @@ export async function runActive(options: {
   };
   rpc.onNotification = (method, params) => {
     if (
+      method === 'model/rerouted' &&
+      threadId &&
+      turnId &&
+      params.threadId === threadId &&
+      params.turnId === turnId &&
+      process.connected
+    ) {
+      process.send?.(
+        { type: 'rerouted', taskId, from: params.fromModel, to: params.toModel },
+        () => {},
+      );
+    }
+    if (
       !workerTimer &&
       threadId &&
       params.threadId === threadId &&
@@ -582,13 +596,42 @@ export async function runActive(options: {
   try {
     if (process.env.CODEX_STATUS_REPORT_TARGET && process.env.CODEX_STATUS_ASSIGNED_GROUP)
       reportingTool = reportTool(spool.path, process.env.CODEX_STATUS_REPORT_TARGET);
-    await rpc.connect(reportingTool?.config, reportingTool ? cwd : undefined);
+    const selecting =
+      standaloneDot && !!(settings.model || settings.effort || modelSettings.requestedServiceTier);
+    await rpc.connect(reportingTool?.config, reportingTool || selecting ? cwd : undefined);
+    const verifySelection = async () => {
+      // Never authorize from a cached discovery response. Recheck this exact
+      // App Server, including retries, before issuing any billable request.
+      const catalog = await readSelection(rpc, cwd);
+      if (
+        !catalog.included ||
+        modelSettings.requestedServiceTier !== 'default' ||
+        !(await turnTier())
+      )
+        throw new Error('Standard included-only selection could not be verified. Turn withheld.');
+      selectSettings(
+        { ...catalog, canSelect: true, reason: null },
+        {
+          mode: sessionId ? 'resume' : 'new',
+          model: settings.model,
+          reasoningEffort: settings.effort,
+          serviceTier: 'default',
+        },
+      );
+      return catalog;
+    };
+    const fresh = selecting
+      ? await verifySelection().catch(() => {
+          if (process.connected) process.send?.({ type: 'selection-withheld', taskId }, () => {});
+          throw new Error('Could not verify Standard included-only settings. Turn withheld.');
+        })
+      : null;
     if (!sessionId) await gate('allocate');
     const tier = modelSettings.requestedServiceTier;
     const setupOverrides =
-      creating || compact
+      creating || compact || (selecting && !sessionId)
         ? {
-            ...(tier ? { serviceTier: tier } : {}),
+            ...(!standaloneDot && tier ? { serviceTier: tier } : {}),
             ...(settings.effort ? { config: { model_reasoning_effort: settings.effort } } : {}),
           }
         : {};
@@ -598,8 +641,8 @@ export async function runActive(options: {
           // Execution needs live state, not the potentially huge stored history.
           excludeTurns: true,
           cwd,
-          ...(settings.model ? { model: settings.model } : {}),
-          ...(modelSettings.requestedServiceTier
+          ...(!standaloneDot && settings.model ? { model: settings.model } : {}),
+          ...(!standaloneDot && modelSettings.requestedServiceTier
             ? { serviceTier: modelSettings.requestedServiceTier === 'fast' ? 'fast' : null }
             : {}),
           approvalPolicy: 'never',
@@ -610,7 +653,7 @@ export async function runActive(options: {
       : await rpc.request('thread/start', {
           cwd,
           ...(settings.model ? { model: settings.model } : {}),
-          ...(modelSettings.requestedServiceTier
+          ...(!standaloneDot && modelSettings.requestedServiceTier
             ? { serviceTier: modelSettings.requestedServiceTier === 'fast' ? 'fast' : null }
             : {}),
           approvalPolicy: 'never',
@@ -625,6 +668,19 @@ export async function runActive(options: {
       throw new Error('Codex App Server did not return a session ID');
     if (sessionId && threadId !== sessionId)
       throw new Error('Codex resumed a different native thread. Turn was withheld.');
+    if (
+      selecting &&
+      (thread.modelProvider !== 'openai' ||
+        (!settings.model && !fresh?.models.some((m) => m.model === thread.model)))
+    )
+      throw new Error('Included model provider unverified. Turn withheld.');
+    if (
+      standaloneDot &&
+      !selecting &&
+      thread.serviceTier != null &&
+      thread.serviceTier !== 'default'
+    )
+      throw new Error('Nonstandard inherited speed. Turn withheld.');
     if (standaloneDot || process.env.CODEX_STATUS_DOT_PERMISSION === '1') {
       const wanted = settings.bypass
         ? 'dangerFullAccess'
@@ -661,6 +717,11 @@ export async function runActive(options: {
           type: 'session',
           taskId,
           id: threadId,
+          resolved: {
+            model: thread.model,
+            reasoningEffort: thread.reasoningEffort,
+            serviceTier: thread.serviceTier,
+          },
           model: settings.model ?? thread.model,
           reasoningEffort: settings.effort ?? thread.reasoningEffort,
         },
@@ -760,6 +821,8 @@ export async function runActive(options: {
       const completed = new Promise<any>((resolve) => {
         resolveTurn = resolve;
       });
+      if (selecting && retry) await verifySelection();
+      if (retry && process.connected) process.send?.({ type: 'retry-turn', taskId }, () => {});
       const turn = await rpc.request('turn/start', {
         threadId,
         input: [textInput(prompt), ...imageInputs],
@@ -767,15 +830,17 @@ export async function runActive(options: {
         approvalPolicy: 'never',
         ...(settings.model ? { model: settings.model } : {}),
         ...(settings.effort ? { effort: settings.effort } : {}),
-        ...(modelSettings.requestedServiceTier
-          ? {
-              serviceTier: creating
-                ? tier
-                : modelSettings.requestedServiceTier === 'fast'
-                  ? 'fast'
-                  : null,
-            }
-          : {}),
+        ...(selecting
+          ? { serviceTierForTurn: 'default' }
+          : modelSettings.requestedServiceTier
+            ? {
+                serviceTier: creating
+                  ? tier
+                  : modelSettings.requestedServiceTier === 'fast'
+                    ? 'fast'
+                    : null,
+              }
+            : {}),
       });
       turnId = turn.turn?.id ?? turnId;
       if (turnId && process.send && process.connected)
