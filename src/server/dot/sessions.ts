@@ -14,6 +14,7 @@ import {
 import {
   executionSchema,
   launchBlocker,
+  paidFastBlockers,
   type LaunchBlocker,
   type ExecutionRecord,
 } from '../../shared/execution.js';
@@ -142,6 +143,7 @@ const taskLabel = /^(?:[a-z0-9]+(?:[-_][a-z0-9]+){2,}|[A-Z0-9]+(?:[-_][A-Z0-9]+)
 
 // Project only fixed public guidance, never the native error or diagnostic text.
 const withheldMessages: Record<LaunchBlocker, string> = {
+  ...paidFastBlockers,
   'nonstandard-inherited-speed':
     'Nonstandard inherited speed. With explicit approval set Standard on this thread in the native desktop app and verify it before requesting a new turn. Do not retry automatically.',
   'selection-unverified':
@@ -532,6 +534,7 @@ export async function laptopSession(
           return latest;
         },
         input.workload,
+        input.paidFastConsent ? Date.parse(input.paidFastConsent.expiresAt) : undefined,
       );
     } catch (error) {
       if (error instanceof DotError) throw error;

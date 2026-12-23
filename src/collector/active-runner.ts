@@ -1,4 +1,5 @@
 import {
+  PaidFastError,
   readSelection,
   selectSettings,
   selectionPolicy,
@@ -296,6 +297,10 @@ export async function runActive(options: {
   const rpc = new ActiveSessionRpc();
   let threadId: string | null = null;
   const standaloneDot = process.env.CODEX_STATUS_DOT_PERMISSION === 'standalone';
+  const paidFastUntil =
+    standaloneDot && process.env.CODEX_STATUS_PAID_FAST_UNTIL
+      ? Number(process.env.CODEX_STATUS_PAID_FAST_UNTIL)
+      : undefined;
   let finalReply: { text: string; truncated: boolean } | undefined;
   let turnId: string | null = null;
   let stopped = false;
@@ -611,12 +616,19 @@ export async function runActive(options: {
   try {
     if (process.env.CODEX_STATUS_REPORT_TARGET && process.env.CODEX_STATUS_ASSIGNED_GROUP)
       reportingTool = reportTool(spool.path, process.env.CODEX_STATUS_REPORT_TARGET);
+    if (paidFastUntil !== undefined && modelSettings.requestedServiceTier !== 'fast')
+      throw new PaidFastError('paid-fast-consent-invalid');
     const selecting =
       standaloneDot && !!(settings.model || settings.effort || modelSettings.requestedServiceTier);
     await rpc.connect(reportingTool?.config, reportingTool || selecting ? cwd : undefined);
     const tier = modelSettings.requestedServiceTier;
     const verifySelection = async () => {
-      blocker = tier === 'fast' ? 'fast-unverified' : 'selection-unverified';
+      blocker =
+        paidFastUntil !== undefined
+          ? 'paid-fast-unverified'
+          : tier === 'fast'
+            ? 'fast-unverified'
+            : 'selection-unverified';
       // The cached service response never authorizes a native turn.
       const catalog = selectionPolicy(await readSelection(rpc, cwd), await turnTier());
       selectSettings(catalog, {
@@ -624,11 +636,14 @@ export async function runActive(options: {
         model: settings.model,
         reasoningEffort: settings.effort,
         serviceTier: tier ?? undefined,
+        paidFastUntil,
       });
       return catalog;
     };
     const fresh = selecting
-      ? await verifySelection().catch(() => {
+      ? await verifySelection().catch((error) => {
+          if (error instanceof PaidFastError) throw error;
+          if (paidFastUntil !== undefined) throw new PaidFastError('paid-fast-unverified');
           throw new Error('Could not verify included-only settings. Turn withheld.');
         })
       : null;
@@ -683,7 +698,7 @@ export async function runActive(options: {
     if (fresh && thread.modelProvider !== 'openai')
       throw new Error('Included model provider unverified. Turn withheld.');
     const selectedModel = settings.model ?? thread.model;
-    const speed = fresh ? turnSpeed(fresh, selectedModel, tier) : undefined;
+    const speed = fresh ? turnSpeed(fresh, selectedModel, tier, paidFastUntil) : undefined;
     if (standaloneDot && !speed && thread.serviceTier != null && thread.serviceTier !== 'default') {
       blocker = 'nonstandard-inherited-speed';
       throw new Error('Nonstandard inherited speed. Turn withheld.');
@@ -835,7 +850,7 @@ export async function runActive(options: {
       if (
         selecting &&
         (retry || speed === 'priority') &&
-        turnSpeed(await verifySelection(), selectedModel, tier) !== speed
+        turnSpeed(await verifySelection(), selectedModel, tier, paidFastUntil) !== speed
       )
         throw new Error('Turn speed changed. Dispatch withheld.');
       if (retry && process.connected) process.send?.({ type: 'retry-turn', taskId }, () => {});
@@ -926,6 +941,7 @@ export async function runActive(options: {
     if (process.send && process.connected && stopped) process.send({ type: 'stopped' }, () => {});
     process.exitCode = failed ? 1 : 0;
   } catch (error) {
+    if (error instanceof PaidFastError) blocker = error.code;
     if (standaloneDot && !submitted && !started && process.connected)
       process.send?.({ type: 'selection-withheld', taskId, reason: blocker }, () => {});
     interrupted = true;

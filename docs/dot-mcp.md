@@ -1,6 +1,6 @@
 # Connect standalone projects and a coordinator to Dot
 
-Codex Status 0.49.2 on Linux lets one private MCP connection browse folders and start or resume independent sessions on your laptop. For delegated work the connection routes briefs to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard tracks queue, execution and acceptance state. For delegated work, Dot receives the coordinator’s explicit note. For a standalone turn, Dot can read the final reply directly.
+Codex Status 0.49.3 on Linux lets one private MCP connection browse folders and start or resume independent sessions on your laptop. For delegated work the connection routes briefs to one enrolled coordinator. The coordinator can delegate to enrolled workers. The dashboard tracks queue, execution and acceptance state. For delegated work, Dot receives the coordinator’s explicit note. For a standalone turn, Dot can read the final reply directly.
 
 ## Start or resume a standalone laptop session
 
@@ -108,10 +108,32 @@ Omit all settings to keep the existing CLI or thread defaults. This legacy path 
 - On `start_session`, set `workload` for automatic choice. `routine` prefers a model with low default effort for simple or urgent checks. `balanced` uses the configured or catalog default model and its normal effort. `complex` prefers high effort for demanding work. Selection falls back to the chosen model’s advertised default if necessary. If unclear, keep defaults.
 - To choose directly, pass a listed `model` with either a supported `reasoningEffort` or a workload. Model alone selects its catalog effort default. Never infer cost or quality from an ID. Selection defaults to Standard (`serviceTier: "default"`) through the native turn-only field. Speed alone leaves model and effort inherited.
 - Model and effort persist on the thread. On `resume_session`, change them only with explicit thread consent, the exact model and `settingsScope: "thread"`. The service verifies the field, not who spoke. There is no temporary model swap or global config write. Keep the original key and settings on retries.
-- Discovery caches up to 16 targets for 30 seconds and returns up to 32 visible models and 16 efforts each. Unknown discovery disables selection. The runner rechecks the local ChatGPT provider, catalog, schema and allowance. It requires positive ordinary usage, clear spend controls and explicit absence of available or unlimited credits. This is a point-in-time check. There is no native per-turn billing cap. Unknown eligibility or possible credit fallback blocks selection even if ordinary usage is currently available.
-- For **one explicitly requested Fast turn**, require `canSelect`, `canSelectFast` and the effective model’s `fastTier: "priority"`. Send `serviceTier: "fast"` and `fastIntent: "user-requested"` together. The caller attests to intent for this key only. Never infer consent from workload or urgency. The runner sends `serviceTierForTurn: "priority"` on a new turn only, refuses active threads and disables automatic Fast retries. No persistent speed change, paid consent or automatic downgrade.
-- A catalog entry indicates support only. Check `fastReason` for restrictions. Fast additionally requires a matching personal Plus or Pro plan, positive included allowance, and provider-reported zero spend limits with no credits or blocks across the returned quota buckets. Missing evidence blocks Fast. No billing settings are changed.
+- Discovery caches up to 16 targets for 30 seconds and returns up to 32 visible models and 16 efforts each. Unknown discovery disables selection. The runner rechecks the local ChatGPT provider, catalog, schema and allowance. Included-only selection requires positive ordinary usage, clear spend controls and explicit absence of available or unlimited credits. This is a point-in-time check. There is no native per-turn billing cap. Unknown eligibility or possible credit fallback blocks selection even if ordinary usage is currently available.
+- For **one included-only Fast turn**, require `canSelect`, `canSelectFast` and the effective model’s `fastTier: "priority"`. Send `serviceTier: "fast"` and `fastIntent: "user-requested"` together. The caller attests to intent for this key only. Never infer consent from workload or urgency. The runner sends `serviceTierForTurn: "priority"` on a new turn only, refuses active threads and disables automatic Fast retries. No persistent speed change, paid consent or automatic downgrade.
+- A catalog entry indicates support only. Check `fastReason` for restrictions. Included-only Fast additionally requires a matching personal Plus or Pro plan, positive included allowance, and provider-reported zero spend limits with no credits or blocks across the returned quota buckets. Missing evidence blocks Fast. No billing settings are changed.
 - On `get_session_status`, `settings.serviceTierForTurn` records the native override submitted on confirmed start. Thread settings and submissions cannot prove actual inference speed. `launchIssue` gives a bounded code and safe guidance. For `nonstandard-inherited-speed`, no turn started. With separate explicit approval, set Standard in the native desktop thread and verify before requesting a new turn. Never bypass an eligibility refusal. For `launch-unconfirmed`, inspect the original key without launching a replacement.
+
+### Existing credits for one Fast turn
+
+Check `get_session_capabilities` for the exact target. The legacy `serviceTiers`, `canSelect` and `canSelectFast` describe included-only selection. `more` indicates that the model list was truncated. The separate paid path requires `canSelectPaidFast: true` and the effective model in `paidFastModels`. Stop on a refusal and report `paidFastReason`. Never change the tier, drop settings or switch billing policies to retry.
+
+**Provider limitation.** Codex CLI 0.177.4 advertises model tiers and a one-turn speed override. Its [account rate-limit read](https://developers.openai.com/codex/app-server/) reports ordinary included usage and spend restrictions. It provides no verified entitlement for priority using only existing credits. The adapter therefore withholds paid launches (`paid-fast-unverified`) even with credits and clear controls. A supported upstream verification contract and adapter are required. No purchase, billing change, API key fallback or paid probe is performed.
+
+When provider verification is available, use `start_session` or `resume_session` **only** after the owner explicitly requests Fast and separately authorizes use of existing credits for that exact target, task and turn. Dot attests to that approval. Include all three fields below, substituting the request key and a UTC expiry within ten minutes. Omit model, effort, workload and thread settings. These fields permit no future turn.
+
+```json
+{
+  "serviceTier": "fast",
+  "fastIntent": "user-requested",
+  "paidFastConsent": {
+    "use": "existing-credits-this-turn",
+    "key": "<same launch key>",
+    "expiresAt": "<UTC timestamp ending in Z>"
+  }
+}
+```
+
+A launch rechecks the provider before reservation and dispatch. An identical reserved request returns its original receipt. Changed consent conflicts with a used key. On uncertainty read the original key. `settings.billingPolicy` records the requested policy only. Compare `settings.requested.serviceTier` with `settings.admittedSpeed` on confirmed start. `observedSpeed` and `observedBilling` remain null without per-turn evidence. Neither a receipt nor a thread usage estimate proves a charge.
 
 For projects, use `get_project_status` with `includeSessions`. The coordinator can inspect pinned settings and choose among approved Standard profiles for new work. Keep the existing owner on follow-ups. This release does not change previously approved project settings, grant new access or add a dispatch turn.
 

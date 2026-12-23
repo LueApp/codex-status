@@ -48,7 +48,20 @@ export const executionSchema = z
     message: 'New tasks require a directory. Only a resume accepts a native session ID.',
   });
 export type ExecutionRequest = z.infer<typeof executionSchema>;
+export const paidFastBlockers = {
+  'paid-fast-consent-invalid':
+    'Require Fast intent and separate existing-credit approval for this key only, expiring within ten minutes. No thread settings.',
+  'paid-fast-unverified':
+    'Provider has not verified Fast entitlement and existing-credit-only billing for this turn.',
+  'paid-fast-denied': 'Provider refused paid Fast.',
+  'paid-fast-controls-unverified': 'Provider spend controls or rate limits could not be verified.',
+  'paid-fast-blocked': 'Provider spend controls or a usage limit block paid Fast.',
+  'paid-fast-tier-unavailable': 'No verified one-turn priority tier for this model.',
+  'paid-fast-stale': 'Provider verification expired. Do not retry automatically.',
+} as const;
+export type PaidFastBlocker = keyof typeof paidFastBlockers;
 export const launchBlocker = z.enum([
+  ...(Object.keys(paidFastBlockers) as PaidFastBlocker[]),
   'nonstandard-inherited-speed',
   'selection-unverified',
   'fast-unverified',
@@ -71,6 +84,8 @@ export interface ExecutionRecord {
   turnStarted?: boolean;
   completionObserved?: boolean;
   turnMetrics?: {
+    // Non-authorizing audit label only. No consent or expiry in saved settings.
+    billingPolicy?: 'existing-credits-only' | 'included-only' | 'inherited';
     requested: {
       model?: string;
       reasoningEffort?: string;

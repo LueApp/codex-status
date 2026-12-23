@@ -2224,11 +2224,27 @@ test('Dot standalone Fast is explicit and turn-only, with scoped withholding, sa
     assert.equal(r.state, 'ended');
     assert.equal((await f.ended(last())).runSettings?.serviceTier, undefined);
     assert.equal(r.settings.requested.serviceTier, 'fast');
+    assert.equal(r.settings.billingPolicy, 'included-only');
+    assert.equal(r.settings.admittedSpeed, 'fast');
+    assert.equal(r.settings.observedSpeed, null);
     assert.equal(r.settings.submitted.serviceTier, 'fast');
     assert.equal(r.settings.serviceTierForTurn, 'priority');
     assert.equal(r.settings.observed, null);
     assert.equal(r.usage.uncachedInputTokens, 32);
     assert.equal((await start(fast)).turn, first.turn);
+    assert.match(
+      (
+        await start({
+          ...fast,
+          paidFastConsent: {
+            use: 'existing-credits-this-turn',
+            key: 'first',
+            expiresAt: new Date(Date.now() + 60000).toISOString(),
+          },
+        })
+      ).error.message,
+      /different input/,
+    );
     assert.ok((await start({ serviceTier: 'default' })).error);
     const resume = async (key: string, extra: object = {}) => {
       const receipt = await call('resume_session', {
@@ -2280,6 +2296,8 @@ test('Dot standalone Fast is explicit and turn-only, with scoped withholding, sa
     const standard = await resume('standard', { serviceTier: 'default' });
     assert.equal(standard.settings.thread.serviceTier, 'priority');
     assert.equal(standard.settings.serviceTierForTurn, 'default');
+    assert.equal(standard.settings.billingPolicy, 'included-only');
+    assert.equal(standard.settings.admittedSpeed, 'default');
     assert.equal((await resume('still-held')).launchIssue.code, 'nonstandard-inherited-speed');
     assert.equal(calls('turn/start').length, 4);
     rmSync(inherited);
@@ -2336,6 +2354,39 @@ test('Dot standalone blocked selection withholds inherited Fast and recovers aft
     assert.equal(caps.canSelect, false);
     assert.equal(caps.canSelectFast, false);
     assert.equal(caps.fastReason, 'included-only-unverified');
+    assert.equal(caps.paidFastReason, 'paid-fast-unverified');
+    assert.equal(caps.canSelectPaidFast, false);
+    assert.deepEqual(caps.serviceTiers, ['default']);
+    assert.equal(caps.more, false);
+    assert.ok(caps.models.some((m: any) => m.fastTier === 'priority'));
+    const paid = (key: string, ms = 60000) => ({
+      target,
+      key,
+      prompt: 'check',
+      serviceTier: 'fast',
+      fastIntent: 'user-requested',
+      paidFastConsent: {
+        use: 'existing-credits-this-turn',
+        key,
+        expiresAt: new Date(Date.now() + ms).toISOString(),
+      },
+    });
+    const paidRequest = paid('urgent');
+    for (const invalid of [
+      { ...paidRequest, fastIntent: undefined },
+      { ...paidRequest, key: 'another' },
+      { ...paidRequest, serviceTier: 'default' },
+    ])
+      assert.match((await call('start_session', invalid)).error.message, /Invalid paid Fast/);
+    assert.match(
+      (await call('start_session', paid('expired', -1000))).error.message,
+      /paid-fast-consent-invalid/,
+    );
+    for (let i = 0; i < 2; i++)
+      assert.match(
+        (await call('start_session', paidRequest)).error.message,
+        /not started.*paid-fast-unverified/,
+      );
     for (const opts of [
       { serviceTier: 'default' },
       { serviceTier: 'fast', fastIntent: 'user-requested' },
@@ -2364,6 +2415,19 @@ test('Dot standalone blocked selection withholds inherited Fast and recovers aft
     };
     await call('start_session', { target, key: 'legacy', prompt: 'check' });
     const { session } = await finish('legacy');
+    assert.equal(
+      (await call('get_session_status', { target, key: 'legacy' })).settings.billingPolicy,
+      'inherited',
+    );
+    assert.match(
+      (await call('resume_session', { ...paid('paid-resume'), session })).error.message,
+      /not started.*paid-fast-unverified/,
+    );
+    assert.ok(
+      !log()
+        .slice(before)
+        .some((c) => c.method === 'thread/resume'),
+    );
     const resume = (key: string) =>
       call('resume_session', { target, key, session, prompt: 'check' });
     const flag = join(checkout, 'inherited-fast');

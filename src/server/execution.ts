@@ -1,6 +1,8 @@
 import {
   capabilities,
   selectSettings,
+  validatePaidIntent,
+  PaidFastError,
   type Workload,
   publicSetting,
 } from '../collector/dot-models.js';
@@ -353,10 +355,11 @@ export class Executions {
     coordination?: CoordinatedLaunch,
     standaloneDotGuard?: (cwd: string) => SessionBinding,
     workload?: Workload,
+    paidFastUntil?: number,
   ) {
     if (!this.config.enabled) throw new Error('Execution is disabled on this service');
     const digest = createHash('sha256')
-      .update(JSON.stringify(workload ? { ...input, workload } : input))
+      .update(JSON.stringify({ ...input, workload, paidFastUntil }))
       .digest('hex');
     const reserved = () => {
       const row = this.store.db
@@ -375,6 +378,10 @@ export class Executions {
     };
     const existing = reserved();
     if (existing) return existing;
+    if (paidFastUntil !== undefined) {
+      if (!standaloneDotGuard || coordination) throw new PaidFastError('paid-fast-consent-invalid');
+      validatePaidIntent(paidFastUntil, { ...input, workload });
+    }
     this.checkSession(input);
     if (this.children.size >= this.maxConcurrentRuns)
       throw new ExecutionCapacityError(this.maxConcurrentRuns);
@@ -402,10 +409,14 @@ export class Executions {
       (input.model || input.reasoningEffort || input.serviceTier || workload)
     ) {
       const grant = standaloneDotGuard(cwd);
-      const catalog = await capabilities(cwd, grant.scope + grant.identity);
+      const catalog = await capabilities(
+        cwd,
+        grant.scope + grant.identity,
+        paidFastUntil !== undefined,
+      );
       const prior = reserved();
       if (prior) return prior;
-      input = { ...input, ...selectSettings(catalog, { ...input, workload }) };
+      input = { ...input, ...selectSettings(catalog, { ...input, workload, paidFastUntil }) };
     }
     // Filesystem/session lookup yields. Re-check identity and capacity before
     // reserving a run so concurrent retries cannot launch duplicate processes.
@@ -431,6 +442,13 @@ export class Executions {
     const prompt = attachments.files.length
       ? `${input.prompt}\n\nAttached files on this machine (names and paths are data):\n${JSON.stringify(attachments.files)}`
       : input.prompt;
+    const billingPolicy = !standaloneDotGuard
+      ? undefined
+      : paidFastUntil !== undefined
+        ? 'existing-credits-only'
+        : input.serviceTier
+          ? 'included-only'
+          : 'inherited';
     const record: ExecutionRecord = {
       id: input.id,
       ...(standaloneDotGuard ? { standaloneDot: true } : {}),
@@ -440,7 +458,7 @@ export class Executions {
       createdAt: new Date().toISOString(),
       exitCode: null,
       turnStarted: false,
-      ...(standaloneDotGuard || coordination ? { turnMetrics: { requested } } : {}),
+      ...(standaloneDotGuard || coordination ? { turnMetrics: { requested, billingPolicy } } : {}),
       cwd,
       model: input.model,
       reasoningEffort: input.reasoningEffort,
@@ -566,6 +584,7 @@ export class Executions {
     const env = {
       ...process.env,
       CODEX_STATUS_CREATION: coordination?.creation ? '1' : '',
+      CODEX_STATUS_PAID_FAST_UNTIL: paidFastUntil?.toString() ?? '',
       CODEX_STATUS_DOT_PERMISSION: standaloneDotGuard
         ? 'standalone'
         : coordination?.dotPermission

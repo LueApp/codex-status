@@ -58,10 +58,27 @@ const turn = {
     .describe(
       'Required only for an explicit user request for Fast on this turn. Never authorizes credits.',
     ),
+  paidFastConsent: z
+    .strictObject({
+      use: z.literal('existing-credits-this-turn'),
+      key: profileRef,
+      expiresAt: z.iso.datetime(),
+    })
+    .optional()
+    .describe(
+      'Only with separate user approval of existing credits for this precise Fast turn. Repeat its key and supply a UTC expiry within ten minutes. No purchase or saved settings.',
+    ),
 };
 // A speed opt-in is scoped to this one request. No inferred intent from workload.
-const explicitSpeed = (input: { serviceTier?: string; fastIntent?: string }) =>
-  (input.serviceTier === 'fast') === (input.fastIntent === 'user-requested');
+const explicitSpeed = (input: z.infer<z.ZodObject<typeof turn>> & { settingsScope?: string }) =>
+  (input.serviceTier === 'fast') === (input.fastIntent === 'user-requested') &&
+  (!input.paidFastConsent ||
+    (input.serviceTier === 'fast' &&
+      input.paidFastConsent.key === input.key &&
+      !input.model &&
+      !input.reasoningEffort &&
+      !input.workload &&
+      !input.settingsScope));
 export const sessionArgs = {
   list_session_targets: z.strictObject({}),
   list_session_folders: z.strictObject({

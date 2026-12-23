@@ -87,6 +87,20 @@ export function turnMetrics(
             workload: publicSetting(meta.requested.workload, redact),
           },
           submitted: clean(meta.submitted),
+          ...(record.standaloneDot && meta.billingPolicy
+            ? {
+                billingPolicy: meta.billingPolicy,
+                admittedSpeed:
+                  record.turnStarted && meta.serviceTierForTurn === 'priority'
+                    ? 'fast'
+                    : record.turnStarted && meta.serviceTierForTurn === 'default'
+                      ? 'default'
+                      : null,
+                // Thread tier and historical totals cannot establish actual per-turn usage.
+                observedSpeed: null,
+                observedBilling: null,
+              }
+            : {}),
           ...(record.standaloneDot && meta.submitted
             ? {
                 serviceTierForTurn:
