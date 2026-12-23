@@ -3,6 +3,8 @@ import test from 'node:test';
 import {
   readSelection,
   selectSettings,
+  selectionPolicy,
+  turnSpeed,
   capabilities,
   publicSetting,
 } from '../src/collector/dot-models.js';
@@ -35,7 +37,7 @@ function fixture(limits: unknown = allowance, config: object = {}, type = 'chatg
       switch (method) {
         case 'account/read':
           assert.equal(p.refreshToken, false);
-          return { account: { type, email: 'private' } };
+          return { account: { type, email: 'private', planType: 'pro' } };
         case 'account/rateLimits/read':
           assert.equal(p.excludeResetCreditDetails, true);
           return limits;
@@ -185,4 +187,92 @@ test('Dot metrics withhold missing counters, drops and invalid durations without
   assert.equal(turnMetrics(record, 0).runMs, null);
   assert.equal(turnMetrics(record, 0).queueMs, null);
   assert.equal(turnMetrics({} as ExecutionRecord).settings, null);
+});
+
+test('Fast requires paired intent, a fresh supported turn field, a listed native tier and no paid fallback', async () => {
+  const args = {
+    target: 'x',
+    prompt: 'check',
+    key: 'one',
+    serviceTier: 'fast',
+    fastIntent: 'user-requested',
+  };
+  assert.ok(sessionArgs.start_session.safeParse(args).success);
+  for (const change of [
+    { serviceTier: 'default' },
+    { serviceTier: undefined },
+    { fastIntent: undefined },
+    { fastIntent: true },
+    { serviceTier: 'priority' },
+    { allowCredits: true },
+  ])
+    assert.ok(!sessionArgs.start_session.safeParse({ ...args, ...change }).success);
+  const capped = { ...bucket, planType: 'pro', individualLimit: { limit: '0', unit: 'credit' } };
+  const verified = { ...allowance, rateLimits: capped, rateLimitsByLimitId: { codex: capped } };
+  const catalog = await readSelection(fixture(verified), '.');
+  const eligible = selectionPolicy(catalog, true);
+  assert.equal(eligible.canSelectFast, true);
+  assert.equal(turnSpeed(eligible, 'primary', 'fast'), 'priority');
+  assert.deepEqual(selectSettings(eligible, { mode: 'resume', serviceTier: 'fast' }), {
+    serviceTier: 'fast',
+  });
+  assert.equal(
+    selectSettings(eligible, { mode: 'new', workload: 'routine' }).serviceTier,
+    'default',
+  );
+  assert.throws(() => turnSpeed(eligible, 'missing', 'fast'));
+  const unsupported = selectionPolicy(
+    {
+      ...catalog,
+      models: catalog.models.map((m) => (m.model === 'small' ? { ...m, fastTier: null } : m)),
+    },
+    true,
+  );
+  assert.throws(() => turnSpeed(unsupported, 'small', 'fast'));
+  assert.throws(() =>
+    selectSettings(unsupported, { mode: 'new', model: 'small', serviceTier: 'fast' }),
+  );
+  assert.equal(turnSpeed(unsupported, 'small', 'default'), 'default');
+  assert.throws(() => turnSpeed(selectionPolicy(catalog, false), 'primary', 'fast'));
+  const misleading = fixture(verified);
+  const provider = await readSelection(
+    {
+      async request(method, p) {
+        const result = await misleading.request(method, p);
+        if (method === 'model/list')
+          return {
+            data: [
+              {
+                ...model('primary', ['low']),
+                serviceTiers: [{ id: 'fast', name: 'Fast' }, { id: 'ultrafast' }],
+                additionalSpeedTiers: ['priority'],
+              },
+            ],
+          };
+        return result;
+      },
+    },
+    '.',
+  );
+  assert.equal(selectionPolicy(provider, true).fastReason, 'fast-not-advertised');
+  for (const limits of [
+    null,
+    allowance,
+    { ...verified, ordinaryUsageAllowed: null },
+    { ...verified, rateLimitsByLimitId: null },
+    { ...verified, rateLimitsByLimitId: { codex: capped, other: bucket } },
+    ...[
+      { planType: 'unknown' },
+      { credits: { hasCredits: true, unlimited: false } },
+      { spendControlReached: true },
+      { individualLimit: { limit: '0' } },
+      { individualLimit: { limit: 'unlimited', unit: 'credit' } },
+      { individualLimit: null },
+    ].map((override) => ({ ...verified, rateLimits: { ...capped, ...override } })),
+  ]) {
+    const denied = selectionPolicy(await readSelection(fixture(limits), '.'), true);
+    assert.equal(denied.canSelectFast, false);
+    assert.ok(denied.fastReason);
+    assert.throws(() => selectSettings(denied, { mode: 'new', serviceTier: 'fast' }));
+  }
 });

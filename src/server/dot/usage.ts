@@ -87,6 +87,14 @@ export function turnMetrics(
             workload: publicSetting(meta.requested.workload, redact),
           },
           submitted: clean(meta.submitted),
+          ...(record.standaloneDot && meta.submitted
+            ? {
+                serviceTierForTurn:
+                  meta.serviceTierForTurn === 'priority' || meta.serviceTierForTurn === 'default'
+                    ? meta.serviceTierForTurn
+                    : null,
+              }
+            : {}),
           thread: clean(meta.thread),
           inherited: meta.submitted
             ? (['model', 'reasoningEffort', 'serviceTier'] as const).filter(

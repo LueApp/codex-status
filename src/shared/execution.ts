@@ -48,6 +48,17 @@ export const executionSchema = z
     message: 'New tasks require a directory. Only a resume accepts a native session ID.',
   });
 export type ExecutionRequest = z.infer<typeof executionSchema>;
+export const launchBlocker = z.enum([
+  'nonstandard-inherited-speed',
+  'selection-unverified',
+  'fast-unverified',
+  'model-unverified',
+  'permissions-unverified',
+  'session-unverified',
+  'native-startup-failed',
+  'thread-active',
+]);
+export type LaunchBlocker = z.infer<typeof launchBlocker>;
 export interface ExecutionRecord {
   id: string;
   standaloneDot?: true;
@@ -70,6 +81,8 @@ export interface ExecutionRecord {
     thread?: { model?: string; reasoningEffort?: string; serviceTier?: string };
     rerouted?: { from: string | null; to: string | null };
     withheld?: true;
+    blocker?: LaunchBlocker;
+    serviceTierForTurn?: 'priority' | 'default';
     runMs?: number;
   };
   usage?: {

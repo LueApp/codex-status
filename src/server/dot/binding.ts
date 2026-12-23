@@ -51,8 +51,17 @@ const turn = {
     .regex(/^[a-z][a-z0-9_-]{0,31}$/)
     .optional(),
   workload: z.enum(['routine', 'balanced', 'complex']).optional(),
-  serviceTier: z.literal('default').optional(),
+  serviceTier: z.enum(['default', 'fast']).optional(),
+  fastIntent: z
+    .literal('user-requested')
+    .optional()
+    .describe(
+      'Required only for an explicit user request for Fast on this turn. Never authorizes credits.',
+    ),
 };
+// A speed opt-in is scoped to this one request. No inferred intent from workload.
+const explicitSpeed = (input: { serviceTier?: string; fastIntent?: string }) =>
+  (input.serviceTier === 'fast') === (input.fastIntent === 'user-requested');
 export const sessionArgs = {
   list_session_targets: z.strictObject({}),
   list_session_folders: z.strictObject({
@@ -74,12 +83,14 @@ export const sessionArgs = {
     offset: z.int().nonnegative().optional(),
   }),
   get_session_capabilities: z.strictObject({ target: sessionTarget }),
-  start_session: z.strictObject(turn),
-  resume_session: z.strictObject({
-    ...turn,
-    settingsScope: z.literal('thread').optional(),
-    session: z.string().regex(/^l-[a-f0-9]{32}$/),
-  }),
+  start_session: z.strictObject(turn).refine(explicitSpeed),
+  resume_session: z
+    .strictObject({
+      ...turn,
+      settingsScope: z.literal('thread').optional(),
+      session: z.string().regex(/^l-[a-f0-9]{32}$/),
+    })
+    .refine(explicitSpeed),
   get_session_status: z.strictObject({
     ...sessionRef,
     resultOffset: z
@@ -111,8 +122,8 @@ export const sessionInput = z.discriminatedUnion('op', [
     op: z.literal('get_session_capabilities'),
     project: profileRef,
   }),
-  sessionArgs.start_session.extend({ op: z.literal('start_session'), project: profileRef }),
-  sessionArgs.resume_session.extend({ op: z.literal('resume_session'), project: profileRef }),
+  sessionArgs.start_session.safeExtend({ op: z.literal('start_session'), project: profileRef }),
+  sessionArgs.resume_session.safeExtend({ op: z.literal('resume_session'), project: profileRef }),
   sessionArgs.answer_session_question.extend({
     op: z.literal('answer_session_question'),
     project: profileRef,

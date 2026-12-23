@@ -2171,6 +2171,224 @@ function standaloneSetup(
   return { paths, grant, key, state, project, config, call, list, rpc };
 }
 
+test('Dot standalone Fast is explicit and turn-only, with scoped withholding, safe recovery and no paid retry', async () => {
+  const f = await fixture(2, 2);
+  let bridge: Awaited<ReturnType<typeof openBridge>> | undefined;
+  try {
+    const { paths, grant, key, config, call } = standaloneSetup(f, () => bridge!);
+    const target = 'speed',
+      checkout = join(f.dir, target);
+    mkdirSync(checkout);
+    assert.equal(spawnSync('git', ['init', '-q', checkout]).status, 0);
+    assert.equal(config('--target', target, '--cwd', checkout).status, 0);
+    writeFileSync(join(f.dir, 'fast-included'), '');
+    bridge = await openBridge(paths, grant, key);
+    const log = () =>
+      readFileSync(join(f.dir, 'calls'), 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+    const before = log().length;
+    const calls = (method: string) =>
+      log()
+        .slice(before)
+        .filter((c) => c.method === method);
+    const db = f.server.store.db;
+    const last = () =>
+      String(
+        db
+          .prepare(
+            "SELECT id FROM executions WHERE json_extract(json,'$.cwd')=? ORDER BY rowid DESC LIMIT 1",
+          )
+          .get(checkout)!.id,
+      );
+    const status = (key: string) => call('get_session_status', { target, key });
+    const done = async (key: string) => {
+      await f.ended(last());
+      const r = await status(key);
+      assert.ok(r.turn, JSON.stringify(r));
+      return r;
+    };
+    const caps = await call('get_session_capabilities', { target });
+    assert.deepEqual(caps.serviceTiers, ['default', 'fast']);
+    assert.ok(caps.canSelectFast);
+    const fast = { serviceTier: 'fast', fastIntent: 'user-requested' };
+    const start = (extra: object) =>
+      call('start_session', { target, key: 'first', prompt: 'check', ...extra });
+    assert.ok((await start({ serviceTier: 'fast' })).error);
+    assert.ok((await start({ ...fast, permission: 'workspace-write' })).error);
+    assert.equal(calls('thread/start').length, 0);
+    const first = await start(fast);
+    assert.ok(first.turn, JSON.stringify(first));
+    const r = await done('first');
+    assert.equal(r.state, 'ended');
+    assert.equal((await f.ended(last())).runSettings?.serviceTier, undefined);
+    assert.equal(r.settings.requested.serviceTier, 'fast');
+    assert.equal(r.settings.submitted.serviceTier, 'fast');
+    assert.equal(r.settings.serviceTierForTurn, 'priority');
+    assert.equal(r.settings.observed, null);
+    assert.equal(r.usage.uncachedInputTokens, 32);
+    assert.equal((await start(fast)).turn, first.turn);
+    assert.ok((await start({ serviceTier: 'default' })).error);
+    const resume = async (key: string, extra: object = {}) => {
+      const receipt = await call('resume_session', {
+        target,
+        key,
+        session: r.session,
+        prompt: 'continue',
+        ...extra,
+      });
+      assert.ok(receipt.turn, JSON.stringify(receipt));
+      return done(key);
+    };
+    assert.equal((await resume('second', fast)).settings.serviceTierForTurn, 'priority');
+    assert.equal((await resume('normal')).settings.serviceTierForTurn, null);
+    assert.deepEqual(
+      calls('turn/start').map((c) => c.params.serviceTierForTurn),
+      ['priority', 'priority', undefined],
+    );
+    for (const c of [...calls('thread/start'), ...calls('thread/resume'), ...calls('turn/start')]) {
+      assert.equal(c.params.serviceTier, undefined);
+      assert.equal(c.params.config?.service_tier, undefined);
+      assert.equal(c.params.config?.model_reasoning_effort, undefined);
+      assert.equal(c.params.model, undefined);
+      assert.equal(c.params.effort, undefined);
+    }
+    const inherited = join(checkout, 'inherited-fast');
+    writeFileSync(inherited, '');
+    const held = await resume('held');
+    assert.equal(held.turnStarted, false);
+    assert.equal(held.launchIssue.code, 'nonstandard-inherited-speed');
+    assert.match(held.details, /Standard/);
+    assert.equal(held.settings.submitted, null);
+    assert.equal((await resume('held')).turn, held.turn);
+    assert.ok((await call('get_session_status', { target: 'other', key: 'held' })).error);
+    assert.equal(calls('turn/start').length, 3);
+    // Legacy diagnostic must match exactly. Never project raw diagnostics.
+    const diagnostic = (message: string) =>
+      db
+        .prepare(
+          "UPDATE executions SET json=json_set(json_remove(json,'$.turnMetrics.withheld','$.turnMetrics.blocker'),'$.error',?) WHERE id=?",
+        )
+        .run(message, last());
+    diagnostic('Nonstandard inherited speed. Turn withheld.\n');
+    assert.equal((await status('held')).launchIssue.code, 'nonstandard-inherited-speed');
+    diagnostic('Nonstandard inherited speed. Turn withheld. /private/must-not-leak');
+    const unknown = await status('held');
+    assert.equal(unknown.launchIssue.code, 'launch-unconfirmed');
+    assert.ok(!JSON.stringify(unknown).includes('must-not-leak'));
+    const standard = await resume('standard', { serviceTier: 'default' });
+    assert.equal(standard.settings.thread.serviceTier, 'priority');
+    assert.equal(standard.settings.serviceTierForTurn, 'default');
+    assert.equal((await resume('still-held')).launchIssue.code, 'nonstandard-inherited-speed');
+    assert.equal(calls('turn/start').length, 4);
+    rmSync(inherited);
+    const busy = join(checkout, 'active-thread');
+    writeFileSync(busy, '');
+    assert.equal((await resume('busy', fast)).launchIssue.code, 'thread-active');
+    rmSync(busy);
+    const revoked = join(checkout, 'late-credits');
+    writeFileSync(revoked, '');
+    assert.equal((await resume('revoked', fast)).launchIssue.code, 'fast-unverified');
+    assert.equal(calls('turn/start').length, 4);
+    rmSync(revoked);
+    const failed = await resume('failed', { ...fast, prompt: 'TRANSIENT_ERROR' });
+    assert.equal(failed.turnStarted, true);
+    assert.equal(failed.launchIssue.code, 'turn-failed');
+    assert.ok(!JSON.stringify(failed).includes('fixture-private'));
+    assert.equal(calls('turn/start').length, 5);
+    writeFileSync(join(f.dir, 'credits'), '');
+    assert.equal((await start(fast)).turn, first.turn);
+    const stale = await resume('changed', fast);
+    assert.equal(stale.turnStarted, false);
+    assert.equal(stale.launchIssue.code, 'fast-unverified');
+    assert.equal(calls('turn/start').length, 5);
+    assert.ok(
+      log().every(
+        (c) => !c.method?.startsWith('config/write') && !c.method?.startsWith('account/login'),
+      ),
+    );
+  } finally {
+    await bridge?.close();
+    await f.close();
+  }
+});
+
+test('Dot standalone blocked selection withholds inherited Fast and recovers after an authorized native Standard reset', async () => {
+  const f = await fixture(2, 2);
+  let bridge: Awaited<ReturnType<typeof openBridge>> | undefined;
+  try {
+    const { paths, grant, key, config, call } = standaloneSetup(f, () => bridge!);
+    const target = 'inherited',
+      checkout = join(f.dir, target);
+    mkdirSync(checkout);
+    assert.equal(spawnSync('git', ['init', '-q', checkout]).status, 0);
+    assert.equal(config('--target', target, '--cwd', checkout).status, 0);
+    writeFileSync(join(f.dir, 'credits'), '');
+    bridge = await openBridge(paths, grant, key);
+    const log = () =>
+      readFileSync(join(f.dir, 'calls'), 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+    const before = log().length;
+    const caps = await call('get_session_capabilities', { target });
+    assert.equal(caps.canSelect, false);
+    assert.equal(caps.canSelectFast, false);
+    assert.equal(caps.fastReason, 'included-only-unverified');
+    for (const opts of [
+      { serviceTier: 'default' },
+      { serviceTier: 'fast', fastIntent: 'user-requested' },
+    ]) {
+      const denied = await call('start_session', {
+        target,
+        key: 'denied',
+        prompt: 'check',
+        ...opts,
+      });
+      assert.match(denied.error.message, /not started.*included-only-unverified/);
+    }
+    assert.ok(
+      !log()
+        .slice(before)
+        .some((c) => ['thread/start', 'thread/resume', 'turn/start'].includes(c.method)),
+    );
+    const finish = async (key: string) => {
+      const row = f.server.store.db
+        .prepare(
+          "SELECT id FROM executions WHERE json_extract(json,'$.cwd')=? ORDER BY rowid DESC LIMIT 1",
+        )
+        .get(checkout)!;
+      await f.ended(String(row.id));
+      return call('get_session_status', { target, key });
+    };
+    await call('start_session', { target, key: 'legacy', prompt: 'check' });
+    const { session } = await finish('legacy');
+    const resume = (key: string) =>
+      call('resume_session', { target, key, session, prompt: 'check' });
+    const flag = join(checkout, 'inherited-fast');
+    writeFileSync(flag, '');
+    await resume('held');
+    const held = await finish('held');
+    assert.equal(held.turnStarted, false);
+    assert.equal(held.launchIssue.code, 'nonstandard-inherited-speed');
+    rmSync(flag); // The owner switched the native thread back to Standard.
+    await resume('authorized-new-turn');
+    const after = await finish('authorized-new-turn');
+    assert.ok(after.turnStarted);
+    assert.equal(after.session, session);
+    assert.equal(after.launchIssue, undefined);
+    const turns = log()
+      .slice(before)
+      .filter((c) => c.method === 'turn/start');
+    assert.equal(turns.length, 2);
+    assert.ok(turns.every((c) => !c.params.serviceTier && !c.params.serviceTierForTurn));
+  } finally {
+    await bridge?.close();
+    await f.close();
+  }
+});
+
 test('Dot standalone settings validate before launch, preserve scope and idempotency and report reroutes', async () => {
   const f = await fixture(2, 2);
   let bridge: Awaited<ReturnType<typeof openBridge>> | undefined;

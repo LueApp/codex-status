@@ -9,7 +9,13 @@ import { effortSchema } from '../shared/models.js';
 
 export type Workload = 'routine' | 'balanced' | 'complex';
 type Reader = Pick<CatalogRpc, 'request'>;
-type Model = { model: string; efforts: string[]; defaultEffort: string | null; isDefault: boolean };
+type Model = {
+  model: string;
+  efforts: string[];
+  defaultEffort: string | null;
+  isDefault: boolean;
+  fastTier: 'priority' | null;
+};
 export class SelectionError extends Error {}
 
 export function publicSetting(
@@ -92,6 +98,15 @@ export async function readSelection(rpc: Reader, cwd: string) {
       }
       models.push({
         model,
+        // The wire identifier comes from model/list. Neither display text
+        // nor the deprecated additionalSpeedTiers establishes support.
+        fastTier:
+          Array.isArray(raw.serviceTiers) &&
+          raw.serviceTiers.some(
+            (t: unknown) => t && typeof t === 'object' && 'id' in t && t.id === 'priority',
+          )
+            ? 'priority'
+            : null,
         efforts,
         defaultEffort: efforts.includes(raw.defaultReasoningEffort)
           ? raw.defaultReasoningEffort
@@ -133,8 +148,56 @@ export async function readSelection(rpc: Reader, cwd: string) {
       (bucket.individualLimit == null || bucket.individualLimit.limit === '0') &&
       bucket.credits?.hasCredits === false &&
       bucket.credits.unlimited === false;
-    return { models, defaults, included, more };
+    // Fast is a separate, more restrictive decision. A catalog entry, a
+    // positive allowance or a balance alone is not a no-spend guarantee.
+    // Require a provider-reported zero spend limit and no fallback in any
+    // additional metered bucket. Never expose balances, account or limit IDs.
+    const noFallback = (b: typeof bucket) =>
+      b?.spendControlReached === false &&
+      b.rateLimitReachedType === null &&
+      b.credits?.hasCredits === false &&
+      b.credits.unlimited === false &&
+      b.individualLimit?.limit === '0' &&
+      ['credit', 'usd'].includes(b.individualLimit.unit);
+    const extra = limits?.rateLimitsByLimitId;
+    const fastIncluded =
+      included &&
+      ['plus', 'pro', 'prolite', 'promax'].includes(account.planType) &&
+      bucket.planType === account.planType &&
+      noFallback(bucket) &&
+      extra != null &&
+      typeof extra === 'object' &&
+      !Array.isArray(extra) &&
+      Object.keys(extra).length > 0 &&
+      Object.values(extra).every(noFallback);
+    return { models, defaults, included, more, fastIncluded };
   }
+}
+
+export function selectionPolicy(
+  catalog: Awaited<ReturnType<typeof readSelection>>,
+  standard: boolean,
+) {
+  const reason = !standard
+    ? 'turn-tier-unavailable'
+    : !catalog.included
+      ? 'included-only-unverified'
+      : null;
+  const fastReason =
+    reason ??
+    (!catalog.models.some((m) => m.fastTier)
+      ? 'fast-not-advertised'
+      : !catalog.fastIncluded
+        ? 'fast-included-only-unverified'
+        : null);
+  return {
+    ...catalog,
+    serviceTierForTurn: standard,
+    canSelect: !reason,
+    reason,
+    canSelectFast: !fastReason,
+    fastReason,
+  };
 }
 
 async function discover(cwd: string) {
@@ -145,23 +208,15 @@ async function discover(cwd: string) {
   try {
     await rpc.connect(cwd);
     const [catalog, standard] = await Promise.all([readSelection(rpc, cwd), turnTier()]);
-    return {
-      ...catalog,
-      status: 'available',
-      serviceTierForTurn: standard,
-      canSelect: standard && catalog.included,
-      reason: !standard
-        ? 'turn-tier-unavailable'
-        : !catalog.included
-          ? 'included-only-unverified'
-          : null,
-    };
+    return { ...selectionPolicy(catalog, standard), status: 'available' };
   } catch {
     return {
       models: [] as Model[],
       defaults: null,
       status: 'unknown',
       canSelect: false,
+      canSelectFast: false,
+      fastReason: 'catalog-unavailable',
       serviceTierForTurn: false,
       reason: 'catalog-unavailable',
     };
@@ -186,7 +241,7 @@ export function selectSettings(
   catalog: Pick<
     Awaited<ReturnType<typeof discover>>,
     'models' | 'defaults' | 'canSelect' | 'reason'
-  >,
+  > & { canSelectFast?: boolean; fastReason?: string | null },
   input: {
     model?: string;
     reasoningEffort?: string;
@@ -199,10 +254,14 @@ export function selectSettings(
     throw new SelectionError(
       'Selection unavailable: ' + catalog.reason + '. Do not retry with a different tier.',
     );
-  if (input.serviceTier && input.serviceTier !== 'default')
-    throw new SelectionError('Only Standard speed is allowed.');
-  if (!input.model && !input.reasoningEffort && !input.workload)
-    return { serviceTier: 'default' as const };
+  if (input.serviceTier && input.serviceTier !== 'default' && input.serviceTier !== 'fast')
+    throw new SelectionError('Unsupported speed.');
+  const serviceTier = input.serviceTier === 'fast' ? ('fast' as const) : ('default' as const);
+  if (serviceTier === 'fast' && !catalog.canSelectFast)
+    throw new SelectionError(
+      'Fast unavailable: ' + (catalog.fastReason ?? 'unverified') + '. No fallback.',
+    );
+  if (!input.model && !input.reasoningEffort && !input.workload) return { serviceTier };
   if (input.workload && input.reasoningEffort)
     throw new SelectionError('Choose workload or reasoningEffort.');
   if (input.mode === 'resume' && !input.model)
@@ -221,10 +280,27 @@ export function selectSettings(
         : undefined) ??
       fallback);
   if (!option) throw new SelectionError('Choose a listed model.');
+  if (serviceTier === 'fast' && !option.fastTier)
+    throw new SelectionError('Fast unavailable for the selected model.');
   const effort =
     input.reasoningEffort ??
     (preferred && option.efforts.includes(preferred) ? preferred : option.defaultEffort);
   if (!effort || !option.efforts.includes(effort))
     throw new SelectionError('Unsupported reasoning effort for this model.');
-  return { model: option.model, reasoningEffort: effort, serviceTier: 'default' as const };
+  return { model: option.model, reasoningEffort: effort, serviceTier };
+}
+
+// A speed-only request must not copy a default model or effort into a
+// resumed thread. Check its actual model again after thread/resume.
+export function turnSpeed(
+  catalog: ReturnType<typeof selectionPolicy>,
+  model: unknown,
+  tier: unknown,
+) {
+  if (!catalog.canSelect) throw new SelectionError('Included-only selection unavailable.');
+  const entry = catalog.models.find((m) => m.model === model);
+  if (!entry) throw new SelectionError('Current model unavailable.');
+  if (tier === 'default') return 'default';
+  if (tier === 'fast' && catalog.canSelectFast && entry.fastTier) return entry.fastTier;
+  throw new SelectionError('Fast unavailable for this model. No fallback.');
 }

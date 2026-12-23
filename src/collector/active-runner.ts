@@ -1,4 +1,10 @@
-import { readSelection, selectSettings, turnTier } from './dot-models.js';
+import {
+  readSelection,
+  selectSettings,
+  selectionPolicy,
+  turnSpeed,
+  turnTier,
+} from './dot-models.js';
 import { checkHelper, enrolledHelper, reportTool } from './coordination-helper.js';
 import { shellWord } from '../shared/coordination.js';
 import { randomUUID } from 'node:crypto';
@@ -16,6 +22,7 @@ import { monitoredPrompt } from './progress-instructions.js';
 import { parsePlanReport } from './plan-report.js';
 import { progressEvent } from './progress-event.js';
 import { requestedModelSettings, takeModelFlag } from './model-flags.js';
+import type { LaunchBlocker } from '../shared/execution.js';
 import type { EventData } from '../shared/events.js';
 import { sessionTitle, userPrompt } from '../shared/titles.js';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -327,6 +334,7 @@ export async function runActive(options: {
     resolveTurn?.(null);
   };
   let started = false;
+  let submittedSpeed: 'default' | 'priority' | undefined;
   let sawPlan = false;
   let compactSent = false;
   let compactEvidence: string | null = null;
@@ -415,7 +423,10 @@ export async function runActive(options: {
       if (!started) {
         started = true;
         if (process.send && process.connected)
-          process.send({ type: 'started', id: taskId }, () => {});
+          process.send(
+            { type: 'started', id: taskId, serviceTierForTurn: submittedSpeed },
+            () => {},
+          );
       }
       if (process.send && process.connected && turnId)
         process.send({ type: 'turn', taskId, turnId }, () => {});
@@ -593,41 +604,36 @@ export async function runActive(options: {
   process.on('message', control);
   process.send?.({ type: 'stoppable' }, () => {});
   let reportingTool: ReturnType<typeof reportTool> | undefined;
+  // Only the pre-dispatch phase proves no turn was requested. A lost
+  // turn/start response must stay ambiguous, even if no start event arrived.
+  let blocker: LaunchBlocker = 'native-startup-failed';
+  let submitted = false;
   try {
     if (process.env.CODEX_STATUS_REPORT_TARGET && process.env.CODEX_STATUS_ASSIGNED_GROUP)
       reportingTool = reportTool(spool.path, process.env.CODEX_STATUS_REPORT_TARGET);
     const selecting =
       standaloneDot && !!(settings.model || settings.effort || modelSettings.requestedServiceTier);
     await rpc.connect(reportingTool?.config, reportingTool || selecting ? cwd : undefined);
+    const tier = modelSettings.requestedServiceTier;
     const verifySelection = async () => {
-      // Never authorize from a cached discovery response. Recheck this exact
-      // App Server, including retries, before issuing any billable request.
-      const catalog = await readSelection(rpc, cwd);
-      if (
-        !catalog.included ||
-        modelSettings.requestedServiceTier !== 'default' ||
-        !(await turnTier())
-      )
-        throw new Error('Standard included-only selection could not be verified. Turn withheld.');
-      selectSettings(
-        { ...catalog, canSelect: true, reason: null },
-        {
-          mode: sessionId ? 'resume' : 'new',
-          model: settings.model,
-          reasoningEffort: settings.effort,
-          serviceTier: 'default',
-        },
-      );
+      blocker = tier === 'fast' ? 'fast-unverified' : 'selection-unverified';
+      // The cached service response never authorizes a native turn.
+      const catalog = selectionPolicy(await readSelection(rpc, cwd), await turnTier());
+      selectSettings(catalog, {
+        mode: sessionId ? 'resume' : 'new',
+        model: settings.model,
+        reasoningEffort: settings.effort,
+        serviceTier: tier ?? undefined,
+      });
       return catalog;
     };
     const fresh = selecting
       ? await verifySelection().catch(() => {
-          if (process.connected) process.send?.({ type: 'selection-withheld', taskId }, () => {});
-          throw new Error('Could not verify Standard included-only settings. Turn withheld.');
+          throw new Error('Could not verify included-only settings. Turn withheld.');
         })
       : null;
+    blocker = 'native-startup-failed';
     if (!sessionId) await gate('allocate');
-    const tier = modelSettings.requestedServiceTier;
     const setupOverrides =
       creating || compact || (selecting && !sessionId)
         ? {
@@ -663,24 +669,26 @@ export async function runActive(options: {
           ...setupOverrides,
           ...(data.title && data.title !== 'Codex task' ? { serviceName: data.title } : {}),
         });
+    blocker = 'session-unverified';
     threadId = thread.thread?.id;
     if (typeof threadId !== 'string' || !threadId)
       throw new Error('Codex App Server did not return a session ID');
     if (sessionId && threadId !== sessionId)
       throw new Error('Codex resumed a different native thread. Turn was withheld.');
-    if (
-      selecting &&
-      (thread.modelProvider !== 'openai' ||
-        (!settings.model && !fresh?.models.some((m) => m.model === thread.model)))
-    )
+    if (standaloneDot && thread.thread?.status?.type === 'active') {
+      blocker = 'thread-active';
+      throw new Error('Active native thread. Turn withheld.');
+    }
+    blocker = 'model-unverified';
+    if (fresh && thread.modelProvider !== 'openai')
       throw new Error('Included model provider unverified. Turn withheld.');
-    if (
-      standaloneDot &&
-      !selecting &&
-      thread.serviceTier != null &&
-      thread.serviceTier !== 'default'
-    )
+    const selectedModel = settings.model ?? thread.model;
+    const speed = fresh ? turnSpeed(fresh, selectedModel, tier) : undefined;
+    if (standaloneDot && !speed && thread.serviceTier != null && thread.serviceTier !== 'default') {
+      blocker = 'nonstandard-inherited-speed';
       throw new Error('Nonstandard inherited speed. Turn withheld.');
+    }
+    blocker = 'permissions-unverified';
     if (standaloneDot || process.env.CODEX_STATUS_DOT_PERMISSION === '1') {
       const wanted = settings.bypass
         ? 'dangerFullAccess'
@@ -698,6 +706,7 @@ export async function runActive(options: {
           'Coordination needs setup. Codex did not confirm the reviewed Dot session permissions. Turn withheld.',
         );
     }
+    blocker = 'native-startup-failed';
     if (typeof thread.model === 'string' || typeof thread.reasoningEffort === 'string') {
       modelSettings.observed = {
         model: typeof thread.model === 'string' ? thread.model : null,
@@ -821,8 +830,17 @@ export async function runActive(options: {
       const completed = new Promise<any>((resolve) => {
         resolveTurn = resolve;
       });
-      if (selecting && retry) await verifySelection();
+      // A resume or helper check may take time. Revalidate Fast just
+      // before dispatch as well as before allocating a native session.
+      if (
+        selecting &&
+        (retry || speed === 'priority') &&
+        turnSpeed(await verifySelection(), selectedModel, tier) !== speed
+      )
+        throw new Error('Turn speed changed. Dispatch withheld.');
       if (retry && process.connected) process.send?.({ type: 'retry-turn', taskId }, () => {});
+      submittedSpeed = speed;
+      submitted = true;
       const turn = await rpc.request('turn/start', {
         threadId,
         input: [textInput(prompt), ...imageInputs],
@@ -830,9 +848,9 @@ export async function runActive(options: {
         approvalPolicy: 'never',
         ...(settings.model ? { model: settings.model } : {}),
         ...(settings.effort ? { effort: settings.effort } : {}),
-        ...(selecting
-          ? { serviceTierForTurn: 'default' }
-          : modelSettings.requestedServiceTier
+        ...(speed
+          ? { serviceTierForTurn: speed }
+          : !standaloneDot && modelSettings.requestedServiceTier
             ? {
                 serviceTier: creating
                   ? tier
@@ -848,7 +866,13 @@ export async function runActive(options: {
       result = await completed;
       if (disconnected) throw new Error(disconnected);
       resolveTurn = undefined;
-      if (result?.status !== 'failed' || stopRequested || assigned || retry >= maxTurnRetries)
+      if (
+        result?.status !== 'failed' ||
+        stopRequested ||
+        assigned ||
+        speed === 'priority' ||
+        retry >= maxTurnRetries
+      )
         break;
       const message = result.error?.message;
       if (
@@ -902,6 +926,8 @@ export async function runActive(options: {
     if (process.send && process.connected && stopped) process.send({ type: 'stopped' }, () => {});
     process.exitCode = failed ? 1 : 0;
   } catch (error) {
+    if (standaloneDot && !submitted && !started && process.connected)
+      process.send?.({ type: 'selection-withheld', taskId, reason: blocker }, () => {});
     interrupted = true;
     const errorText = error instanceof Error ? error.message : 'Codex App Server run failed';
     emit({ kind: 'error', text: errorText });

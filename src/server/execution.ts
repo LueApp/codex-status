@@ -14,6 +14,7 @@ import type { EventData, Task, TaskEvent } from '../shared/events.js';
 import type { Store } from './store.js';
 import {
   runSettingsSchema,
+  launchBlocker,
   retryContext,
   matchesRetryAttempt,
   type ExecutionRecord,
@@ -447,7 +448,10 @@ export class Executions {
         bypass: input.bypass,
         skipGitRepoCheck: input.skipGitRepoCheck ?? false,
         sandbox: input.sandbox,
-        ...(input.serviceTier ? { serviceTier: input.serviceTier } : {}),
+        // Retry drafts must never reapply a one-turn Fast opt-in.
+        ...(input.serviceTier && !(standaloneDotGuard && input.serviceTier === 'fast')
+          ? { serviceTier: input.serviceTier }
+          : {}),
       },
       ...(resumeId ? { sessionId: resumeId } : {}),
       ...(coordination?.role
@@ -620,6 +624,8 @@ export class Executions {
       ) {
         if (record.turnMetrics && message.type === 'selection-withheld' && !record.turnStarted) {
           record.turnMetrics.withheld = true;
+          const reason = launchBlocker.safeParse('reason' in message ? message.reason : null);
+          if (reason.success) record.turnMetrics.blocker = reason.data;
           this.save(record);
         }
         if (record.turnMetrics && message.type === 'retry-turn') {
@@ -809,6 +815,13 @@ export class Executions {
             reasoningEffort: input.reasoningEffort,
             serviceTier: input.serviceTier,
           };
+        if (
+          record.standaloneDot &&
+          record.turnMetrics &&
+          'serviceTierForTurn' in message &&
+          (message.serviceTierForTurn === 'priority' || message.serviceTierForTurn === 'default')
+        )
+          record.turnMetrics.serviceTierForTurn = message.serviceTierForTurn;
         record.turnStarted = true;
         record.status = 'running';
         this.save(record);

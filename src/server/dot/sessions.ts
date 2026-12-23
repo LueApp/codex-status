@@ -11,7 +11,12 @@ import {
   sessionPermission,
   type SessionPermission,
 } from '../../shared/coordination.js';
-import { executionSchema, type ExecutionRecord } from '../../shared/execution.js';
+import {
+  executionSchema,
+  launchBlocker,
+  type LaunchBlocker,
+  type ExecutionRecord,
+} from '../../shared/execution.js';
 import { containsDirectory, physicalDirectory, writerRoot } from '../coordination-workspace.js';
 import { nativeWriterBusy } from '../native-writer.js';
 import {
@@ -134,6 +139,54 @@ const sessionRef = (t: Target, thread: string) =>
 // credentials and configured redaction rules never get this exception.
 const opaqueToken = /\b[A-Za-z0-9_-]{43}\b|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/;
 const taskLabel = /^(?:[a-z0-9]+(?:[-_][a-z0-9]+){2,}|[A-Z0-9]+(?:[-_][A-Z0-9]+){2,})$/;
+
+// Project only fixed public guidance, never the native error or diagnostic text.
+const withheldMessages: Record<LaunchBlocker, string> = {
+  'nonstandard-inherited-speed':
+    'Nonstandard inherited speed. With explicit approval set Standard on this thread in the native desktop app and verify it before requesting a new turn. Do not retry automatically.',
+  'selection-unverified':
+    'Could not verify included-only settings. Check get_session_capabilities. Never bypass a billing refusal.',
+  'fast-unverified':
+    'Fast support or included-only eligibility could not be confirmed. Check get_session_capabilities. No fallback.',
+  'model-unverified':
+    'Could not verify the native provider, model or selected speed. Check get_session_capabilities.',
+  'permissions-unverified':
+    'Native permissions did not match the requested scope. Check the local session settings.',
+  'session-unverified':
+    'Could not confirm the native session identity. Check the original session locally.',
+  'native-startup-failed': 'Local startup failed. Inspect the original task in Codex Status.',
+  'thread-active':
+    'The native thread is active. Wait for it to finish before requesting another turn.',
+};
+function launchIssue(record: ExecutionRecord) {
+  if (record.turnStarted)
+    return record.status === 'failed'
+      ? {
+          code: 'turn-failed',
+          message: 'Turn started and failed. Inspect the original task in Codex Status.',
+        }
+      : undefined;
+  const parsed = launchBlocker.safeParse(record.turnMetrics?.blocker);
+  // A v0.49.0 receipt predates typed reasons. Only this exact local error
+  // establishes that dispatch was withheld, never a substring or raw log.
+  const code: LaunchBlocker | undefined =
+    record.turnMetrics?.withheld === true
+      ? parsed.success
+        ? parsed.data
+        : 'selection-unverified'
+      : record.status === 'failed' &&
+          typeof record.error === 'string' &&
+          record.error.trim() === 'Nonstandard inherited speed. Turn withheld.'
+        ? 'nonstandard-inherited-speed'
+        : undefined;
+  if (code) return { code, message: 'Turn withheld before launch. ' + withheldMessages[code] };
+  if (record.status === 'failed' || record.status === 'unknown')
+    return {
+      code: 'launch-unconfirmed',
+      message:
+        'Turn start unconfirmed. Check the original key and local task. Do not launch a replacement.',
+    };
+}
 
 function checkTurnInput(b: Grant, key: string, prompt: string) {
   const redact = configuredRedactor();
@@ -372,7 +425,12 @@ export async function laptopSession(
       ...catalog,
       modelScope: 'thread',
       effortScope: 'thread',
-      serviceTiers: catalog.serviceTierForTurn ? ['default'] : [],
+      speedScope: 'turn',
+      serviceTiers: catalog.canSelectFast
+        ? ['default', 'fast']
+        : catalog.serviceTierForTurn
+          ? ['default']
+          : [],
     };
   }
   if (input.op === 'list_sessions') {
@@ -579,6 +637,7 @@ export async function laptopSession(
   }
   if (!reply && offset) throw new DotError('No result available for this turn.', 400);
   const result = reply ? replyPage(reply, target.cwd, offset) : undefined;
+  const issue = turn ? launchIssue(record) : undefined;
   return {
     machine,
     target: target.name,
@@ -595,20 +654,20 @@ export async function laptopSession(
     needsInput: !!pending,
     exitCode: record.exitCode,
     title: record.mode === 'new' ? title : undefined,
-    details:
-      record.turnMetrics?.withheld && !record.turnStarted
-        ? 'Turn withheld before launch. Verify included-only eligibility and settings with get_session_capabilities. Never bypass a billing refusal.'
-        : result
-          ? resultDetails(result)
-          : pending && !prompt
-            ? 'Answer this private question in Codex Status.'
-            : record.status === 'starting' && !record.turnStarted
-              ? 'Reserved. Turn start pending. Check get_session_status with the original target and key.'
-              : !record.turnStarted
-                ? 'Turn start unconfirmed. Inspect the original task in Codex Status. Do not launch a replacement.'
-                : record.status === 'ended'
-                  ? 'Final reply unavailable. Check the task in Codex Status.'
-                  : 'Open the task in Codex Status for the full log and Stop.',
+    launchIssue: issue,
+    details: result
+      ? resultDetails(result)
+      : issue
+        ? issue.message
+        : pending && !prompt
+          ? 'Answer this private question in Codex Status.'
+          : record.status === 'starting' && !record.turnStarted
+            ? 'Reserved. Turn start pending. Check get_session_status with the original target and key.'
+            : !record.turnStarted
+              ? 'Turn start unconfirmed. Inspect the original task in Codex Status. Do not launch a replacement.'
+              : record.status === 'ended'
+                ? 'Final reply unavailable. Check the task in Codex Status.'
+                : 'Open the task in Codex Status for the full log and Stop.',
   };
 }
 

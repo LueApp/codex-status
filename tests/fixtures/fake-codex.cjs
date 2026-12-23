@@ -62,7 +62,12 @@ if (args[0] === 'app-server') {
     const serviceTier = Object.hasOwn(params, 'serviceTier')
       ? params.serviceTier
       : selectedServiceTier;
-    if (serviceTier !== undefined && serviceTier !== null && serviceTier !== 'fast')
+    if (
+      !params.serviceTierForTurn &&
+      serviceTier !== undefined &&
+      serviceTier !== null &&
+      serviceTier !== 'fast'
+    )
       throw new Error('Unsupported fixture service tier');
     const imageInputs = (params.input ?? []).filter((entry) => entry.type === 'localImage');
     const callArgs = ['exec', ...(resumed ? ['resume', threadId] : []), '-C', cwd];
@@ -154,24 +159,38 @@ if (args[0] === 'app-server') {
         respond(request, {});
         break;
       case 'account/read':
-        respond(request, { account: { type: 'chatgpt' } });
+        respond(request, { account: { type: 'chatgpt', planType: 'pro' } });
         break;
-      case 'account/rateLimits/read':
+      case 'account/rateLimits/read': {
+        const accountRoot = process.env.CODEX_STATUS_FIXTURE_CWD ?? cwd;
+        const bucket = {
+          planType: 'pro',
+          individualLimit: fs.existsSync(join(accountRoot, 'fast-included'))
+            ? { limit: '0', unit: 'credit' }
+            : null,
+          credits: {
+            hasCredits:
+              fs.existsSync(join(accountRoot, 'credits')) ||
+              fs.existsSync(join(cwd, 'late-credits')),
+            unlimited: false,
+          },
+          spendControlReached: false,
+          rateLimitReachedType: null,
+        };
         respond(request, {
           ordinaryUsageAllowed: true,
-          rateLimits: {
-            credits: { hasCredits: fs.existsSync(join(cwd, 'credits')), unlimited: false },
-            spendControlReached: false,
-            rateLimitReachedType: null,
-          },
+          rateLimits: bucket,
+          rateLimitsByLimitId: { codex: bucket },
         });
         break;
+      }
       case 'model/list':
         respond(request, {
           data: [
             {
               model: 'fixture-model',
               displayName: 'Fixture model',
+              serviceTiers: [{ id: 'priority', name: 'Fast' }],
               isDefault: true,
               defaultReasoningEffort: 'medium',
               supportedReasoningEfforts: [
@@ -226,6 +245,7 @@ if (args[0] === 'app-server') {
             id: params.threadId,
             cwd,
             name: 'Fixture saved session',
+            status: { type: fs.existsSync(join(cwd, 'active-thread')) ? 'active' : 'idle' },
             turns:
               params.includeTurns && process.env.CODEX_STATUS_FIXTURE_HISTORY_FILE
                 ? (JSON.parse(
@@ -315,13 +335,16 @@ if (args[0] === 'app-server') {
             ? 'danger-full-access'
             : params.sandbox;
         selectedModel = params.model ?? 'fixture-model';
-        selectedServiceTier = params.serviceTier;
+        selectedServiceTier =
+          params.serviceTier ??
+          (fs.existsSync(join(cwd, 'inherited-fast')) ? 'priority' : undefined);
         resumed = true;
         respond(request, {
           thread: {
             id: threadId,
             cwd,
             name: 'Fixture saved session',
+            status: { type: fs.existsSync(join(cwd, 'active-thread')) ? 'active' : 'idle' },
             turns: [],
             path: join(cwd || '/tmp', 'fixture-session.jsonl'),
           },
