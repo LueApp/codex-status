@@ -113,7 +113,9 @@ export function turnMetrics(
                   !meta.fastRefusal &&
                   meta.serviceTierForTurn === 'priority'
                     ? 'fast'
-                    : record.turnStarted && meta.serviceTierForTurn === 'default'
+                    : record.turnStarted &&
+                        !meta.standardRefusal &&
+                        meta.serviceTierForTurn === 'default'
                       ? 'default'
                       : null,
                 // Thread tier and historical totals cannot establish actual per-turn usage.

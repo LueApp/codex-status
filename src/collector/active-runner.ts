@@ -1,8 +1,9 @@
 import {
-  FastRequestError,
+  TierRequestError,
   fastIdentity,
   readSelection,
   selectSettings,
+  standardOnly,
   selectionPolicy,
   turnSpeed,
   turnTier,
@@ -298,6 +299,13 @@ export async function runActive(options: {
   const rpc = new ActiveSessionRpc();
   let threadId: string | null = null;
   const standaloneDot = process.env.CODEX_STATUS_DOT_PERMISSION === 'standalone';
+  const ordinary =
+    standaloneDot &&
+    standardOnly({
+      serviceTier: modelSettings.requestedServiceTier ?? undefined,
+      model: settings.model,
+      reasoningEffort: settings.effort,
+    });
   const meteredUntil =
     standaloneDot && process.env.CODEX_STATUS_METERED_UNTIL
       ? Number(process.env.CODEX_STATUS_METERED_UNTIL)
@@ -348,8 +356,8 @@ export async function runActive(options: {
     if (acknowledgedId && acknowledgedId === startedId && process.connected)
       process.send?.({ type: 'fast-accepted', taskId }, () => {});
   }
-  function refuseFast(reason: 'request-rejected' | 'access-denied' | 'limit-reached') {
-    if (process.connected) process.send?.({ type: 'fast-refused', taskId, reason }, () => {});
+  function refuseTier(reason: 'request-rejected' | 'access-denied' | 'limit-reached') {
+    if (process.connected) process.send?.({ type: 'tier-refused', taskId, reason }, () => {});
   }
   let sawPlan = false;
   let compactSent = false;
@@ -510,10 +518,10 @@ export async function runActive(options: {
       if (process.connected) process.send?.({ type: 'turn-closed', taskId }, () => {});
       resolveTurn?.(params.turn);
     }
-    if (method === 'error' && submittedSpeed === 'priority') {
+    if (method === 'error' && (submittedSpeed === 'priority' || (ordinary && submittedSpeed))) {
       emit({
         kind: params.willRetry === true ? 'notice' : 'error',
-        text: 'Fast request reported an error. Check the original turn.',
+        text: 'Turn request reported an error. Check the original turn.',
       });
       return;
     }
@@ -639,7 +647,7 @@ export async function runActive(options: {
     if (process.env.CODEX_STATUS_REPORT_TARGET && process.env.CODEX_STATUS_ASSIGNED_GROUP)
       reportingTool = reportTool(spool.path, process.env.CODEX_STATUS_REPORT_TARGET);
     if (meteredUntil !== undefined && modelSettings.requestedServiceTier !== 'fast')
-      throw new FastRequestError('fast-consent-invalid');
+      throw new TierRequestError('fast-consent-invalid');
     const selecting =
       standaloneDot && !!(settings.model || settings.effort || modelSettings.requestedServiceTier);
     await rpc.connect(reportingTool?.config, reportingTool || selecting ? cwd : undefined);
@@ -648,19 +656,25 @@ export async function runActive(options: {
       blocker =
         meteredUntil !== undefined
           ? 'fast-policy-unavailable'
-          : tier === 'fast'
-            ? 'fast-unverified'
-            : 'selection-unverified';
+          : ordinary
+            ? 'standard-policy-unavailable'
+            : tier === 'fast'
+              ? 'fast-unverified'
+              : 'selection-unverified';
       // The cached service response never authorizes a native turn.
       const catalog = selectionPolicy(
-        await readSelection(rpc, cwd, tier === 'fast' && threadId ? threadId : undefined),
+        await readSelection(
+          rpc,
+          cwd,
+          (ordinary || tier === 'fast') && threadId ? threadId : undefined,
+        ),
         await turnTier(),
       );
       if (
         meteredUntil !== undefined &&
         (!catalog[fastIdentity] || catalog[fastIdentity] !== process.env.CODEX_STATUS_FAST_IDENTITY)
       )
-        throw new FastRequestError('fast-identity-unverified');
+        throw new TierRequestError('fast-identity-unverified');
       selectSettings(catalog, {
         mode: sessionId ? 'resume' : 'new',
         model: settings.model,
@@ -672,8 +686,9 @@ export async function runActive(options: {
     };
     const fresh = selecting
       ? await verifySelection().catch((error) => {
-          if (error instanceof FastRequestError) throw error;
-          if (meteredUntil !== undefined) throw new FastRequestError('fast-policy-unavailable');
+          if (error instanceof TierRequestError) throw error;
+          if (ordinary) throw new TierRequestError('standard-policy-unavailable');
+          if (meteredUntil !== undefined) throw new TierRequestError('fast-policy-unavailable');
           throw new Error('Could not verify included-only settings. Turn withheld.');
         })
       : null;
@@ -875,11 +890,11 @@ export async function runActive(options: {
       const completed = new Promise<any>((resolve) => {
         resolveTurn = resolve;
       });
-      // A resume or helper check may take time. Revalidate Fast just
+      // A resume or helper check may take time. Revalidate speed just
       // before dispatch as well as before allocating a native session.
       if (
         selecting &&
-        (retry || speed === 'priority') &&
+        (retry || ordinary || speed === 'priority') &&
         turnSpeed(await verifySelection(), selectedModel, tier, meteredUntil) !== speed
       )
         throw new Error('Turn speed changed. Dispatch withheld.');
@@ -905,7 +920,7 @@ export async function runActive(options: {
               }
             : {}),
       });
-      if (speed === 'priority') {
+      if (ordinary || speed === 'priority') {
         if (turn?.turn?.status === 'failed') {
           result = turn.turn;
           break;
@@ -915,8 +930,8 @@ export async function runActive(options: {
           !turn.turn.id ||
           (startedId && startedId !== turn.turn.id)
         )
-          throw new Error('Fast turn start unconfirmed. Check the original key.');
-        if (turn.turn.status === 'inProgress') {
+          throw new Error('Turn start unconfirmed. Check the original key.');
+        if (speed === 'priority' && turn.turn.status === 'inProgress') {
           acknowledgedId = turn.turn.id;
           confirmFast();
         }
@@ -931,6 +946,7 @@ export async function runActive(options: {
         result?.status !== 'failed' ||
         stopRequested ||
         assigned ||
+        ordinary ||
         speed === 'priority' ||
         retry >= maxTurnRetries
       )
@@ -956,7 +972,7 @@ export async function runActive(options: {
     }
     await stopPromise;
     const failed = result?.status === 'failed';
-    if (failed && submittedSpeed === 'priority') {
+    if (failed && (ordinary || submittedSpeed === 'priority')) {
       const info = result.error?.codexErrorInfo;
       if (
         [
@@ -968,7 +984,7 @@ export async function runActive(options: {
           'rateLimitExceeded',
         ].includes(info)
       )
-        refuseFast('limit-reached');
+        refuseTier('limit-reached');
       else if (
         [
           'unauthorized',
@@ -979,10 +995,10 @@ export async function runActive(options: {
         ].includes(info) ||
         [401, 403].includes(info?.httpConnectionFailed?.httpStatusCode)
       )
-        refuseFast('access-denied');
+        refuseTier('access-denied');
       result = {
         ...result,
-        error: { message: 'Fast turn failed. Check the original turn. No tier fallback.' },
+        error: { message: 'Turn failed. Check the original turn. No tier fallback.' },
       };
     }
     if (failed && assigned)
@@ -1016,10 +1032,14 @@ export async function runActive(options: {
     if (process.send && process.connected && stopped) process.send({ type: 'stopped' }, () => {});
     process.exitCode = failed ? 1 : 0;
   } catch (error) {
-    if (error instanceof FastRequestError) blocker = error.code;
-    if (submittedSpeed === 'priority' && error instanceof AppServerRejection && !started) {
-      refuseFast('request-rejected');
-      error = new Error('App Server rejected Fast turn/start. No fallback.');
+    if (error instanceof TierRequestError) blocker = error.code;
+    if (
+      (submittedSpeed === 'priority' || (ordinary && submittedSpeed)) &&
+      error instanceof AppServerRejection &&
+      !started
+    ) {
+      refuseTier('request-rejected');
+      error = new Error('App Server rejected turn/start. No fallback.');
     }
     if (standaloneDot && !submitted && !started && process.connected)
       process.send?.({ type: 'selection-withheld', taskId, reason: blocker }, () => {});

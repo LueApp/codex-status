@@ -206,7 +206,7 @@ if (args[0] === 'app-server') {
             params.threadId && fs.existsSync(join(cwd, 'switch-account'))
               ? 'fixture-private-other'
               : 'fixture-private-account',
-          ordinaryUsageAllowed: true,
+          ordinaryUsageAllowed: !fs.existsSync(join(accountRoot, 'deny-ordinary')),
           rateLimits: bucket,
           rateLimitsByLimitId: { codex: bucket },
         });
@@ -429,7 +429,7 @@ if (args[0] === 'app-server') {
         attempts++;
         recordTurn(request);
         const prompt = activePrompt.split('\n\n<codex_status_reporting>')[0];
-        if (prompt === 'FAST_REFUSE') {
+        if (prompt === 'TIER_REFUSE') {
           send({ id: request.id, error: { code: -32602, message: 'fixture-private-refusal' } });
           break;
         }
@@ -447,10 +447,10 @@ if (args[0] === 'app-server') {
           method: 'turn/started',
           params: { threadId, turn: { id: activeTurn, status: 'inProgress' } },
         });
-        if (prompt === 'FAST_LIMIT' || prompt === 'FAST_DENY') {
+        if (prompt === 'TIER_LIMIT' || prompt === 'TIER_DENY') {
           const error = {
             message: 'fixture-private-limit-detail',
-            codexErrorInfo: prompt === 'FAST_DENY' ? 'unauthorized' : 'usageLimitExceeded',
+            codexErrorInfo: prompt === 'TIER_DENY' ? 'unauthorized' : 'usageLimitExceeded',
           };
           send({
             method: 'error',

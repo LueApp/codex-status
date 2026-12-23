@@ -82,6 +82,7 @@ test('Dot selection follows visible catalog efforts and chooses a supported mode
     'model/list',
     'model/list',
     'account/rateLimits/read',
+    'configRequirements/read',
   ]);
   assert.deepEqual(
     c.models.map((m) => m.model),
@@ -89,7 +90,7 @@ test('Dot selection follows visible catalog efforts and chooses a supported mode
   );
   assert.ok(!JSON.stringify(c).includes('private'));
   const select = (overrides: Partial<Parameters<typeof selectSettings>[1]>) =>
-    selectSettings({ ...c, canSelect: true, reason: null }, { mode: 'new', ...overrides });
+    selectSettings(selectionPolicy(c, true), { mode: 'new', ...overrides });
   assert.deepEqual(select({ workload: 'routine' }), {
     model: 'small',
     reasoningEffort: 'low',
@@ -346,6 +347,69 @@ const creditLimits = {
   rateLimitsByLimitId: { codex: creditBucket },
 };
 const metered = () => ({ mode: 'resume', serviceTier: 'fast', meteredUntil: Date.now() + 60000 });
+test('Standard alone uses ordinary permission even with credits and Fast disabled', async () => {
+  const rpc = fixture(creditLimits, { features: { fast_mode: false } });
+  const c = selectionPolicy(await readSelection(rpc, '.'), true);
+  assert.equal(c.canRequestStandard, true);
+  assert.equal(c.standardReason, null);
+  assert.equal(c.canSelect, false);
+  assert.equal(c.canRequestFast, false);
+  const input = { mode: 'resume', serviceTier: 'default' };
+  assert.deepEqual(selectSettings(c, input), { serviceTier: 'default' });
+  assert.equal(turnSpeed(c, 'primary', 'default'), 'default');
+  assert.throws(() => turnSpeed(c, 'missing', 'default'));
+  for (const override of [
+    { model: 'primary' },
+    { reasoningEffort: 'high' },
+    { workload: 'routine' as const },
+    { serviceTier: 'fast' },
+  ])
+    assert.throws(() => selectSettings(c, { ...input, ...override }), /included-only-unverified/);
+});
+
+test('Standard respects provider limits, policy, missing evidence and absent one-turn support', async () => {
+  const cases: [unknown, string, boolean?, object?][] = [
+    [creditLimits, 'standard-tier-unavailable', false],
+    [creditLimits, 'standard-disabled', true, { allowLocal: false }],
+    [null, 'standard-usage-unverified'],
+    [{ ...creditLimits, ordinaryUsageAllowed: null }, 'standard-usage-unverified'],
+    [{ ...creditLimits, ordinaryUsageAllowed: false }, 'standard-usage-denied'],
+    [
+      { ...creditLimits, rateLimits: { ...bucket, spendControlReached: null } },
+      'standard-usage-unverified',
+    ],
+    [
+      { ...creditLimits, rateLimits: { ...bucket, spendControlReached: true } },
+      'standard-spend-blocked',
+    ],
+    [
+      {
+        ...creditLimits,
+        rateLimitsByLimitId: { other: { ...bucket, rateLimitReachedType: 'rate_limit_reached' } },
+      },
+      'standard-limit-reached',
+    ],
+  ];
+  for (const [limits, reason, turnField = true, requirements = null] of cases) {
+    const rpc = fixture(limits);
+    const catalog = await readSelection(
+      {
+        request: async (method, p) =>
+          method === 'configRequirements/read' ? { requirements } : rpc.request(method, p),
+      },
+      '.',
+    );
+    const c = selectionPolicy(catalog, turnField);
+    assert.equal(c.canRequestStandard, false);
+    assert.equal(c.standardReason, reason);
+    assert.throws(
+      () => selectSettings(c, { mode: 'new', serviceTier: 'default' }),
+      new RegExp(reason),
+    );
+    assert.throws(() => turnSpeed(c, 'primary', 'default'), new RegExp(reason));
+  }
+});
+
 test('Fast requests use official priority even with unknown cost, without weakening included-only selection', async () => {
   for (const limits of [
     creditLimits,

@@ -2,8 +2,9 @@ import {
   capabilities,
   fastIdentity,
   selectSettings,
+  standardOnly,
   validateFastConsent,
-  FastRequestError,
+  TierRequestError,
   type Workload,
   publicSetting,
 } from '../collector/dot-models.js';
@@ -18,7 +19,7 @@ import type { Store } from './store.js';
 import {
   runSettingsSchema,
   launchBlocker,
-  fastRefusal,
+  tierRefusal,
   retryContext,
   matchesRetryAttempt,
   type ExecutionRecord,
@@ -381,7 +382,7 @@ export class Executions {
     const existing = reserved();
     if (existing) return existing;
     if (meteredUntil !== undefined) {
-      if (!standaloneDotGuard || coordination) throw new FastRequestError('fast-consent-invalid');
+      if (!standaloneDotGuard || coordination) throw new TierRequestError('fast-consent-invalid');
       validateFastConsent(meteredUntil, { ...input, workload });
     }
     this.checkSession(input);
@@ -415,7 +416,7 @@ export class Executions {
       const catalog = await capabilities(
         cwd,
         grant.scope + grant.identity,
-        meteredUntil !== undefined,
+        meteredUntil !== undefined || standardOnly(requested),
       );
       const prior = reserved();
       if (prior) return prior;
@@ -450,9 +451,11 @@ export class Executions {
       ? undefined
       : meteredUntil !== undefined
         ? 'metered-authorized'
-        : input.serviceTier
-          ? 'included-only'
-          : 'inherited';
+        : standardOnly(requested)
+          ? 'ordinary-standard'
+          : input.serviceTier
+            ? 'included-only'
+            : 'inherited';
     const record: ExecutionRecord = {
       id: input.id,
       ...(standaloneDotGuard ? { standaloneDot: true } : {}),
@@ -652,15 +655,20 @@ export class Executions {
           if (reason.success) record.turnMetrics.blocker = reason.data;
           this.save(record);
         }
-        if (record.standaloneDot && record.turnMetrics && input.serviceTier === 'fast') {
-          if (message.type === 'fast-accepted' && record.turnStarted) {
+        if (record.standaloneDot && record.turnMetrics && input.serviceTier) {
+          if (
+            message.type === 'fast-accepted' &&
+            input.serviceTier === 'fast' &&
+            record.turnStarted
+          ) {
             record.turnMetrics.fastAccepted = true;
             this.save(record);
           }
-          if (message.type === 'fast-refused' && 'reason' in message) {
-            const refusal = fastRefusal.safeParse(message.reason);
+          if (message.type === 'tier-refused' && 'reason' in message) {
+            const refusal = tierRefusal.safeParse(message.reason);
             if (refusal.success) {
-              record.turnMetrics.fastRefusal = refusal.data;
+              record.turnMetrics[input.serviceTier === 'fast' ? 'fastRefusal' : 'standardRefusal'] =
+                refusal.data;
               this.save(record);
             }
           }

@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { CatalogRpc, codexEnvironment } from './app-server.js';
 import { configuredRedactor } from './redact.js';
 import { effortSchema } from '../shared/models.js';
-import { fastBlockers, type FastBlocker } from '../shared/execution.js';
+import { tierBlockers, type TierBlocker } from '../shared/execution.js';
 
 export type Workload = 'routine' | 'balanced' | 'complex';
 type Reader = Pick<CatalogRpc, 'request'>;
@@ -19,9 +19,9 @@ type Model = {
   fastTier: 'priority' | null;
 };
 export class SelectionError extends Error {}
-export class FastRequestError extends SelectionError {
-  constructor(readonly code: FastBlocker) {
-    super(code + ': ' + fastBlockers[code] + ' No fallback.');
+export class TierRequestError extends SelectionError {
+  constructor(readonly code: TierBlocker) {
+    super(code + ': ' + tierBlockers[code] + ' No fallback.');
   }
 }
 
@@ -29,24 +29,31 @@ export class FastRequestError extends SelectionError {
 // the MCP capability response. Never store account identifiers in a receipt.
 export const fastIdentity = Symbol('fast identity');
 
-async function fastPolicy(rpc: Reader, threadId?: string): Promise<FastBlocker | null> {
+async function providerPolicy(rpc: Reader) {
   try {
     const { requirements: r } = await rpc.request('configRequirements/read', {});
-    if (r === undefined) return 'fast-policy-unavailable';
+    if (r === undefined) return 'unavailable';
     if (
       r?.allowLocal === false ||
-      r?.featureRequirements?.fast_mode === false ||
       (r?.allowedModelProviders != null && !r.allowedModelProviders.includes('openai')) ||
       (r?.modelProvider != null && r.modelProvider !== 'openai') ||
       (r?.allowedLoginMethods != null && !r.allowedLoginMethods.includes('chatgpt'))
     )
-      return 'fast-disabled';
+      return 'disabled';
     if (
       r?.modelProviders?.openai ||
       r?.modelCatalogJson ||
       (r?.chatgptBaseUrl && !/^https:\/\/chatgpt\.com\/backend-api\/?$/.test(r.chatgptBaseUrl))
     )
-      return 'fast-policy-unavailable';
+      return 'unavailable';
+    return r?.featureRequirements?.fast_mode === false ? 'fast-disabled' : null;
+  } catch {
+    return 'unavailable';
+  }
+}
+
+async function fastPolicy(rpc: Reader, threadId?: string): Promise<TierBlocker | null> {
+  try {
     let cursor: string | null = null;
     for (let i = 0; i < 4; i++) {
       const page = await rpc.request('experimentalFeature/list', { limit: 500, cursor, threadId });
@@ -81,7 +88,7 @@ export function validateFastConsent(
     until <= now ||
     until > now + 600_000
   )
-    throw new FastRequestError('fast-consent-invalid');
+    throw new TierRequestError('fast-consent-invalid');
 }
 
 export function publicSetting(
@@ -252,12 +259,37 @@ export async function readSelection(rpc: Reader, cwd: string, threadId?: string)
             .digest('hex')
         : null;
     const all = [bucket, ...Object.values(extra ?? {})];
-    const requestReason = async (): Promise<FastBlocker | null> => {
+    const provider = await providerPolicy(rpc);
+    // Ordinary usage is provider-authorized independently of whether an
+    // account has credits. Do not infer it from a balance, reset or percentage.
+    const standardReason = (): TierBlocker | null => {
+      if (provider === 'disabled' || config.forced_login_method === 'api')
+        return 'standard-disabled';
+      if (provider === 'unavailable' || config.model_catalog_json)
+        return 'standard-policy-unavailable';
+      if (all.some((b) => b?.spendControlReached === true)) return 'standard-spend-blocked';
+      if (all.some((b) => b?.rateLimitReachedType != null)) return 'standard-limit-reached';
+      if (limits?.ordinaryUsageAllowed === false) return 'standard-usage-denied';
+      if (
+        limits?.ordinaryUsageAllowed !== true ||
+        bucket?.spendControlReached !== false ||
+        bucket.rateLimitReachedType !== null
+      )
+        return 'standard-usage-unverified';
+      return null;
+    };
+    const requestReason = async (): Promise<TierBlocker | null> => {
       if (!models.some((m) => m.fastTier)) return 'fast-tier-unavailable';
       if (!identity) return 'fast-identity-unverified';
-      if (config.features?.fast_mode === false || config.forced_login_method === 'api')
+      if (
+        provider === 'disabled' ||
+        provider === 'fast-disabled' ||
+        config.features?.fast_mode === false ||
+        config.forced_login_method === 'api'
+      )
         return 'fast-disabled';
       if (
+        provider === 'unavailable' ||
         config.model_catalog_json ||
         !bucket ||
         typeof bucket !== 'object' ||
@@ -282,6 +314,7 @@ export async function readSelection(rpc: Reader, cwd: string, threadId?: string)
       included,
       more,
       fastIncluded,
+      standardReason: standardReason(),
       fastRequestReason,
       [fastIdentity]: identity,
     };
@@ -307,9 +340,12 @@ export function selectionPolicy(
           ? 'fast-included-only-unverified'
           : null);
   const fastRequestReason = standard ? catalog.fastRequestReason : 'fast-tier-unavailable';
+  const standardReason = standard ? catalog.standardReason : 'standard-tier-unavailable';
   return {
     ...catalog,
     serviceTierForTurn: standard,
+    standardReason,
+    canRequestStandard: standardReason === null,
     canSelect: !reason,
     reason,
     canSelectFast: !fastReason,
@@ -333,6 +369,8 @@ async function discover(cwd: string) {
       models: [] as Model[],
       defaults: null,
       status: 'unknown',
+      standardReason: 'standard-policy-unavailable' as const,
+      canRequestStandard: false,
       canSelect: false,
       canSelectFast: false,
       canRequestFast: false,
@@ -362,6 +400,22 @@ export function capabilities(cwd: string, scope: string, fresh = false) {
 }
 
 type Discovery = Awaited<ReturnType<typeof discover>>;
+export function standardOnly(input: {
+  serviceTier?: string;
+  model?: string;
+  reasoningEffort?: string;
+  workload?: string;
+}) {
+  return (
+    input.serviceTier === 'default' && !input.model && !input.reasoningEffort && !input.workload
+  );
+}
+
+function requireStandard(catalog: Partial<Discovery>) {
+  if (catalog.canRequestStandard !== true || catalog.standardReason !== null)
+    throw new TierRequestError(catalog.standardReason ?? 'standard-policy-unavailable');
+}
+
 export function selectSettings(
   catalog: Pick<Discovery, 'models' | 'defaults' | 'canSelect' | 'reason'> & Partial<Discovery>,
   input: {
@@ -380,8 +434,12 @@ export function selectSettings(
       catalog.canRequestFast !== true ||
       !catalog[fastIdentity]
     )
-      throw new FastRequestError(catalog.fastRequestReason ?? 'fast-policy-unavailable');
+      throw new TierRequestError(catalog.fastRequestReason ?? 'fast-policy-unavailable');
     return { serviceTier: 'fast' as const };
+  }
+  if (standardOnly(input)) {
+    requireStandard(catalog);
+    return { serviceTier: 'default' as const };
   }
   if (!catalog.canSelect)
     throw new SelectionError(
@@ -432,13 +490,14 @@ export function turnSpeed(
   meteredUntil?: number,
 ) {
   if (meteredUntil !== undefined) {
-    if (tier !== 'fast') throw new FastRequestError('fast-consent-invalid');
+    if (tier !== 'fast') throw new TierRequestError('fast-consent-invalid');
     selectSettings(catalog, { mode: 'resume', serviceTier: tier, meteredUntil });
     const entry = catalog.models.find((m) => m.model === model);
-    if (entry?.fastTier !== 'priority') throw new FastRequestError('fast-tier-unavailable');
+    if (entry?.fastTier !== 'priority') throw new TierRequestError('fast-tier-unavailable');
     return entry.fastTier;
   }
-  if (!catalog.canSelect) throw new SelectionError('Included-only selection unavailable.');
+  if (tier === 'default') requireStandard(catalog);
+  else if (!catalog.canSelect) throw new SelectionError('Included-only selection unavailable.');
   const entry = catalog.models.find((m) => m.model === model);
   if (!entry) throw new SelectionError('Current model unavailable.');
   if (tier === 'default') return 'default';

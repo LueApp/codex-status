@@ -48,7 +48,14 @@ export const executionSchema = z
     message: 'New tasks require a directory. Only a resume accepts a native session ID.',
   });
 export type ExecutionRequest = z.infer<typeof executionSchema>;
-export const fastBlockers = {
+export const tierBlockers = {
+  'standard-tier-unavailable': 'The CLI lacks a one-turn Standard override.',
+  'standard-disabled': 'Local ChatGPT use is disabled by provider policy.',
+  'standard-policy-unavailable': 'Cannot verify the Standard provider or policy.',
+  'standard-usage-denied': 'The provider does not allow ordinary usage.',
+  'standard-usage-unverified': 'Ordinary usage or spend-control status is unavailable.',
+  'standard-spend-blocked': 'The provider reports a reached spending control.',
+  'standard-limit-reached': 'The provider reports a usage limit.',
   'fast-consent-invalid':
     'Fast requires scoped user intent and a current expiry within ten minutes. Leave thread settings unchanged.',
   'fast-identity-unverified': 'The signed-in provider identity is missing or changed.',
@@ -58,11 +65,11 @@ export const fastBlockers = {
   'fast-limit-reached': 'The provider reports a usage limit. Do not retry at another tier.',
   'fast-tier-unavailable': 'No supported one-turn priority tier for this model.',
 } as const;
-export const fastRefusal = z.enum(['request-rejected', 'access-denied', 'limit-reached']);
-export type FastRefusal = z.infer<typeof fastRefusal>;
-export type FastBlocker = keyof typeof fastBlockers;
+export const tierRefusal = z.enum(['request-rejected', 'access-denied', 'limit-reached']);
+export type TierRefusal = z.infer<typeof tierRefusal>;
+export type TierBlocker = keyof typeof tierBlockers;
 export const launchBlocker = z.enum([
-  ...(Object.keys(fastBlockers) as FastBlocker[]),
+  ...(Object.keys(tierBlockers) as TierBlocker[]),
   'nonstandard-inherited-speed',
   'selection-unverified',
   'fast-unverified',
@@ -86,9 +93,15 @@ export interface ExecutionRecord {
   completionObserved?: boolean;
   turnMetrics?: {
     // Non-authorizing audit label only. No consent or expiry in saved settings.
-    fastRefusal?: FastRefusal;
+    fastRefusal?: TierRefusal;
+    standardRefusal?: TierRefusal;
     fastAccepted?: true;
-    billingPolicy?: 'metered-authorized' | 'existing-credits-only' | 'included-only' | 'inherited';
+    billingPolicy?:
+      | 'metered-authorized'
+      | 'existing-credits-only'
+      | 'included-only'
+      | 'inherited'
+      | 'ordinary-standard';
     requested: {
       model?: string;
       reasoningEffort?: string;

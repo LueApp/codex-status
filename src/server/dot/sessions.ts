@@ -14,8 +14,8 @@ import {
 import {
   executionSchema,
   launchBlocker,
-  fastRefusal,
-  fastBlockers,
+  tierRefusal,
+  tierBlockers,
   type LaunchBlocker,
   type ExecutionRecord,
 } from '../../shared/execution.js';
@@ -144,7 +144,7 @@ const taskLabel = /^(?:[a-z0-9]+(?:[-_][a-z0-9]+){2,}|[A-Z0-9]+(?:[-_][A-Z0-9]+)
 
 // Project only fixed public guidance, never the native error or diagnostic text.
 const withheldMessages: Record<LaunchBlocker, string> = {
-  ...fastBlockers,
+  ...tierBlockers,
   'nonstandard-inherited-speed':
     'Nonstandard inherited speed. With explicit approval set Standard on this thread in the native desktop app and verify it before requesting a new turn. Do not retry automatically.',
   'selection-unverified':
@@ -162,14 +162,17 @@ const withheldMessages: Record<LaunchBlocker, string> = {
     'The native thread is active. Wait for it to finish before requesting another turn.',
 };
 function launchIssue(record: ExecutionRecord) {
-  const refusal = fastRefusal.safeParse(record.turnMetrics?.fastRefusal);
+  const standard = record.turnMetrics?.standardRefusal;
+  const refusal = tierRefusal.safeParse(standard ?? record.turnMetrics?.fastRefusal);
   if (refusal.success)
     return {
-      code: 'fast-' + refusal.data,
+      code: (standard ? 'standard-' : 'fast-') + refusal.data,
       message:
         (record.turnStarted ? 'Turn started. ' : '') +
         {
-          'request-rejected': 'App Server rejected the Fast turn request.',
+          'request-rejected': standard
+            ? 'App Server rejected the Standard turn request.'
+            : 'App Server rejected the Fast turn request.',
           'access-denied': 'The provider denied access or rejected the request.',
           'limit-reached': 'The provider reported a usage or spend limit.',
         }[refusal.data] +
@@ -442,12 +445,10 @@ export async function laptopSession(
       modelScope: 'thread',
       effortScope: 'thread',
       speedScope: 'turn',
-      serviceTiers:
-        catalog.canSelectFast || catalog.canRequestFast
-          ? ['default', 'fast']
-          : catalog.serviceTierForTurn
-            ? ['default']
-            : [],
+      serviceTiers: [
+        ...(catalog.canRequestStandard ? ['default'] : []),
+        ...(catalog.canSelectFast || catalog.canRequestFast ? ['fast'] : []),
+      ],
     };
   }
   if (input.op === 'list_sessions') {

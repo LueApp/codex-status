@@ -2296,7 +2296,7 @@ test('Dot standalone Fast is explicit and turn-only, with scoped withholding, sa
     const standard = await resume('standard', { serviceTier: 'default' });
     assert.equal(standard.settings.thread.serviceTier, 'priority');
     assert.equal(standard.settings.serviceTierForTurn, 'default');
-    assert.equal(standard.settings.billingPolicy, 'included-only');
+    assert.equal(standard.settings.billingPolicy, 'ordinary-standard');
     assert.equal(standard.settings.admittedSpeed, 'default');
     assert.equal((await resume('still-held')).launchIssue.code, 'nonstandard-inherited-speed');
     assert.equal(calls('turn/start').length, 4);
@@ -2430,9 +2430,9 @@ test('Dot standalone Fast submits authorized metered priority once, respects lat
     }
     assert.equal(turns().length, 2);
     for (const [key, prompt, code, started] of [
-      ['denied', 'FAST_REFUSE', 'fast-request-rejected', false],
-      ['limited', 'FAST_LIMIT', 'fast-limit-reached', true],
-      ['disabled', 'FAST_DENY', 'fast-access-denied', true],
+      ['denied', 'TIER_REFUSE', 'fast-request-rejected', false],
+      ['limited', 'TIER_LIMIT', 'fast-limit-reached', true],
+      ['disabled', 'TIER_DENY', 'fast-access-denied', true],
       ['lost', 'FAST_DISCONNECT', 'launch-unconfirmed', false],
     ] as const) {
       const r = await resume(key, prompt);
@@ -2511,7 +2511,8 @@ test('Dot standalone blocked selection withholds inherited Fast and recovers aft
       /fast-consent-invalid/,
     );
     for (const opts of [
-      { serviceTier: 'default' },
+      { serviceTier: 'default', model: 'fixture-model' },
+      { serviceTier: 'default', workload: 'routine' },
       { serviceTier: 'fast', fastIntent: 'user-requested' },
     ]) {
       const denied = await call('start_session', {
@@ -2566,6 +2567,67 @@ test('Dot standalone blocked selection withholds inherited Fast and recovers aft
       .filter((c) => c.method === 'turn/start');
     assert.equal(turns.length, 2);
     assert.ok(turns.every((c) => !c.params.serviceTier && !c.params.serviceTierForTurn));
+    const request = {
+      target,
+      session,
+      key: 'standard-only',
+      prompt: 'check',
+      serviceTier: 'default',
+    };
+    const receipt = await call('resume_session', request);
+    assert.ok(receipt.turn, JSON.stringify(receipt));
+    const standard = await finish(request.key);
+    assert.ok(standard.turnStarted);
+    assert.equal(standard.settings.serviceTierForTurn, 'default');
+    assert.equal(standard.settings.billingPolicy, 'ordinary-standard');
+    assert.equal(standard.settings.observedBilling, null);
+    assert.deepEqual(standard.settings.inherited, ['model', 'reasoningEffort']);
+    assert.equal((await call('resume_session', request)).turn, receipt.turn);
+    assert.equal(caps.canRequestStandard, true);
+    assert.equal(caps.standardReason, null);
+    const submitted = () =>
+      log()
+        .slice(before)
+        .filter((c) => c.method === 'turn/start');
+    assert.equal(submitted().length, 3);
+    const wire = submitted()[2].params;
+    assert.equal(wire.serviceTierForTurn, 'default');
+    for (const field of ['model', 'effort', 'serviceTier']) assert.equal(wire[field], undefined);
+    // The discovery cache still allows Standard. Both fresh checks must veto it.
+    const deny = join(f.dir, 'deny-ordinary');
+    writeFileSync(deny, '');
+    const denied = await call('start_session', {
+      target,
+      key: 'denied-ordinary',
+      prompt: 'check',
+      serviceTier: 'default',
+    });
+    assert.match(denied.error.message, /not started.*standard-usage-denied/);
+    rmSync(deny);
+    const block = join(checkout, 'block-spend');
+    writeFileSync(block, '');
+    await call('resume_session', { ...request, key: 'late-block' });
+    const late = await finish('late-block');
+    assert.equal(late.turnStarted, false);
+    assert.equal(late.launchIssue.code, 'standard-spend-blocked');
+    assert.equal(submitted().length, 3);
+    rmSync(block);
+    for (const [prompt, reason, started] of [
+      ['TIER_REFUSE', 'standard-request-rejected', false],
+      ['TIER_DENY', 'standard-access-denied', true],
+      ['TIER_LIMIT', 'standard-limit-reached', true],
+    ] as const) {
+      const count = submitted().length;
+      await call('resume_session', { ...request, key: reason, prompt });
+      const rejected = await finish(reason);
+      assert.equal(rejected.turnStarted, started);
+      assert.equal(rejected.launchIssue.code, reason);
+      assert.equal(rejected.settings.admittedSpeed, null);
+      assert.equal(rejected.settings.observedBilling, null);
+      assert.ok(!JSON.stringify(rejected).includes('fixture-private'));
+      assert.equal(submitted().length, count + 1);
+      assert.equal(submitted().at(-1).params.serviceTierForTurn, 'default');
+    }
   } finally {
     await bridge?.close();
     await f.close();
