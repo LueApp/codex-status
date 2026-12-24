@@ -4088,6 +4088,8 @@ test('Dot submits one private brief through MCP, reviewed by A with one slot, a 
         'resume_session',
         'get_session_status',
         'answer_session_question',
+        'stop_session',
+        'mark_session_done',
       ],
     );
     assert.equal(tools[3].annotations.readOnlyHint, false);

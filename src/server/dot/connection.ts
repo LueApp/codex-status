@@ -22,6 +22,7 @@ export type Paths = z.infer<typeof files>;
 export function localCall(port: number, key: string) {
   return async (input: DotInput) => {
     const launch = input.op === 'start_session' || input.op === 'resume_session';
+    const action = input.op === 'stop_session' || input.op === 'mark_session_done';
     const discovering =
       input.op === 'get_session_capabilities' ||
       (launch && (input.model || input.reasoningEffort || input.workload || input.serviceTier));
@@ -32,7 +33,9 @@ export function localCall(port: number, key: string) {
           ? 'Launch unconfirmed. Check get_session_status with the original target and key. Never start a replacement.'
           : input.op === 'submit'
             ? 'Submission unconfirmed. Check get_project_request with the original key. Find recent keys in get_project_status. Do not submit again.'
-            : fallback,
+            : action
+              ? 'Action unconfirmed. Check list_sessions for the same turn. Retry only with identical arguments.'
+              : fallback,
       );
     let response: Response;
     try {
@@ -67,6 +70,18 @@ export function localCall(port: number, key: string) {
     const receipt = await response.json().catch(() => null);
     if (
       !receipt ||
+      (action &&
+        (receipt.task !== input.task ||
+          receipt.expectedSeq !== input.expectedSeq ||
+          receipt.requestId !== input.requestId ||
+          (input.op === 'mark_session_done'
+            ? receipt.outcome !== 'done' ||
+              receipt.status !== 'completed' ||
+              receipt.seq !== input.expectedSeq + 1
+            : receipt.outcome === 'accepted'
+              ? receipt.state !== 'running'
+              : receipt.outcome !== 'already-terminal' ||
+                !['ended', 'failed', 'stopped'].includes(receipt.state)))) ||
       (input.op === 'submit' && (receipt.key !== input.key || receipt.project !== input.project)) ||
       (launch &&
         (receipt.target !== input.target ||

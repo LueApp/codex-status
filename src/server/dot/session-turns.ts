@@ -14,6 +14,9 @@ export function setupSessionTurns(db: DatabaseSync) {
       execution TEXT, decision TEXT, fingerprint TEXT NOT NULL, answeredAt INTEGER NOT NULL,
       PRIMARY KEY(execution,decision)
     );
+    CREATE TABLE IF NOT EXISTS dot_session_actions(
+      request TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, stopping TEXT UNIQUE, receipt TEXT
+    );
     CREATE TABLE IF NOT EXISTS dot_session_events(
       seq INTEGER PRIMARY KEY AUTOINCREMENT, execution TEXT NOT NULL, kind TEXT NOT NULL, at TEXT NOT NULL
     );

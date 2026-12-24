@@ -13,6 +13,7 @@ import {
 } from '../../shared/coordination.js';
 import {
   executionSchema,
+  runSettingsSchema,
   launchBlocker,
   tierRefusal,
   tierBlockers,
@@ -35,7 +36,14 @@ import { policyScope } from './assignments.js';
 import { browseFolders, folderPolicy, identity, selectFolder } from './folders.js';
 import { sharesDescriptions } from './discovery-policy.js';
 import { descriptions, searchText, visibleTitle } from './session-descriptions.js';
-import { digest, DotError, privatePath, type Grant, type SessionInput } from './binding.js';
+import {
+  digest,
+  DotError,
+  privatePath,
+  type Grant,
+  type SessionAction,
+  type SessionInput,
+} from './binding.js';
 
 // The tunnel identifies the caller. A separate, local opt-in identifies the
 // checkout. Neither enrollment nor an automatic assignment policy enables it.
@@ -259,6 +267,9 @@ function* candidates(db: DatabaseSync, collector: string, machine: string, targe
        coalesce(json_extract(e.json,'$.createdAt'),''),
        coalesce(json_extract(task.json,'$.activityAt'),'')) AS updated,
        task.id AS taskId, json_extract(task.json,'$.status') AS taskStatus,
+       json_extract(task.json,'$.lastSeq') AS seq,
+       json_extract(task.json,'$.runStartedAt') AS runStart,
+       d.execution, CASE WHEN d.execution IS NOT NULL AND task.id IS NOT NULL THEN e.json END AS run,
        d.execution IS NOT NULL AS viaDot,
        NOT coalesce(l.mixed,0) AND (d.execution IS NULL OR
          (d.scope=$scope AND d.target=$target AND d.identity=$identity)) AS canDerive,
@@ -299,13 +310,54 @@ function* candidates(db: DatabaseSync, collector: string, machine: string, targe
     state,
     taskId,
     taskStatus,
+    seq,
+    runStart,
+    execution,
+    run,
     viaDot,
     canDerive,
   } of rows) {
     if (typeof thread !== 'string' || !z.uuid().safeParse(thread).success) continue;
+    const session = sessionRef(target, thread);
+    const record: ExecutionRecord | undefined =
+      canDerive === 1 && typeof run === 'string' ? JSON.parse(run) : undefined;
+    const settings = record && runSettingsSchema.safeParse(record.runSettings).data;
+    const permission = settings?.bypass ? 'full-access' : settings?.sandbox;
+    // A session or card may outlive many turns. Only expose the latest turn
+    // reserved by this grant, within the current checkout's permission ceiling.
+    const bound =
+      record?.standaloneDot === true &&
+      record.id === execution &&
+      record.taskId === taskId &&
+      record.turnStarted === true &&
+      permission &&
+      sessionPermission.options.indexOf(permission) <=
+        sessionPermission.options.indexOf(target.maximum) &&
+      typeof taskId === 'string' &&
+      typeof runStart === 'string' &&
+      runStart >= record.createdAt &&
+      typeof seq === 'number' &&
+      Number.isSafeInteger(seq) &&
+      seq > 0
+        ? {
+            record,
+            taskId,
+            ref: {
+              task:
+                'task-' +
+                digest(
+                  JSON.stringify([session, collector, machine, execution, taskId, runStart]),
+                ).slice(0, 32),
+              turn: turnRef(record.id),
+              expectedSeq: seq,
+              stopRequested: record.stopRequested === true || undefined,
+            },
+          }
+        : undefined;
     yield {
       thread,
-      session: sessionRef(target, thread),
+      session,
+      bound,
       updatedAt: updated,
       name,
       created,
@@ -316,6 +368,20 @@ function* candidates(db: DatabaseSync, collector: string, machine: string, targe
       taskId: typeof taskId === 'string' ? taskId : null,
     };
   }
+}
+
+export function resolveSessionTask(
+  db: DatabaseSync,
+  { spoolPath, collectorId, machine, enabled }: Executions['config'],
+  grant: Grant,
+  input: SessionAction,
+) {
+  const [target] = sessionTargets(spoolPath, grant, input.target);
+  if (!enabled || !target) throw new DotError('Session target unavailable.', 403);
+  for (const { bound, thread } of candidates(db, collectorId, machine, target)) {
+    if (bound?.ref.task === input.task) return { ...bound, thread };
+  }
+  throw new DotError('Task unavailable. Refresh list_sessions on the original target.', 403);
 }
 
 const executionState = z.enum(['starting', 'running', 'ended', 'failed', 'stopped', 'unknown']);
@@ -373,6 +439,7 @@ export async function sessionPage(
     }
     sessions.push({
       session: row.session,
+      ...row.bound?.ref,
       updatedAt: row.updatedAt,
       ...info,
       createdAt: timestamp.safeParse(row.created).data,
@@ -386,7 +453,7 @@ export async function sessionPage(
 export async function laptopSession(
   db: DatabaseSync,
   runs: Executions,
-  input: SessionInput,
+  input: Exclude<SessionInput, SessionAction>,
   authorize: () => Grant,
 ) {
   const b = authorize();

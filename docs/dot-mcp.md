@@ -96,6 +96,12 @@ To continue by a known task key, ask Dot to use the saved session.
 | `resume_session` | Supply the same fields with a fresh key and the exact `session` reference from a status or list response. Busy sessions and changed directories can prevent launch. |
 | `get_session_status` | Supply the original `target` and `key`. A reservation can be `starting` before a turn begins. Check `turnStarted`, `state`, `needsInput`, `question`, `result`, `usage` and `exitCode`. To continue a long reply, copy `result.nextOffset` into the next call’s `resultOffset`. |
 | `answer_session_question` | Send the original `target` and `key`, the live `decision` and one entry in `answers` per field, in order. Each entry uses a zero-based `option` or `text` where `allowText` is true. Set `respondent` to `dot` for a routine decision or `user` for the user’s direct reply. |
+| `stop_session` | On explicit request, send `target`, `task`, `expectedSeq` and a fresh UUID `requestId`. An `accepted` receipt confirms the Stop request. Check the same `turn` in `list_sessions` for the observed state. Only `stopped` confirms a stop. An `already-terminal` receipt reports the existing outcome. |
+| `mark_session_done` | On explicit request, use the same four fields with a new request UUID. Requires an observed `ended` turn with exit code 0, task status `review` and no pending input. Done keeps the workspace and task history. Stopped tasks remain available for local review. |
+
+For either action, copy the opaque `task` and `expectedSeq` from one current `list_sessions` row in the exact target. Match `turn` to the intended run. The reference covers only the latest standalone Dot turn on the original machine under the current private reviewed grant and target permissions. If the reference is missing or the sequence changed, refresh the list and verify the selection. After uncertain delivery, retry only the identical request. A replay returns the original receipt. Use the list for current state.
+
+After installing the 0.50.0 service and its updated Dot bridge, refresh the existing private Codex Status connection in **Plugins** and check that both tools appear. Keep the same tunnel and grant.
 
 Choose a short task key such as `review-1`. Keys can contain up to 64 letters, digits, dots, underscores or hyphens and must start with a letter or digit. Limit prompts to 4,000 characters and omit credentials. If the service explicitly rejects the request key before launch, choose a short descriptive label. If it flags the prompt, remove sensitive values from the prompt.
 

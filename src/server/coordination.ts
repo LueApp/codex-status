@@ -4,6 +4,7 @@ import { nativeWriterBusy, writerWait } from './native-writer.js';
 import { LiveQuestions } from './dot/live-questions.js';
 import { DotInbox } from './dot/inbox.js';
 import { laptopSession } from './dot/sessions.js';
+import { sessionAction } from './dot/session-actions.js';
 import { DotError, type DotInput } from './dot/binding.js';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, renameSync } from 'node:fs';
@@ -1217,6 +1218,12 @@ export class Coordination {
     return this.questions.dashboardAnswer(id, submission);
   }
   dotRequest(token: string, input: DotInput) {
+    if (input.op === 'stop_session' || input.op === 'mark_session_done') {
+      const grant = this.dot.authorize(token, input.project);
+      if (grant.mode !== 'review' || this.group(grant.group)?.paused !== 0)
+        throw new DotError('An active, unpaused reviewed connection is required.', 403);
+      return sessionAction(this.store, this.runs, grant, input, (thread) => this.localRun(thread));
+    }
     if (
       input.op === 'start_session' ||
       input.op === 'resume_session' ||

@@ -400,6 +400,7 @@ export class Spool {
     return row
       ? {
           task: String(row.id),
+          seq: Number(row.seq),
           uncertain: this.db.prepare('SELECT task FROM uncertain_runs WHERE task=?').get(row.id)
             ? 'spool:' + row.id
             : undefined,

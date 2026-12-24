@@ -38,6 +38,12 @@ const brief = z
 // form accepts a caller-supplied cwd, sandbox flag or project binding.
 const sessionTarget = z.union([profileRef, z.string().regex(/^@[a-f0-9]{32}\/.{1,4000}$/u)]);
 const sessionRef = { target: sessionTarget, key: profileRef };
+const taskAction = z.strictObject({
+  target: sessionTarget,
+  task: z.string().regex(/^task-[a-f0-9]{32}$/),
+  expectedSeq: z.int().positive(),
+  requestId: z.uuid().toLowerCase(),
+});
 const turn = {
   ...sessionRef,
   prompt: brief,
@@ -122,6 +128,8 @@ export const sessionArgs = {
     answers: decisionAnswers,
     respondent: dotRespondent.optional(),
   }),
+  stop_session: taskAction,
+  mark_session_done: taskAction,
 };
 export const sessionInput = z.discriminatedUnion('op', [
   sessionArgs.list_session_targets.extend({
@@ -147,8 +155,11 @@ export const sessionInput = z.discriminatedUnion('op', [
     op: z.literal('get_session_status'),
     project: profileRef,
   }),
+  sessionArgs.stop_session.extend({ op: z.literal('stop_session'), project: profileRef }),
+  sessionArgs.mark_session_done.extend({ op: z.literal('mark_session_done'), project: profileRef }),
 ]);
 export type SessionInput = z.infer<typeof sessionInput>;
+export type SessionAction = Extract<SessionInput, { op: 'stop_session' | 'mark_session_done' }>;
 export const dotInput = z.discriminatedUnion('op', [
   ...sessionInput.options,
   z.strictObject({
