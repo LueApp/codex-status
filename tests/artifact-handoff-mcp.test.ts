@@ -4,8 +4,12 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   chmodSync,
   closeSync,
+  constants,
   existsSync,
+  fstatSync,
+  lstatSync,
   openSync,
+  realpathSync,
   writeSync,
   symlinkSync,
   linkSync,
@@ -19,15 +23,23 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { matchReviewed } from '../scripts/artifact-handoff/library.js';
 import { ActiveSessionRpc, CatalogRpc } from '../src/collector/app-server.js';
 import { Spool } from '../src/collector/spool.js';
 import { buildApp } from '../src/server/app.js';
 import { createAuth } from '../src/server/auth.js';
-import { activeGrant, digest, resolveTarget, type Grant } from '../src/server/dot/binding.js';
+import {
+  activeGrant,
+  digest,
+  privatePath,
+  resolveTarget,
+  type Grant,
+} from '../src/server/dot/binding.js';
 import { artifactFile, enableArtifacts } from '../src/server/dot/artifact-policy.js';
 import { localCall } from '../src/server/dot/connection.js';
 import { Events } from '../src/server/dot/events.js';
@@ -35,6 +47,7 @@ import { sessionList } from '../src/server/dot/permissions.js';
 import { adapter } from '../src/server/dot/server.js';
 import { StatusSource } from '../src/server/dot/status.js';
 import { reviewTask } from '../src/server/task-review.js';
+import { attachmentReceipt } from '../src/shared/artifact-handoff.js';
 
 const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 const key = () => randomBytes(32).toString('base64url');
@@ -102,9 +115,15 @@ async function fixture(
   t: TestContext,
   enabled = true,
   attachmentOnly = false,
-  options: { native?: boolean; adjacent?: boolean; runOnly?: boolean } = {},
+  options: {
+    native?: boolean;
+    adjacent?: boolean;
+    runOnly?: boolean;
+    library?: { root: string; receipt: typeof metadata };
+  } = {},
 ) {
-  const root = mkdtempSync(join(tmpdir(), 'project-handoff-'));
+  const reviewed = options.library?.receipt ?? metadata;
+  const root = mkdtempSync(join(options.library?.root ?? tmpdir(), 'project-handoff-'));
   const runtime = join(root, 'runtime'),
     workspace = join(root, 'recipient'),
     lead = join(root, 'producer');
@@ -141,7 +160,7 @@ async function fixture(
     for (const fn of close.reverse()) await fn();
     spool.close();
     await app.close();
-    rmSync(root, { recursive: true, force: true });
+    if (!options.library) rmSync(root, { recursive: true, force: true });
   });
   const coordinator = options.native ? await nativeThread(lead) : randomUUID();
   const worker = options.native ? await nativeThread(workspace) : randomUUID();
@@ -230,7 +249,7 @@ async function fixture(
     const report = spool.enqueue(taskId, {
       kind: 'report',
       stage: 'Artifact handoff v1',
-      text: JSON.stringify({ ...metadata, transferId: randomUUID() }),
+      text: JSON.stringify({ ...reviewed, transferId: randomUUID() }),
     });
     const terminal = options.adjacent
       ? []
@@ -260,7 +279,7 @@ async function fixture(
       reportSeq: report.seq,
       reviewId: done.id,
       reviewSeq: done.seq,
-      sourceRevision: metadata.sourceRevision,
+      sourceRevision: reviewed.sourceRevision,
     };
   }
   const source = attachmentOnly ? undefined : reportSource();
@@ -397,7 +416,11 @@ async function fixture(
     assert.equal((await call(propose, request)).state, 'pending');
     const ref = { group, project, retryId: request.retryId };
     const inspected = (await reviewAttachment({ ...ref, action: 'inspect' })).json();
-    assert.deepEqual(inspected.receipt, metadata);
+    assert.deepEqual(inspected.receipt, reviewed);
+    assert.deepEqual(inspected.source, request.source);
+    assert.equal(inspected.session, request.session);
+    assert.equal(inspected.version, request.version);
+    assert.equal(inspected.workspace, workspace);
     assert.equal(
       (
         await reviewAttachment({ ...ref, action: 'approve', fingerprint: inspected.fingerprint })
@@ -988,6 +1011,104 @@ test('expired stages are pruned on reopen without following links or deleting un
   assert.deepEqual(readFileSync(other), bytes);
   await f.denied();
 });
+
+// One fresh native home per reviewed B1. Dot supplies the test checksum
+// independently and materializes incoming. No attachment selector or input path.
+if (process.env.CODEX_STATUS_LIBRARY_B1 === '1') {
+  test('official Library B1', { timeout: 230_000 }, async (t) => {
+    const root = process.env.CODEX_STATUS_LIBRARY_ROOT;
+    assert.ok(
+      root &&
+        dirname(root) === process.cwd() &&
+        root.startsWith(process.cwd() + '/.handoff-check.'),
+    );
+    assert.ok(realpathSync(root) === root && process.env.HOME === root && tmpdir() === root);
+    assert.ok(process.env.CODEX_HOME === join(root, 'codex') && process.umask() === 0o077);
+    privatePath(root, true);
+    const path = join(root, 'b1.json');
+    privatePath(path);
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    let receipt: typeof metadata;
+    try {
+      const stat = fstatSync(fd);
+      assert.ok(stat.isFile() && stat.size <= 4096);
+      const item = attachmentReceipt.parse(JSON.parse(readFileSync(fd, 'utf8')));
+      assert.ok(item.version === 0 && item.artifactId !== item.fileId);
+      assert.ok(item.sha256 === process.env.CODEX_STATUS_LIBRARY_B1_SHA256);
+      receipt = { ...item, sourceRevision: metadata.sourceRevision };
+    } catch {
+      throw Error('Expected one private pinned B1 Library receipt.');
+    } finally {
+      closeSync(fd);
+    }
+    mkdirSync(process.env.CODEX_HOME, { mode: 0o700 }); // Refuse any existing profile.
+    const f = await fixture(t, true, false, { native: true, library: { root, receipt } });
+    assert.equal(f.body.source?.kind, 'reviewed-report');
+    await f.approve(f.body);
+    const started = await f.call(begin, f.body);
+    const { retryId } = f.retry;
+    const { stagePath, destination } = started;
+    const reference = { retryId, receipt, destination };
+    assert.deepEqual(started, { ...reference, state: 'awaiting', stagePath });
+    const recipient = join(f.workspace, destination);
+    assert.equal(dirname(recipient), f.workspace);
+    assert.equal(dirname(dirname(stagePath)), join(dirname(f.workspace), 'runtime'));
+    privatePath(dirname(stagePath), true);
+    assert.equal(lstatSync(stagePath, { throwIfNoEntry: false }), undefined);
+    assert.equal(lstatSync(recipient, { throwIfNoEntry: false }), undefined);
+    process.stdout.write(
+      JSON.stringify({ retryId, receipt, stagePath, destination: recipient }) + '\n',
+    );
+
+    const deadline = performance.now() + 180_000;
+    for (;;) {
+      if (performance.now() >= deadline) throw Error('Timed out waiting for Dot.');
+      const file = lstatSync(stagePath, { throwIfNoEntry: false });
+      if (file) {
+        assert.ok(file.isFile() && file.nlink === 1 && file.size <= receipt.size);
+        if (file.size === receipt.size) break;
+      }
+      await delay(250);
+    }
+    await f.restart();
+    assert.deepEqual(await f.call(status, f.retry), { ...reference, state: 'staged' });
+    // Finalize verifies the staged size and SHA-256 before no-replace publication.
+    assert.deepEqual(await f.call(finalize, f.retry), { ...reference, reconciled: false });
+    const original = lstatSync(recipient, { bigint: true });
+    assert.deepEqual(await f.call(status, f.retry), { ...reference, state: 'published' });
+    assert.deepEqual(await f.call(finalize, f.retry), { ...reference, reconciled: true });
+    const published = await open(
+      recipient,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      const stat = await published.stat({ bigint: true });
+      assert.ok(stat.isFile() && stat.nlink === 1n && stat.size === BigInt(receipt.size));
+      assert.ok(
+        stat.ino === original.ino && stat.dev === original.dev && stat.ctimeNs === original.ctimeNs,
+      );
+      const hash = createHash('sha256');
+      for await (const chunk of published.createReadStream({ end: receipt.size }))
+        hash.update(chunk);
+      const sha256 = hash.digest('hex');
+      assert.equal(sha256, receipt.sha256);
+      writeFileSync(
+        join(dirname(f.workspace), 'evidence.json'),
+        JSON.stringify({
+          retryId,
+          receipt,
+          destination: recipient,
+          size: Number(stat.size),
+          sha256,
+          reconciled: true,
+        }),
+        { flag: 'wx', mode: 0o600 },
+      );
+    } finally {
+      await published.close();
+    }
+  });
+}
 
 if (process.env.CODEX_STATUS_ARTIFACT_NATIVE === '1') {
   test('fresh native threads enroll through CatalogRpc and accept a synthetic proposal', async (t) => {
