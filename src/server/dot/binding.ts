@@ -1,3 +1,4 @@
+import { artifactInput } from '../../shared/artifact-handoff.js';
 import { decisionRef, decisionAnswers } from '../../shared/questions.js';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
@@ -162,6 +163,7 @@ export type SessionInput = z.infer<typeof sessionInput>;
 export type SessionAction = Extract<SessionInput, { op: 'stop_session' | 'mark_session_done' }>;
 export const dotInput = z.discriminatedUnion('op', [
   ...sessionInput.options,
+  ...artifactInput.options,
   z.strictObject({
     op: z.literal('permission'),
     project: profileRef,

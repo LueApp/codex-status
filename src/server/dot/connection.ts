@@ -1,3 +1,4 @@
+import { attachmentReceipt } from '../../shared/artifact-handoff.js';
 import type { Post } from './webhook.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomBytes } from 'node:crypto';
@@ -19,6 +20,35 @@ export const files = z.strictObject({
 });
 export type Paths = z.infer<typeof files>;
 
+const artifactResult = z.strictObject({
+  retryId: z.uuid(),
+  destination: z.string().regex(/^[a-f0-9-]{36}\.artifact$/),
+  receipt: attachmentReceipt.extend({
+    sourceRevision: z
+      .string()
+      .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
+      .optional(),
+  }),
+});
+const artifactReplies = {
+  propose_attachment_handoff: z.strictObject({
+    retryId: z.uuid(),
+    state: z.enum(['pending', 'approved', 'rejected', 'revoked']),
+    expiresAt: z.iso.datetime(),
+  }),
+  begin_artifact_handoff: z.union([
+    artifactResult.extend({
+      state: z.literal('awaiting'),
+      stagePath: z.string().startsWith('/').endsWith('/incoming'),
+    }),
+    artifactResult.extend({ state: z.enum(['staged', 'recovering', 'published']) }),
+  ]),
+  finalize_artifact_handoff: artifactResult.extend({ reconciled: z.boolean() }),
+  get_artifact_handoff_status: artifactResult.extend({
+    state: z.enum(['awaiting', 'staged', 'recovering', 'published']),
+  }),
+};
+
 export function localCall(port: number, key: string) {
   return async (input: DotInput) => {
     const launch = input.op === 'start_session' || input.op === 'resume_session';
@@ -29,13 +59,15 @@ export function localCall(port: number, key: string) {
     const uncertain = (fallback: string) =>
       new RpcError(
         -32000,
-        launch
-          ? 'Launch unconfirmed. Check get_session_status with the original target and key. Never start a replacement.'
-          : input.op === 'submit'
-            ? 'Submission unconfirmed. Check get_project_request with the original key. Find recent keys in get_project_status. Do not submit again.'
-            : action
-              ? 'Action unconfirmed. Check list_sessions for the same turn. Retry only with identical arguments.'
-              : fallback,
+        'retryId' in input
+          ? 'Artifact transfer unconfirmed. Check get_artifact_handoff_status or retry the same call with the original retryId.'
+          : launch
+            ? 'Launch unconfirmed. Check get_session_status with the original target and key. Never start a replacement.'
+            : input.op === 'submit'
+              ? 'Submission unconfirmed. Check get_project_request with the original key. Find recent keys in get_project_status. Do not submit again.'
+              : action
+                ? 'Action unconfirmed. Check list_sessions for the same turn. Retry only with identical arguments.'
+                : fallback,
       );
     let response: Response;
     try {
@@ -70,6 +102,9 @@ export function localCall(port: number, key: string) {
     const receipt = await response.json().catch(() => null);
     if (
       !receipt ||
+      ('retryId' in input &&
+        (receipt.retryId !== input.retryId ||
+          !artifactReplies[input.op].safeParse(receipt).success)) ||
       (action &&
         (receipt.task !== input.task ||
           receipt.expectedSeq !== input.expectedSeq ||
@@ -119,11 +154,13 @@ export async function openBridge(paths: Paths, grant: Grant, serviceKey: string,
   };
   if (!valid()) throw Error('Dot grant unavailable.');
   const call = localCall(paths.port, serviceKey);
+  let artifacts: true | undefined;
   // At login systemd can start both services before the dashboard starts listening.
   // Retry only the read-only readiness probe, never a submission or decision.
   for (let n = 0; ; n++) {
     try {
-      await call({ op: 'check', project: grant.project });
+      const check = await call({ op: 'check', project: grant.project });
+      if (check.artifacts === true) artifacts = true;
       break;
     } catch (error) {
       if (
@@ -157,7 +194,7 @@ export async function openBridge(paths: Paths, grant: Grant, serviceKey: string,
     results = watch(updates),
     sessions = source.canRequestPermissions ? watch(sessionUpdates) : undefined;
   const auth = randomBytes(32).toString('base64url');
-  const app = adapter(source, auth, events, { call, valid, updates: results, sessions });
+  const app = adapter(source, auth, events, { call, valid, updates: results, sessions, artifacts });
   const work = mkdtempSync(join(state, 'runtime-' + process.pid + '-'));
   const keyFile = join(work, 'header.key'),
     config = join(work, 'client.yaml');

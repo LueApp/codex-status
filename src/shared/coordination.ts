@@ -191,6 +191,7 @@ export interface DecisionReceipt {
   answeredAt: number;
 }
 export interface GroupView {
+  artifacts?: { retryId: string; session: string }[];
   dot?: {
     project?: string;
     mode?: 'review' | 'direct';

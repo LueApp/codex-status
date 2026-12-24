@@ -1,3 +1,4 @@
+import { ArtifactApproval } from './ArtifactApproval.js';
 import { DotRequests, permissionLabels } from './DotRequests.js';
 import { useCoordinationRead } from './useCoordinationRead.js';
 import { NativeWorkers } from './NativeWorkers.js';
@@ -714,6 +715,24 @@ export function CoordinationPanel({
                   }
                 />
               )}
+              {view.group &&
+                view.dot?.project &&
+                p.role === 'worker' &&
+                view.artifacts?.map(
+                  ({ retryId, session }) =>
+                    view.dot?.permissions?.[p.thread]?.session === session && (
+                      <ArtifactApproval
+                        key={retryId}
+                        disabled={busy || !!readError}
+                        reference={{
+                          retryId,
+                          session,
+                          group: view.group!,
+                          project: view.dot.project!,
+                        }}
+                      />
+                    ),
+                )}
               {p.control && <small>Running</small>}
               {p.latestAssignment && (
                 <small>

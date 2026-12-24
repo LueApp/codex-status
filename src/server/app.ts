@@ -61,6 +61,8 @@ export interface AppConfig extends AuthConfig {
   allowedHosts?: string[];
   pairingPath?: string;
   execution?: ExecutionConfig;
+  // Explicit local embedding only. The installed service does not set this.
+  artifactHandoff?: true;
   clipboard?: ClipboardReader;
   usage?: UsageConfig;
   serviceUpdater?: ServiceUpdater;
@@ -76,6 +78,7 @@ export async function buildApp(config: AppConfig) {
   const historyCleanup = setInterval(() => {
     sessions.pruneHistory();
     uploads?.prune();
+    coordination?.artifacts?.prune();
   }, 60000);
   const remoteSecret = randomBytes(32).toString('base64url');
   const auth = createAuth(config, remoteSecret);
@@ -102,7 +105,13 @@ export async function buildApp(config: AppConfig) {
         broadcast();
       })
     : null;
-  const coordination = executions?.config.enabled ? new Coordination(store, executions) : null;
+  const coordination = executions?.config.enabled
+    ? new Coordination(
+        store,
+        executions,
+        config.mode === 'local' && config.artifactHandoff === true,
+      )
+    : null;
   if (coordination) coordinationRoutes(app, coordination, auth.operator);
   const timeout = config.heartbeatTimeoutMs ?? 35000;
   const clients = new Map<ServerResponse, { dispose: () => void; operator: boolean }>();

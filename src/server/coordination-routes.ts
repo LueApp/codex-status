@@ -1,3 +1,4 @@
+import { attachmentDecision, artifactArgs } from '../shared/artifact-handoff.js';
 import { directLocalRequest } from './direct-local.js';
 import { dotInput } from './dot/binding.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -38,8 +39,25 @@ export function coordinationRoutes(
     if (req.headers.origin || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.ip))
       throw new CoordinationError('Dot requires a local connection.', 403);
     const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? '');
-    return service.dotRequest(token?.[1] ?? '', dotInput.parse(req.body));
+    const input = dotInput.parse(req.body);
+    if (Object.hasOwn(artifactArgs, input.op) && !directLocalRequest(req))
+      throw new CoordinationError('Local artifact connection required.', 403);
+    return service.dotRequest(token?.[1] ?? '', input);
   });
+  if (service.artifacts) {
+    app.post(
+      '/api/coordination/dot-attachment-review',
+      { preHandler: check, bodyLimit: 2048 },
+      async (req) => {
+        if (
+          !directLocalRequest(req) ||
+          (req.headers.origin && req.headers.origin !== `${req.protocol}://${req.headers.host}`)
+        )
+          throw new CoordinationError('Direct local operator required.', 403);
+        return service.reviewAttachment(attachmentDecision.parse(req.body));
+      },
+    );
+  }
   app.post('/api/coordination/dot-permission', { preHandler: check }, async (req) => {
     if (!directLocalRequest(req))
       throw new CoordinationError('Change permissions on the original machine.', 403);
@@ -65,7 +83,7 @@ export function coordinationRoutes(
     }
     if (z.object({ workspaces: z.literal('1').optional() }).parse(req.query).workspaces)
       return { workspaces: service.workspaceChoices() };
-    return service.view(
+    const view = service.view(
       z
         .object({
           group: z.union([z.uuid(), z.literal('new')]).optional(),
@@ -73,6 +91,15 @@ export function coordinationRoutes(
         })
         .parse(req.query),
     );
+    if (
+      service.artifacts &&
+      directLocalRequest(req) &&
+      view.group &&
+      view.dot?.mode === 'review' &&
+      (!req.headers.origin || req.headers.origin === `${req.protocol}://${req.headers.host}`)
+    )
+      view.artifacts = service.artifacts.pending(view.group);
+    return view;
   });
   app.get('/api/coordination/candidates', { preHandler: check }, async (req) => {
     const { search, thread, available } = z

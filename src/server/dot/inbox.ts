@@ -1,3 +1,4 @@
+import type { ArtifactInput } from '../../shared/artifact-handoff.js';
 import { messageField } from '../coordination-payload.js';
 import { waitingRoles, writerWait } from '../native-writer.js';
 import { assignmentPolicy } from './assignments.js';
@@ -96,11 +97,14 @@ export class DotInbox {
     const b = this.binding();
     return b?.group === group && b.stdio === true;
   }
-  permissions(d: PermissionDecision, check: (thread: string, profile: Profile) => void) {
+  reviewedGrant(group: string) {
     const b = this.binding();
-    if (!b || b.group !== d.group || b.mode !== 'review')
+    if (!b || b.group !== group || b.mode !== 'review')
       throw new DotError('Use the active reviewed connection.', 403);
-    decidePermission(this.db, b, d, check);
+    return b;
+  }
+  permissions(d: PermissionDecision, check: (thread: string, profile: Profile) => void) {
+    decidePermission(this.db, this.reviewedGrant(d.group), d, check);
   }
   settings(m: { gid: string; thread: string; role: string; profile: string }) {
     const b = this.binding();
@@ -517,7 +521,7 @@ export class DotInbox {
       throw new DotError('Dot connection unavailable.', 403);
     return b;
   }
-  call(token: string, cmd: Exclude<DotInput, { op: 'answer' } | SessionInput>) {
+  call(token: string, cmd: Exclude<DotInput, { op: 'answer' } | SessionInput | ArtifactInput>) {
     const b = this.authorize(token, cmd.project);
     if (cmd.op === 'check')
       return { mode: b.mode, assignmentPolicy: assignmentPolicy(this.db, this.spool, b) };

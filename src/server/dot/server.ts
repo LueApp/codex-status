@@ -1,5 +1,6 @@
 import { dotRespondent, sessionPermission } from '../../shared/coordination.js';
 import { decisionRef, decisionAnswers } from '../../shared/questions.js';
+import { artifactArgs } from '../../shared/artifact-handoff.js';
 import { digest, dotInput, sessionArgs, sessionInput, type DotInput } from './binding.js';
 import Fastify from 'fastify';
 import { z } from 'zod';
@@ -74,7 +75,37 @@ function toolInfo(project: string, review: boolean, connected: boolean) {
     },
   };
 }
+const artifactDescriptions = {
+  propose_attachment_handoff:
+    'Propose one explicitly selected chat attachment or reviewed report for local owner review. Pin the exact source, worker and permission version. For chat require message, attachment and immutable Library receipt. Reuse retryId unchanged. A proposal grants no access.',
+  begin_artifact_handoff:
+    'Begin one approved reviewed report or locally approved selected attachment transfer. Repeat the exact source, worker, permission version and retryId. Only the official Dot helper may stage the exact receipt at stagePath.',
+  finalize_artifact_handoff:
+    'Verify and publish the already staged artifact for this project and retryId. Check status after uncertain delivery.',
+  get_artifact_handoff_status:
+    'Check a single authorized handoff by project and retryId without creating or publishing anything.',
+};
+function artifactTools(project: string) {
+  return (Object.keys(artifactArgs) as (keyof typeof artifactArgs)[]).map((name) => {
+    const inputSchema = z.toJSONSchema(artifactArgs[name].extend({ project: z.literal(project) }), {
+      target: 'draft-7',
+    });
+    delete inputSchema.$schema;
+    return {
+      name,
+      description: artifactDescriptions[name],
+      inputSchema,
+      annotations: {
+        readOnlyHint: name === 'get_artifact_handoff_status',
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    };
+  });
+}
 export type Bridge = {
+  artifacts?: true;
   call: (input: DotInput) => Promise<unknown>;
   updates: Events;
   sessions?: Events;
@@ -325,6 +356,9 @@ export function adapter(source: StatusSource, token: string, events?: Events, br
           tools: [
             toolInfo(source.project, source.canRequestPermissions, !!bridge),
             ...(bridge && source.canRequestPermissions ? [permissionTool(source.project)] : []),
+            ...(bridge?.artifacts && source.canRequestPermissions
+              ? artifactTools(source.project)
+              : []),
             ...(bridge
               ? [
                   requestTool(source.project, false),
@@ -339,6 +373,17 @@ export function adapter(source: StatusSource, token: string, events?: Events, br
       case 'tools/call': {
         const name = z.object({ name: z.string() }).parse(p).name;
         if (bridge && name !== tool) {
+          if (Object.hasOwn(artifactArgs, name)) {
+            if (!bridge.artifacts || !source.canRequestPermissions || !source.position())
+              throw new RpcError(-32602, 'Artifact handoff unavailable.');
+            const args = artifactArgs[name as keyof typeof artifactArgs].parse(
+              z.object({ arguments: z.unknown() }).parse(p).arguments,
+            );
+            if (args.project !== source.project || JSON.stringify(args).includes(token))
+              throw new RpcError(-32602, 'Invalid project');
+            const result = await bridge.call(dotInput.parse({ ...args, op: name }));
+            return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+          }
           if (Object.hasOwn(sessionArgs, name)) {
             if (!source.canRequestPermissions || !source.position())
               throw new RpcError(-32602, 'Standalone sessions unavailable.');

@@ -31,7 +31,7 @@ function members(db: DatabaseSync, b: Grant) {
     )
     .all(b.group) as Member[];
 }
-function find(db: DatabaseSync, b: Grant, session: string) {
+export function findSession(db: DatabaseSync, b: Grant, session: string) {
   const selected = members(db, b).filter((m) => sessionReference(b, m) === session);
   if (selected.length !== 1) throw new DotError('Session unavailable. Refresh project sessions.');
   return selected[0];
@@ -103,7 +103,7 @@ export function permissionReceipt(
 export function propose(db: DatabaseSync, b: Grant, p: Proposal) {
   if (b.mode !== 'review')
     throw new DotError('Permission requests require a reviewed connection.', 403);
-  const m = find(db, b, p.session);
+  const m = findSession(db, b, p.session);
   const info = permissionInfo(db, b, m);
   if (info.pending || info.version !== p.version || info.permission === p.permission)
     throw new DotError(
@@ -122,7 +122,7 @@ export function decidePermission(
   d: PermissionDecision,
   check: (thread: string, profile: Profile) => void,
 ) {
-  const m = find(db, b, d.session);
+  const m = findSession(db, b, d.session);
   const info = permissionInfo(db, b, m);
   if (
     d.version !== info.version ||
