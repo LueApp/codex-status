@@ -44,7 +44,7 @@ export function coordinationRoutes(
       throw new CoordinationError('Local artifact connection required.', 403);
     return service.dotRequest(token?.[1] ?? '', input);
   });
-  if (service.artifacts) {
+  if (service.supportsArtifacts) {
     app.post(
       '/api/coordination/dot-attachment-review',
       { preHandler: check, bodyLimit: 2048 },
@@ -54,6 +54,7 @@ export function coordinationRoutes(
           (req.headers.origin && req.headers.origin !== `${req.protocol}://${req.headers.host}`)
         )
           throw new CoordinationError('Direct local operator required.', 403);
+        if (!service.artifacts) throw new CoordinationError('Artifact handoff disabled.', 404);
         return service.reviewAttachment(attachmentDecision.parse(req.body));
       },
     );
@@ -92,13 +93,12 @@ export function coordinationRoutes(
         .parse(req.query),
     );
     if (
-      service.artifacts &&
       directLocalRequest(req) &&
       view.group &&
       view.dot?.mode === 'review' &&
       (!req.headers.origin || req.headers.origin === `${req.protocol}://${req.headers.host}`)
     )
-      view.artifacts = service.artifacts.pending(view.group);
+      view.artifacts = service.artifacts?.pending(view.group);
     return view;
   });
   app.get('/api/coordination/candidates', { preHandler: check }, async (req) => {

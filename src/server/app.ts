@@ -61,8 +61,8 @@ export interface AppConfig extends AuthConfig {
   allowedHosts?: string[];
   pairingPath?: string;
   execution?: ExecutionConfig;
-  // Explicit local embedding only. The installed service does not set this.
-  artifactHandoff?: true;
+  // Consult the private CLI policy. Absence of that policy always disables handoff.
+  artifactHandoff?: 'owner';
   clipboard?: ClipboardReader;
   usage?: UsageConfig;
   serviceUpdater?: ServiceUpdater;
@@ -109,7 +109,7 @@ export async function buildApp(config: AppConfig) {
     ? new Coordination(
         store,
         executions,
-        config.mode === 'local' && config.artifactHandoff === true,
+        config.mode === 'local' && config.artifactHandoff === 'owner',
       )
     : null;
   if (coordination) coordinationRoutes(app, coordination, auth.operator);

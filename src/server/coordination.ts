@@ -6,9 +6,10 @@ import { DotInbox } from './dot/inbox.js';
 import { laptopSession } from './dot/sessions.js';
 import { sessionAction } from './dot/session-actions.js';
 import type { ArtifactRequest, AttachmentDecision } from '../shared/artifact-handoff.js';
+import { artifactActivation } from './dot/artifact-policy.js';
 import { ArtifactHandoffs } from './dot/artifact-review.js';
 import { effective, findSession, permissionInfo } from './dot/permissions.js';
-import { DotError, type DotInput, type Grant } from './dot/binding.js';
+import { activeGrant, DotError, type DotInput, type Grant } from './dot/binding.js';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
@@ -129,7 +130,7 @@ const routineReport = `kind='report' AND ${messageField('', 'status')} IN ('read
 export class Coordination {
   private db: DatabaseSync;
   private readonly dot: DotInbox;
-  readonly artifacts?: ArtifactHandoffs;
+  private handoffs?: ArtifactHandoffs;
   private readonly questions: LiveQuestions;
   private readonly timer: ReturnType<typeof setInterval>;
   private ticking?: Promise<void>;
@@ -138,17 +139,13 @@ export class Coordination {
   constructor(
     private readonly store: Store,
     private runs: Executions,
-    enableArtifacts = false,
+    readonly supportsArtifacts = false,
   ) {
     this.db = store.db;
     this.dot = new DotInbox(store.db, runs.config.spoolPath, (gid) => {
       const group = this.group(gid);
       return !!group && this.owned(group);
     });
-    if (enableArtifacts)
-      this.artifacts = new ArtifactHandoffs(store, (b, request) =>
-        this.artifactAuthority(b, request),
-      );
     this.questions = new LiveQuestions(this.db, runs, this.dot, () => this.store.changed());
     this.db.exec(`
       BEGIN IMMEDIATE;
@@ -261,6 +258,9 @@ export class Coordination {
         throw error;
       }
     };
+    // Preserve startup recovery for an already opted-in connection. A later
+    // opt-in initializes the same journal on first use, without a service restart.
+    if (supportsArtifacts) void this.artifacts;
     this.timer = setInterval(
       () =>
         void this.tick().catch(() =>
@@ -1226,7 +1226,24 @@ export class Coordination {
   dashboardAnswer(id: string, submission: QuestionAnswer) {
     return this.questions.dashboardAnswer(id, submission);
   }
+  get artifacts() {
+    if (!this.supportsArtifacts) return;
+    const grant = activeGrant(this.config.spoolPath);
+    const group = grant && this.group(grant.group);
+    if (
+      !grant ||
+      !group ||
+      !this.owned(group) ||
+      !artifactActivation(this.db, this.config.spoolPath, grant)
+    )
+      return;
+    return (this.handoffs ??= new ArtifactHandoffs(this.store, (b, request) =>
+      this.artifactAuthority(b, request),
+    ));
+  }
   private artifactAuthority(b: Grant, target: ArtifactRequest) {
+    const activation = artifactActivation(this.db, this.config.spoolPath, b);
+    if (!activation) throw new DotError('Artifact handoff disabled.', 403);
     const g = this.group(b.group);
     if (!g || !this.owned(g) || g.paused || this.workspaceGuest(b.group) || b.mode !== 'review')
       throw new DotError('Artifact handoff unavailable.', 403);
@@ -1253,12 +1270,13 @@ export class Coordination {
       machine: g.machine,
       collectorId: g.collector,
       service: g.service,
-      scope: hash(JSON.stringify([b, enrollment, root])),
+      scope: hash(JSON.stringify([b, enrollment, root, activation])),
     };
   }
   reviewAttachment(input: AttachmentDecision) {
-    if (!this.artifacts) throw new DotError('Artifact handoff disabled.', 403);
-    return this.artifacts.handle({ ...input, op: 'review-attachment' }, () =>
+    const artifacts = this.artifacts;
+    if (!artifacts) throw new DotError('Artifact handoff disabled.', 403);
+    return artifacts.handle({ ...input, op: 'review-attachment' }, () =>
       this.dot.reviewedGrant(input.group),
     );
   }
@@ -1269,9 +1287,10 @@ export class Coordination {
       input.op === 'finalize_artifact_handoff' ||
       input.op === 'get_artifact_handoff_status'
     ) {
-      if (!this.artifacts || (token && JSON.stringify(input).includes(token)))
+      const artifacts = this.artifacts;
+      if (!artifacts || (token && JSON.stringify(input).includes(token)))
         throw new DotError('Artifact handoff unavailable.', 403);
-      return this.artifacts.handle(input, () => this.dot.authorize(token, input.project));
+      return artifacts.handle(input, () => this.dot.authorize(token, input.project));
     }
     if (input.op === 'stop_session' || input.op === 'mark_session_done') {
       const grant = this.dot.authorize(token, input.project);

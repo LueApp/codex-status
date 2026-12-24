@@ -24,6 +24,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { activeGrant, digest, grant, privatePath, resolveTarget, target } from './binding.js';
 import { files, localCall, runTunnel } from './connection.js';
+import { artifactFile, enableArtifacts } from './artifact-policy.js';
 import { eligibleForAutomatic, policyFile, policyScope } from './assignments.js';
 import {
   available,
@@ -62,6 +63,7 @@ const help = `Codex Status Dot · one coordinator and multiple standalone projec
   prepare --project NAME --cwd ABSOLUTE_DIRECTORY [--client ABSOLUTE_TUNNEL_BINARY] [--replace-draft]
   status
   assignments --project NAME --policy automatic|review
+  artifacts --project NAME --policy enable|disable
   sessions --target NAME --cwd ABSOLUTE_GIT_ROOT [--max-permission read-only|workspace-write|full-access]
   sessions --browse [--cwd ABSOLUTE_ROOT] [--max-permission read-only|workspace-write|full-access]
   sessions --disable [--target NAME|--browse]
@@ -249,8 +251,11 @@ async function main() {
     extra ||
     (cmd !== 'profiles' && (v.effort || v.tier || v['auto-base'])) ||
     (cmd !== 'connect' && v['trust-private-tunnel']) ||
-    (cmd !== 'assignments' && v.policy !== undefined) ||
-    (cmd !== 'assignments' && cmd !== 'prepare' && v.project !== undefined) ||
+    (cmd !== 'assignments' && cmd !== 'artifacts' && v.policy !== undefined) ||
+    (cmd !== 'assignments' &&
+      cmd !== 'artifacts' &&
+      cmd !== 'prepare' &&
+      v.project !== undefined) ||
     (v.browse && v.target !== undefined) ||
     (cmd !== 'sessions' &&
       (v.target !== undefined || v['max-permission'] !== undefined || v.browse)) ||
@@ -328,6 +333,7 @@ async function main() {
             grantFile,
             ...descriptionFiles(state),
             policyFile(paths.spool),
+            artifactFile(paths.spool),
             sessionFile(paths.spool),
             folderFile(paths.spool),
             join(state, 'results.sqlite'),
@@ -343,6 +349,37 @@ async function main() {
       cmd === 'stop'
         ? 'Tunnel stopped. Approved work can continue.'
         : 'Grant withdrawn. Local tunnel credentials and subscriptions removed.',
+    );
+    return;
+  }
+  if (cmd === 'artifacts') {
+    if (v.project !== b.project || (v.policy !== 'enable' && v.policy !== 'disable'))
+      throw Error('Specify the exact connected project and --policy enable or disable.');
+    withSessionLock(state, () => {
+      const file = artifactFile(paths.spool);
+      // Allow withdrawal even if the grant was revoked or enrollment changed.
+      if (v.policy === 'disable') return rmSync(file, { force: true });
+      const live = activeGrant(paths.spool);
+      if (
+        !live ||
+        live.mode !== 'review' ||
+        policyScope(live) !== policyScope({ ...live, ...b }) ||
+        JSON.stringify(onTarget(paths, b.project, b.cwd).binding) !== JSON.stringify(b)
+      )
+        throw Error('Check the active reviewed connection and original enrolled coordinator.');
+      const db = new DatabaseSync(paths.dashboard, { readOnly: true, timeout: 2000 });
+      try {
+        store(file, enableArtifacts(db, paths.spool, live));
+      } finally {
+        db.close();
+      }
+    });
+    console.log(
+      'Artifact handoff policy',
+      v.policy,
+      'for',
+      b.project,
+      '· verify with status and refresh the Dot bridge. Each file still needs local review.',
     );
     return;
   }
@@ -474,6 +511,10 @@ async function main() {
         read(serviceFile),
       )({ op: 'check', project: b.project });
       console.log('Assignment policy', info.assignmentPolicy ?? info.mode);
+      console.log(
+        'Artifact handoff',
+        info.artifacts === true ? 'enabled with local review' : 'disabled',
+      );
       console.log(
         'Local access verified. Tunnel client health',
         (await checkHealth(state)) ? 'OK' : 'unconfirmed',

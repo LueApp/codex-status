@@ -23,11 +23,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { matchReviewed } from '../scripts/artifact-handoff/library.js';
-import { CatalogRpc } from '../src/collector/app-server.js';
+import { ActiveSessionRpc, CatalogRpc } from '../src/collector/app-server.js';
 import { Spool } from '../src/collector/spool.js';
 import { buildApp } from '../src/server/app.js';
 import { createAuth } from '../src/server/auth.js';
 import { activeGrant, digest, resolveTarget, type Grant } from '../src/server/dot/binding.js';
+import { artifactFile, enableArtifacts } from '../src/server/dot/artifact-policy.js';
 import { localCall } from '../src/server/dot/connection.js';
 import { Events } from '../src/server/dot/events.js';
 import { sessionList } from '../src/server/dot/permissions.js';
@@ -51,14 +52,63 @@ const metadata = {
   sourceRevision: 'c'.repeat(40),
 };
 
-async function fixture(t: TestContext, enabled = true, attachmentOnly = false) {
+// This integration path must be explicitly requested with a clean test home.
+// Persist synthetic input with the app server. Never start a model turn.
+async function nativeThread(cwd: string) {
+  assert.ok(process.env.CODEX_HOME?.startsWith(process.env.HOME + '/'));
+  assert.ok(process.env.HOME?.startsWith(process.cwd() + '/.handoff-check.'));
+  const rpc = new ActiveSessionRpc();
+  try {
+    await rpc.connect(undefined, cwd);
+    const { thread } = await rpc.request('thread/start', {
+      cwd,
+      approvalPolicy: 'never',
+      sandbox: 'read-only',
+      ephemeral: false,
+      persistExtendedHistory: false,
+      experimentalRawEvents: false,
+    });
+    assert.equal(thread.cwd, cwd);
+    await rpc.request('thread/inject_items', {
+      threadId: thread.id,
+      items: [
+        {
+          type: 'message',
+          role: 'user',
+          content: [{ type: 'input_text', text: 'Synthetic metadata fixture' }],
+        },
+      ],
+    });
+    await rpc.request('thread/name/set', { threadId: thread.id, name: 'Isolated artifact test' });
+    const reader = new CatalogRpc();
+    try {
+      await reader.connect(cwd);
+      const saved = await reader.request('thread/read', {
+        threadId: thread.id,
+        includeTurns: false,
+      });
+      assert.equal(saved.thread.id, thread.id);
+      assert.equal(saved.thread.cwd, cwd);
+    } finally {
+      reader.close();
+    }
+    return String(thread.id);
+  } finally {
+    rpc.close();
+  }
+}
+
+async function fixture(
+  t: TestContext,
+  enabled = true,
+  attachmentOnly = false,
+  options: { native?: boolean; adjacent?: boolean; runOnly?: boolean } = {},
+) {
   const root = mkdtempSync(join(tmpdir(), 'project-handoff-'));
   const runtime = join(root, 'runtime'),
     workspace = join(root, 'recipient'),
     lead = join(root, 'producer');
-  const project = 'transfer-fixture',
-    coordinator = randomUUID(),
-    worker = randomUUID();
+  const project = 'transfer-fixture';
   const machine = 'sample',
     collectorId = 'sample',
     token = key(),
@@ -78,7 +128,7 @@ async function fixture(t: TestContext, enabled = true, attachmentOnly = false) {
       spoolPath,
       backendUrl: 'http://127.0.0.1:1',
     },
-    artifactHandoff: enabled ? (true as const) : undefined,
+    artifactHandoff: 'owner' as const,
   };
   // Separate empty synthetic roots for the production Git writer guard.
   for (const cwd of [lead, workspace])
@@ -93,18 +143,22 @@ async function fixture(t: TestContext, enabled = true, attachmentOnly = false) {
     await app.close();
     rmSync(root, { recursive: true, force: true });
   });
-  // Only native thread discovery is stubbed. Exercise real enrollment and provisioning.
-  t.mock.method(CatalogRpc.prototype, 'connect', async () => {});
-  t.mock.method(
-    CatalogRpc.prototype,
-    'request',
-    async (method: string, params: { threadId: string }) => {
-      assert.equal(method, 'thread/read');
-      return {
-        thread: { id: params.threadId, cwd: params.threadId === worker ? workspace : lead },
-      };
-    },
-  );
+  const coordinator = options.native ? await nativeThread(lead) : randomUUID();
+  const worker = options.native ? await nativeThread(workspace) : randomUUID();
+  if (!options.native) {
+    // Only native thread discovery is stubbed. Exercise real enrollment and provisioning.
+    t.mock.method(CatalogRpc.prototype, 'connect', async () => {});
+    t.mock.method(
+      CatalogRpc.prototype,
+      'request',
+      async (method: string, params: { threadId: string }) => {
+        assert.equal(method, 'thread/read');
+        return {
+          thread: { id: params.threadId, cwd: params.threadId === worker ? workspace : lead },
+        };
+      },
+    );
+  }
   function run(thread: string, cwd: string, group?: string) {
     const taskId = spool.start({
       kind: 'created',
@@ -116,8 +170,11 @@ async function fixture(t: TestContext, enabled = true, attachmentOnly = false) {
     });
     spool.enqueue(taskId, { kind: 'thread', threadId: thread });
     spool.enqueue(taskId, { kind: 'started' });
-    spool.enqueue(taskId, { kind: 'turn-ended', failed: false });
-    spool.enqueue(taskId, { kind: 'run-ended', exitCode: 0, interrupted: false });
+    if (!group || options.adjacent || attachmentOnly || options.runOnly)
+      spool.enqueue(taskId, { kind: 'turn-ended', failed: false });
+    if (!group || options.adjacent || attachmentOnly) {
+      spool.enqueue(taskId, { kind: 'run-ended', exitCode: 0, interrupted: false });
+    }
     const events = spool.batch();
     store.ingest(collectorId, events);
     spool.ack(events.map((e) => e.id));
@@ -130,6 +187,7 @@ async function fixture(t: TestContext, enabled = true, attachmentOnly = false) {
         taskId,
         sessionId: thread,
         status: 'ended',
+        exitCode: 0,
         cwd,
         model: 'fixture',
         mode: 'resume',
@@ -174,12 +232,27 @@ async function fixture(t: TestContext, enabled = true, attachmentOnly = false) {
       stage: 'Artifact handoff v1',
       text: JSON.stringify({ ...metadata, transferId: randomUUID() }),
     });
-    store.ingest(collectorId, [report]);
-    spool.ack([report.id]);
+    const terminal = options.adjacent
+      ? []
+      : [
+          ...(options.runOnly
+            ? []
+            : [spool.enqueue(taskId, { kind: 'turn-ended', failed: false })]),
+          spool.enqueue(taskId, {
+            kind: 'run-ended',
+            exitCode: 0,
+            interrupted: false,
+            stopped: false,
+          }),
+        ];
+    const batch = [report, ...terminal];
+    store.ingest(collectorId, batch);
+    spool.ack(batch.map((e) => e.id));
     const review = (action: 'done' | 'reopen', expectedSeq: number) =>
       reviewTask(store, config.execution, taskId, { action, id: randomUUID(), expectedSeq });
-    review('done', report.seq);
-    const [done] = store.timeline(taskId, report.seq + 2, 1).events;
+    const last = batch.at(-1)!.seq;
+    review('done', last);
+    const [done] = store.timeline(taskId, last + 2, 1).events;
     return {
       kind: 'reviewed-report' as const,
       taskId,
@@ -201,6 +274,38 @@ async function fixture(t: TestContext, enabled = true, attachmentOnly = false) {
   mkdirSync(dirname(grantFile), { mode: 0o700 });
   const install = (b: Grant) => writeFileSync(grantFile, JSON.stringify(b), { mode: 0o600 });
   install(base);
+  const file = artifactFile(spoolPath);
+  if (enabled)
+    writeFileSync(file, enableArtifacts(db, spoolPath, base), { mode: 0o600, flag: 'wx' });
+  const cliDir = join(root, '.config', 'codex-status', 'dot');
+  mkdirSync(cliDir, { recursive: true, mode: 0o700 });
+  const { id: _, mode: __, tokenHash: ___, ...target } = base;
+  writeFileSync(
+    join(cliDir, 'project.json'),
+    JSON.stringify({
+      target,
+      spool: spoolPath,
+      dashboard: config.dbPath,
+      port: 1,
+      client: process.execPath,
+    }),
+    { mode: 0o600 },
+  );
+  const cli = (policy: string, name = project) =>
+    execFileSync(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        'src/server/dot/cli.ts',
+        'artifacts',
+        '--project',
+        name,
+        '--policy',
+        policy,
+      ],
+      { env: { ...process.env, HOME: root }, stdio: 'ignore' },
+    );
   const connection = new StatusSource(config.dbPath, group, project, base, spoolPath);
   const events = new Events(connection, ':memory:', 'test');
   const dot = (data: object) => local('dot', data, serviceKey);
@@ -323,6 +428,10 @@ async function fixture(t: TestContext, enabled = true, attachmentOnly = false) {
     loseResult: () => {
       loseNext = true;
     },
+    file,
+    cli,
+    app,
+    owner,
     unauthorized: () => local('dot', { ...body, op: begin }, owner),
     reopen: () =>
       reviewTask(store, config.execution, taskId, {
@@ -879,3 +988,331 @@ test('expired stages are pruned on reopen without following links or deleting un
   assert.deepEqual(readFileSync(other), bytes);
   await f.denied();
 });
+
+if (process.env.CODEX_STATUS_ARTIFACT_NATIVE === '1') {
+  test('fresh native threads enroll through CatalogRpc and accept a synthetic proposal', async (t) => {
+    const f = await fixture(t, true, true, { native: true });
+    assert.equal(
+      f.db.prepare('SELECT COUNT(*) AS n FROM coord_members WHERE hash IS NOT NULL').get()!.n,
+      2,
+    );
+    const request = { ...f.body, source: selected };
+    assert.equal((await f.call(propose, request)).state, 'pending');
+    const ref = { ...f.retry, group: f.base.group };
+    const inspection = (await f.reviewAttachment({ ...ref, action: 'inspect' })).json();
+    assert.equal(inspection.workspace, f.workspace);
+    assert.equal(inspection.session, request.session);
+    assert.equal(
+      (
+        await f.reviewAttachment({ ...ref, action: 'approve', fingerprint: inspection.fingerprint })
+      ).json().state,
+      'approved',
+    );
+    const begun = await f.call(begin, request);
+    writeFileSync(begun.stagePath, bytes, { flag: 'wx', mode: 0o600 });
+    assert.equal((await f.call(finalize, f.retry)).reconciled, false);
+    assert.deepEqual(readFileSync(join(f.workspace, begun.destination)), bytes);
+  });
+}
+
+test('owner CLI opt-in follows only the original reviewed grant and withdrawal is immediate', async (t) => {
+  const f = await fixture(t, false);
+  const check = async () => (await f.dot({ op: 'check', project: f.project })).json().artifacts;
+  assert.equal(await check(), undefined);
+  assert.throws(() => f.cli('enable', 'other'));
+  assert.equal(existsSync(f.file), false);
+  f.install({ ...f.base, mode: 'direct' });
+  assert.throws(() => f.cli('enable'));
+  f.install(f.base);
+  f.cli('enable');
+  assert.equal(statSync(f.file).mode & 0o777, 0o600);
+  assert.equal(await check(), true);
+  f.install({ ...f.base, id: randomUUID() });
+  assert.equal(await check(), undefined);
+  f.install(f.base);
+  chmodSync(f.file, 0o644);
+  assert.equal(await check(), undefined);
+  chmodSync(f.file, 0o600);
+  f.db.exec("UPDATE coord_groups SET machine='another'");
+  assert.equal((await f.dot({ op: 'check', project: f.project })).statusCode, 403);
+  f.db.exec("UPDATE coord_groups SET machine='sample'");
+  assert.equal(await check(), true);
+  f.cli('disable');
+  assert.equal(await check(), undefined);
+});
+
+test('cached MCP tools cannot use a disabled or re-enabled approval', async (t) => {
+  const f = await inbound(t);
+  await f.approveSelected();
+  const begun = await f.call(begin, f.request);
+  writeFileSync(begun.stagePath, bytes, { flag: 'wx', mode: 0o600 });
+  f.cli('enable');
+  assert.equal((await f.call(status, f.retry)).state, 'staged');
+  f.cli('disable');
+  await f.denied();
+  assert.equal((await f.dashboard()).artifacts, undefined);
+  f.cli('enable');
+  await f.denied();
+  assert.equal(existsSync(join(f.workspace, begun.destination)), false);
+});
+
+test('current Done adjacent to a post-run report remains valid', async (t) => {
+  const f = await fixture(t, true, false, { adjacent: true });
+  const source = f.body.source!;
+  assert.equal(source.reviewSeq, source.reportSeq + 1);
+  await f.approve(f.body);
+  assert.equal((await f.call(begin, f.body)).state, 'awaiting');
+});
+
+test('report after a successful turn can precede process exit and Done', async (t) => {
+  const f = await fixture(t, true, false, { runOnly: true });
+  assert.equal(f.body.source!.reviewSeq, f.body.source!.reportSeq + 2);
+  await f.approve(f.body);
+  assert.equal((await f.call(begin, f.body)).state, 'awaiting');
+});
+
+test('only contiguous successful terminal events can separate an exact report and current Done', async (t) => {
+  const f = await fixture(t);
+  const source = f.body.source!;
+  assert.equal(source.reviewSeq, source.reportSeq + 3);
+  const { db } = f;
+  const evidence = db
+    .prepare('SELECT id,json FROM events WHERE task=? AND seq BETWEEN ? AND ? ORDER BY seq')
+    .all(source.taskId, source.reportSeq, source.reviewSeq);
+  const [report, turn, end] = evidence;
+  const change = (id: typeof turn.id, value: object) => {
+    const json = JSON.stringify(value);
+    db.prepare('UPDATE events SET json=?, digest=? WHERE id=?').run(json, digest(json), id);
+  };
+  const denied = async () =>
+    assert.ok((await f.call(propose, { ...f.body, retryId: randomUUID() })).error);
+  const original = JSON.parse(String(turn.json));
+  const exit = JSON.parse(String(end.json));
+  const replacement = JSON.parse(String(report.json)).data;
+  const pin = JSON.parse(replacement.text);
+  replacement.text = JSON.stringify({ ...pin, fileId: 'newBacking' });
+  for (const data of [
+    replacement,
+    { kind: 'progress', text: 'not terminal' },
+    { kind: 'turn-ended', failed: true },
+    { kind: 'turn-ended', failed: false, message: 'conflict' },
+    exit.data,
+    { kind: 'review', action: 'reopen' },
+  ]) {
+    change(turn.id, { ...original, data });
+    await denied();
+  }
+  for (const fields of [
+    { id: randomUUID() },
+    { taskId: randomUUID() },
+    { seq: source.reportSeq },
+  ]) {
+    change(turn.id, { ...original, ...fields });
+    await denied();
+  }
+  change(turn.id, original);
+  for (const fields of [
+    { interrupted: true },
+    { stopped: true },
+    { exitCode: null },
+    { exitCode: 1 },
+    { kind: 'turn-ended', failed: false },
+  ]) {
+    change(end.id, { ...exit, data: { ...exit.data, ...fields } });
+    await denied();
+  }
+  change(end.id, exit);
+  db.prepare('INSERT INTO reverted_ranges(task,first,last) VALUES(?,?,?)').run(
+    source.taskId,
+    original.seq,
+    original.seq,
+  );
+  await denied();
+  db.prepare('DELETE FROM reverted_ranges WHERE task=?').run(source.taskId);
+  db.prepare('UPDATE events SET json=NULL WHERE id=?').run(turn.id);
+  await denied();
+  change(turn.id, original);
+  db.prepare("UPDATE events SET digest='wrong' WHERE id=?").run(turn.id);
+  await denied();
+  change(turn.id, original);
+  const recorded = JSON.parse(String(report.json));
+  change(report.id, {
+    ...recorded,
+    data: { ...recorded.data, text: JSON.stringify({ ...pin, fileId: 'latest' }) },
+  });
+  await denied();
+  change(report.id, recorded);
+  const run = db.prepare('SELECT json FROM executions WHERE id=?').get(f.id)!.json;
+  for (const patch of [
+    { id: randomUUID() },
+    { sessionId: randomUUID() },
+    { stopRequested: true },
+    { status: 'failed' },
+  ]) {
+    db.prepare('UPDATE executions SET json=? WHERE id=?').run(
+      JSON.stringify({ ...JSON.parse(String(run)), ...patch }),
+      f.id,
+    );
+    await denied();
+  }
+  db.prepare('UPDATE executions SET json=? WHERE id=?').run(run, f.id);
+  db.prepare("UPDATE executions SET json=json_set(json,'$.exitCode',1) WHERE id=?").run(f.id);
+  await denied();
+  db.prepare("UPDATE executions SET json=json_set(json,'$.exitCode',0) WHERE id=?").run(f.id);
+  await f.approve(f.body);
+  const begun = await f.call(begin, f.body);
+  writeFileSync(begun.stagePath, bytes, { flag: 'wx', mode: 0o600 });
+  // Even a schema-valid rewrite of the successful exit changes the reviewed evidence.
+  change(end.id, { ...exit, data: { kind: 'run-ended', exitCode: 0, interrupted: false } });
+  assert.ok((await f.call(finalize, f.retry)).error);
+  assert.equal(existsSync(join(f.workspace, begun.destination)), false);
+});
+
+test('local dashboard session cookie can inspect, reject, approve and revoke only the matching proposal', async (t) => {
+  const f = await fixture(t, true, true);
+  const host = '127.0.0.1:18213';
+  const headers = {
+    host,
+    origin: 'http://' + host,
+    cookie: 'dashboard_session=' + f.owner,
+    'x-codex-status': '1',
+  };
+  for (const action of ['reject', 'approve']) {
+    const retryId = randomUUID();
+    const request = { ...f.body, retryId, source: selected };
+    assert.equal((await f.call(propose, request)).state, 'pending');
+    const ref = { project: f.project, group: f.base.group, retryId };
+    const group = await f.app.inject({
+      method: 'GET',
+      url: '/api/coordination?group=' + ref.group,
+      headers,
+    });
+    assert.deepEqual(group.json().artifacts, [{ session: request.session, retryId }]);
+    const decide = async (action: string, fingerprint?: string) => {
+      const response = await f.app.inject({
+        method: 'POST',
+        url: '/api/coordination/dot-attachment-review',
+        headers,
+        payload: { ...ref, action, fingerprint },
+      });
+      assert.equal(response.statusCode, 200);
+      return response.json();
+    };
+    const inspected = await decide('inspect');
+    assert.deepEqual(inspected.source, selected);
+    assert.equal(inspected.session, request.session);
+    assert.equal(
+      (await decide(action, inspected.fingerprint)).state,
+      action === 'approve' ? 'approved' : 'rejected',
+    );
+    if (action === 'approve') {
+      assert.equal((await f.call(begin, request)).state, 'awaiting');
+      assert.equal((await decide('revoke', inspected.fingerprint)).state, 'revoked');
+    }
+    assert.ok((await f.call(begin, request)).error);
+  }
+});
+
+// Opt-in browser test. Route the isolated browser's HTTP requests through
+// Fastify in memory. No listener, production account, tunnel or network.
+if (process.env.CODEX_STATUS_ARTIFACT_BROWSER === '1') {
+  test('browser inspects, rejects, approves and revokes from Manage enrollment', async (t) => {
+    const f = await fixture(t, true, true);
+    const request = { ...f.body, source: selected };
+    const second = { ...request, retryId: randomUUID() };
+    for (const proposal of [request, second])
+      assert.equal((await f.call(propose, proposal)).state, 'pending');
+    const { build } = await import('esbuild');
+    const { outputFiles } = await build({
+      stdin: {
+        loader: 'tsx',
+        resolveDir: process.cwd(),
+        contents: `
+        import {createRoot} from 'react-dom/client';
+        import {EnrollmentButton} from './src/web/CoordinationPanel.js';
+        createRoot(document.getElementById('root')).render(<EnrollmentButton/>);
+      `,
+      },
+      jsx: 'automatic',
+      bundle: true,
+      write: false,
+      format: 'iife',
+      platform: 'browser',
+      define: { 'process.env.NODE_ENV': '"production"' },
+    });
+    const { chromium, expect } = await import('@playwright/test');
+    const browser = await chromium.launch({ headless: true });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    const origin = 'http://127.0.0.1:18213';
+    await page.context().addCookies([
+      {
+        name: 'dashboard_session',
+        value: f.owner,
+        url: origin,
+        httpOnly: true,
+        sameSite: 'Strict',
+      },
+    ]);
+    await page.route('**/*', async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname === '/')
+        return route.fulfill({
+          contentType: 'text/html',
+          body: '<!doctype html><meta charset="utf-8"><div id="root"></div><script src="/fixture.js"></script>',
+        });
+      if (url.pathname === '/fixture.js')
+        return route.fulfill({ contentType: 'text/javascript', body: outputFiles[0].text });
+      const method = req.method();
+      if (!(
+        (method === 'GET' && ['/api/coordination', '/api/sessions'].includes(url.pathname)) ||
+        (method === 'POST' && url.pathname === '/api/coordination/dot-attachment-review')
+      ))
+        return route.abort();
+      const headers = await req.allHeaders();
+      const result = await f.app.inject({
+        method,
+        url: url.pathname + url.search,
+        headers: {
+          host: url.host,
+          cookie: headers.cookie,
+          ...(method === 'POST' && {
+            'content-type': headers['content-type'],
+            'x-codex-status': headers['x-codex-status'],
+            origin: headers.origin,
+          }),
+        },
+        payload: req.postData() ?? undefined,
+      });
+      await route.fulfill({
+        contentType: 'application/json',
+        status: result.statusCode,
+        body: result.body,
+      });
+    });
+    await page.goto(origin);
+    await page.getByRole('button', { name: 'Manage enrollment' }).click();
+    const transfer = (id: string) =>
+      page.getByRole('group', { name: 'Artifact transfer' }).filter({ hasText: id });
+    const first = transfer(request.retryId);
+    await first.getByRole('button', { name: 'Inspect transfer' }).click();
+    await expect(first).toContainText(selected.messageId);
+    await expect(first).toContainText(selected.attachmentId);
+    await expect(first).toContainText(receipt.fileId);
+    await expect(first).toContainText(receipt.sha256);
+    await expect(first).toContainText(request.session);
+    await first.getByRole('button', { name: 'Reject transfer' }).click();
+    await expect.poll(async () => (await f.call(propose, request)).state).toBe('rejected');
+    const next = transfer(second.retryId);
+    await next.getByRole('button', { name: 'Inspect transfer' }).click();
+    await next.getByRole('button', { name: 'Approve this file for this worker' }).click();
+    await expect.poll(async () => (await f.call(propose, second)).state).toBe('approved');
+    assert.equal((await f.call(begin, second)).state, 'awaiting');
+    await next.getByRole('button', { name: 'Revoke before publication' }).click();
+    await expect.poll(async () => (await f.call(propose, second)).state).toBe('revoked');
+    assert.ok((await f.call(begin, second)).error);
+    assert.deepEqual(readdirSync(f.workspace), ['.git']);
+  });
+}

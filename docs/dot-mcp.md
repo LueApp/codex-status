@@ -285,6 +285,36 @@ The default requires an authenticated dashboard operator to approve each new bri
 
 5. Open the private custom connection under [ChatGPT Plugins](https://chatgpt.com/plugins), select **Refresh** and verify the tools below. If creating a new private connection, use **+ → Add custom MCP server → Tunnel** and select the same tunnel. Keep the tunnel private. Never expose the dashboard port. See [OpenAI connection and refresh instructions](https://developers.openai.com/plugins/deploy/connect-chatgpt). If a plugin only allows `demo`, it still advertises the old pilot schema or points to a different server. Check the private tunnel and workspace, select **Refresh** on the existing connection and use a fresh chat with the plugin selected via `@` to verify the new tools. Keep your existing Dot. Recheck there before sending a brief. Changing a sandbox cannot refresh a plugin. Never send a real task to the demo.
 
+## Opt in to reviewed artifact transfers
+
+Artifact transfers default to **off**. Use the owner CLI from the original Linux machine with a local, loopback-only service, the current reviewed Dot connection and an enrolled worker. Confirm the project, coordinator folder and review mode with `status` first. A direct-trust grant cannot enable transfers. The worker must be idle with effective workspace-write permission and no pending permission change. Keep the private service data directory and worker workspace separate on the same filesystem.
+
+With the matching service and bridge installed, substitute the exact project label for `example`. Run these commands in the owner's terminal only if file transfers are wanted.
+
+```sh
+bridge="$HOME/.local/lib/codex-status/dist/server/dot/cli.js"
+node "$bridge" status
+node "$bridge" artifacts --project example --policy enable
+node "$bridge" status
+```
+
+Check for **Artifact handoff enabled with local review**. The private setting covers only this reviewed grant, machine, collector and service. It changes no session permissions. Every caller of this private connection can now propose a file. The setting gives no caller permission to approve it.
+
+The bridge discovers tools at startup. When work is idle, refresh just the existing Dot bridge with `systemctl --user restart codex-status-dot.service`, then refresh the existing connection under **Plugins** in ChatGPT. Keep the same grant and tunnel. Check for `propose_attachment_handoff`, `begin_artifact_handoff`, `finalize_artifact_handoff` and `get_artifact_handoff_status`. The dashboard and collector need no restart for this setting.
+
+1. Propose one exact reviewed report or one explicitly selected attachment with its message ID, attachment ID and immutable receipt. Keep one retry ID. A task's current Done must follow the pinned report with only successful terminal events in between. Done alone never grants transfer permission.
+2. On the original machine, open the service's own local dashboard. Under **Overview → Manage enrollment → Enrolled participants**, select **Inspect transfer** for the worker. Verify the source, item and backing IDs, version, filename, size, SHA-256, worker, permission version, workspace and expiry. Approve that file for that worker or reject it. Use **Revoke before publication** to withdraw approval. The ten-minute window starts at proposal time.
+3. Only the official Dot helper may materialize the exact receipt into the generated private stage. If that transport is unavailable, stop. Do not supply a path, URL, credentials, replacement version or another machine. Finalize with the same retry ID and check status after a lost reply. For `recovering`, retry the identical finalize while authorization is current. The service does not download provider files.
+
+To withdraw access, use the same project on the original machine.
+
+```sh
+node "$bridge" artifacts --project example --policy disable
+node "$bridge" status
+```
+
+Check for **Artifact handoff disabled**. The service refuses subsequent transfer calls immediately, including calls from a bridge with cached tools. Refresh the bridge and plugin as above to remove the tools. Disabling does not remove published files. Re-enabling requires fresh proposals and decisions. Disconnect removes the setting.
+
 ## Queue assignments directly from Dot
 
 On 0.35.0 or later, you can choose once to let a dedicated private connection queue assignments and follow-ups. Every caller on that connection can then launch work and consume plan usage. The service cannot tell who typed an instruction in chat. Keep the connection private. Session permission changes still require a local decision.

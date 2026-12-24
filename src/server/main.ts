@@ -36,6 +36,9 @@ if (
   );
 const { app, store } = await buildApp({
   mode,
+  // Only loopback installations can consult the owner's grant-specific CLI policy.
+  artifactHandoff:
+    mode === 'local' && ['127.0.0.1', '::1', 'localhost'].includes(host) ? 'owner' : undefined,
   serviceUpdater: mode === 'local' ? installedServiceUpdater() : undefined,
   dbPath: process.env.DB_PATH ?? './data/dashboard.sqlite',
   runSummary: {
