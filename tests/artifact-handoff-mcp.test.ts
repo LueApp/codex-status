@@ -33,15 +33,9 @@ import { ActiveSessionRpc, CatalogRpc } from '../src/collector/app-server.js';
 import { Spool } from '../src/collector/spool.js';
 import { buildApp } from '../src/server/app.js';
 import { createAuth } from '../src/server/auth.js';
-import {
-  activeGrant,
-  digest,
-  privatePath,
-  resolveTarget,
-  type Grant,
-} from '../src/server/dot/binding.js';
+import { digest, privatePath, resolveTarget, type Grant } from '../src/server/dot/binding.js';
 import { artifactFile, enableArtifacts } from '../src/server/dot/artifact-policy.js';
-import { localCall } from '../src/server/dot/connection.js';
+import { connectBridgeService } from '../src/server/dot/connection.js';
 import { Events } from '../src/server/dot/events.js';
 import { sessionList } from '../src/server/dot/permissions.js';
 import { adapter } from '../src/server/dot/server.js';
@@ -51,9 +45,13 @@ import { attachmentReceipt } from '../src/shared/artifact-handoff.js';
 
 const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 const key = () => randomBytes(32).toString('base64url');
-const begin = 'begin_artifact_handoff',
+const propose = 'propose_attachment_handoff',
+  begin = 'begin_artifact_handoff',
   finalize = 'finalize_artifact_handoff',
   status = 'get_artifact_handoff_status';
+const artifactNames = [propose, begin, finalize, status];
+const listedArtifacts = ({ tools }: { tools: { name: string }[] }) =>
+  tools.map(({ name }) => name).filter((name) => name.includes('handoff'));
 const bytes = Buffer.from('isolated project sample\n');
 const metadata = {
   artifactId: 'libfile_PilotCase',
@@ -116,6 +114,8 @@ async function fixture(
   enabled = true,
   attachmentOnly = false,
   options: {
+    connection?: 'direct' | 'read-only';
+    runtimeDisabled?: boolean;
     native?: boolean;
     adjacent?: boolean;
     runOnly?: boolean;
@@ -147,7 +147,7 @@ async function fixture(
       spoolPath,
       backendUrl: 'http://127.0.0.1:1',
     },
-    artifactHandoff: 'owner' as const,
+    artifactHandoff: options.runtimeDisabled ? undefined : ('owner' as const),
   };
   // Separate empty synthetic roots for the production Git writer guard.
   for (const cwd of [lead, workspace])
@@ -286,7 +286,7 @@ async function fixture(
   const base: Grant = {
     ...resolveTarget(db, project, lead).binding,
     id: randomUUID(),
-    mode: 'review',
+    mode: options.connection === 'direct' ? 'direct' : 'review',
     tokenHash: digest(serviceKey),
   };
   const grantFile = join(spoolPath + '.dot', 'grant.json');
@@ -325,12 +325,13 @@ async function fixture(
       ],
       { env: { ...process.env, HOME: root }, stdio: 'ignore' },
     );
-  const connection = new StatusSource(config.dbPath, group, project, base, spoolPath);
+  const readOnly = options.connection === 'read-only';
+  const connection = readOnly
+    ? new StatusSource(config.dbPath, group, project)
+    : new StatusSource(config.dbPath, group, project, base, spoolPath);
   const events = new Events(connection, ':memory:', 'test');
   const dot = (data: object) => local('dot', data, serviceKey);
-  const check = await dot({ op: 'check', project });
-  assert.equal(check.statusCode, 200);
-  // Exercise localCall and both HTTP boundaries in memory. No network or provider.
+  // Exercise bridge startup, localCall and both HTTP boundaries in memory. No network or provider.
   let loseNext = false;
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     assert.equal(url, 'http://127.0.0.1:1/api/coordination/dot');
@@ -346,12 +347,12 @@ async function fixture(
     }
     return new Response(response.body, { status: response.statusCode });
   });
-  const mcp = adapter(connection, token, undefined, {
-    updates: events,
-    artifacts: check.json().artifacts,
-    valid: () => activeGrant(spoolPath)?.tokenHash === digest(serviceKey),
-    call: localCall(1, serviceKey),
-  });
+  const mcp = readOnly
+    ? adapter(connection, token, events)
+    : adapter(connection, token, undefined, {
+        updates: events,
+        ...(await connectBridgeService({ spool: spoolPath, port: 1 }, base, serviceKey)),
+      });
   close.push(
     () => connection.close(),
     () => events.close(),
@@ -465,11 +466,18 @@ async function fixture(
   };
 }
 
-test('MCP handoff is absent and rejected without the isolated service opt-in', async (t) => {
+async function deniedByService(f: Awaited<ReturnType<typeof fixture>>, request: object) {
+  for (const name of artifactNames) {
+    const result = await f.call(name, name === propose || name === begin ? request : f.retry);
+    assert.deepEqual(result, { error: { code: -32000, message: 'Artifact handoff unavailable.' } });
+  }
+}
+
+test('reviewed MCP lists the same schemas before and after first opt-in without a restart', async (t) => {
   const f = await fixture(t, false);
-  for (const name of [propose, begin, finalize, status])
-    assert.ok(!(await f.list()).includes(name));
-  assert.ok((await f.call(begin, f.body)).error);
+  const catalog = await f.rpc('tools/list');
+  assert.deepEqual(listedArtifacts(catalog), artifactNames);
+  await deniedByService(f, f.body);
   assert.equal((await f.dot({ ...f.body, op: begin })).statusCode, 403);
   assert.equal((await f.reviewAttachment({})).statusCode, 404);
   assert.equal((await f.dashboard()).artifacts, undefined);
@@ -477,6 +485,76 @@ test('MCP handoff is absent and rejected without the isolated service opt-in', a
     f.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='coord_dot_artifacts'").get(),
     undefined,
   );
+  assert.deepEqual(readdirSync(f.workspace), ['.git']);
+  f.cli('enable');
+  assert.deepEqual(await f.rpc('tools/list'), catalog);
+  await f.approve(f.body);
+  assert.equal((await f.call(begin, f.body)).state, 'awaiting');
+});
+
+test('service runtime gate refuses all four MCP tools even with an owner policy', async (t) => {
+  const f = await fixture(t, true, false, { runtimeDisabled: true });
+  assert.ok(existsSync(f.file));
+  assert.deepEqual(listedArtifacts(await f.rpc('tools/list')), artifactNames);
+  await deniedByService(f, f.body);
+  assert.equal(
+    f.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='coord_dot_artifacts'").get(),
+    undefined,
+  );
+});
+
+for (const connection of ['direct', 'read-only'] as const) {
+  test(`${connection} MCP connections cannot discover or call artifact tools`, async (t) => {
+    const f = await fixture(t, connection === 'read-only', false, { connection });
+    const names = await f.list();
+    if (connection === 'read-only') assert.deepEqual(names, ['get_project_status']);
+    else assert.ok(names.includes('get_project_request'));
+    for (const name of artifactNames) {
+      assert.ok(!names.includes(name));
+      const args = name === propose || name === begin ? f.body : f.retry;
+      assert.equal((await f.call(name, args)).error.code, -32602);
+    }
+  });
+}
+
+test('MCP excludes stale enrollment and rejects changed or withdrawn grants on list and call', async (t) => {
+  const f = await fixture(t);
+  assert.equal((await f.rpc('tools/list', {}, key())).error, 401);
+  await f.approve(f.body);
+  const begun = await f.call(begin, f.body);
+  writeFileSync(begun.stagePath, bytes, { flag: 'wx', mode: 0o600 });
+  f.db.exec('UPDATE coord_groups SET active=0');
+  assert.deepEqual(listedArtifacts(await f.rpc('tools/list')), []);
+  assert.equal((await f.call(status, f.retry)).error.code, -32602);
+  f.db.exec('UPDATE coord_groups SET active=1');
+  assert.equal((await f.call(status, f.retry)).state, 'staged');
+  const revoked = async () => {
+    assert.equal((await f.rpc('tools/list')).error, 403);
+    for (const name of artifactNames) {
+      const args = name === propose || name === begin ? f.body : f.retry;
+      assert.equal((await f.call(name, args)).error, 403);
+    }
+  };
+  for (const change of [
+    { mode: 'direct' as const },
+    { id: randomUUID() },
+    { tokenHash: digest(key()) },
+    { project: 'other' },
+    { group: randomUUID() },
+    { coordinator: randomUUID() },
+    { profileHash: digest('changed') },
+    { cwd: f.workspace },
+    { stdio: true },
+  ]) {
+    f.install({ ...f.base, ...change });
+    await revoked();
+  }
+  f.install(f.base);
+  chmodSync(f.grantFile, 0o644);
+  await revoked();
+  unlinkSync(f.grantFile);
+  await revoked();
+  assert.deepEqual(readdirSync(f.workspace), ['.git']);
 });
 
 test('MCP resolves an exact general receipt through enrollment, stage, status and retry', async (t) => {
@@ -484,7 +562,7 @@ test('MCP resolves an exact general receipt through enrollment, stage, status an
     await fixture(t);
   assert.equal((await rpc('tools/call', { name: propose, arguments: body }, key())).error, 401);
   const tools = (await rpc('tools/list')).tools;
-  for (const name of [propose, begin, finalize, status]) {
+  for (const name of artifactNames) {
     const info = tools.find((tool: { name: string }) => tool.name === name);
     assert.equal(info.inputSchema.additionalProperties, false);
     assert.equal(info.inputSchema.properties.project.const, project);
@@ -494,7 +572,7 @@ test('MCP resolves an exact general receipt through enrollment, stage, status an
   assert.ok((await call(begin, body)).error);
   await approve(body);
   const names = await list();
-  for (const name of [propose, begin, finalize, status]) assert.ok(names.includes(name));
+  for (const name of artifactNames) assert.ok(names.includes(name));
   const { sessions } = await call('get_project_status', { project, includeSessions: true });
   assert.equal(sessions.find((s: { role: string }) => s.role === 'worker').session, body.session);
   assert.ok((await call(status, retry)).error);
@@ -637,7 +715,6 @@ test('current grant, expiration, permission version and review are required even
   assert.deepEqual(readdirSync(workspace), ['.git']);
 });
 
-const propose = 'propose_attachment_handoff';
 const { sourceRevision: _, ...receipt } = { ...metadata, version: 0 };
 const selected = {
   kind: 'selected-attachment',
@@ -1162,19 +1239,43 @@ test('owner CLI opt-in follows only the original reviewed grant and withdrawal i
   assert.equal(await check(), undefined);
 });
 
-test('cached MCP tools cannot use a disabled or re-enabled approval', async (t) => {
+test('MCP catalog survives disable and re-enable but an approved staged transfer does not', async (t) => {
   const f = await inbound(t);
+  const catalog = await f.rpc('tools/list');
+  assert.deepEqual(listedArtifacts(catalog), artifactNames);
   await f.approveSelected();
   const begun = await f.call(begin, f.request);
   writeFileSync(begun.stagePath, bytes, { flag: 'wx', mode: 0o600 });
   f.cli('enable');
   assert.equal((await f.call(status, f.retry)).state, 'staged');
   f.cli('disable');
-  await f.denied();
+  assert.deepEqual(await f.rpc('tools/list'), catalog);
+  await deniedByService(f, f.request);
   assert.equal((await f.dashboard()).artifacts, undefined);
   f.cli('enable');
+  assert.deepEqual(await f.rpc('tools/list'), catalog);
+  assert.ok((await f.call(propose, f.request)).error);
   await f.denied();
   assert.equal(existsSync(join(f.workspace, begun.destination)), false);
+  const fresh = { ...f.request, retryId: randomUUID() };
+  assert.equal((await f.call(propose, fresh)).state, 'pending');
+  assert.ok((await f.call(begin, fresh)).error);
+  const ref = { ...f.ref, retryId: fresh.retryId };
+  assert.equal(
+    (await f.reviewAttachment({ ...ref, action: 'approve', fingerprint: f.fingerprint }))
+      .statusCode,
+    409,
+  );
+  const { fingerprint } = (await f.reviewAttachment({ ...ref, action: 'inspect' })).json();
+  const approval = await f.reviewAttachment({ ...ref, action: 'approve', fingerprint });
+  assert.equal(approval.json().state, 'approved');
+  const next = await f.call(begin, fresh);
+  assert.equal(next.state, 'awaiting');
+  writeFileSync(next.stagePath, bytes, { flag: 'wx', mode: 0o600 });
+  const retry = { project: fresh.project, retryId: fresh.retryId };
+  assert.equal((await f.call(finalize, retry)).reconciled, false);
+  assert.equal((await f.call(status, retry)).state, 'published');
+  assert.deepEqual(readFileSync(join(f.workspace, next.destination)), bytes);
 });
 
 test('current Done adjacent to a post-run report remains valid', async (t) => {

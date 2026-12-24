@@ -379,7 +379,7 @@ async function main() {
       v.policy,
       'for',
       b.project,
-      '· verify with status and refresh the Dot bridge. Each file still needs local review.',
+      '· verify with status. Each file still needs local review.',
     );
     return;
   }

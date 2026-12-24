@@ -6,6 +6,7 @@ import { existsSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { activeGrant, digest, privatePath, type Grant, type DotInput } from './binding.js';
 import { attention, Events, hash, RpcError, sessionUpdates, updates } from './events.js';
@@ -140,28 +141,22 @@ export function clientConfig(url: string, keyFile: string) {
   });
 }
 
-export async function openBridge(paths: Paths, grant: Grant, serviceKey: string, send?: Post) {
-  const state = paths.spool + '.dot';
-  const valid = () => {
-    const live = activeGrant(paths.spool);
-    return (
-      !!live &&
-      live.id === grant.id &&
-      live.tokenHash === digest(serviceKey) &&
-      live.group === grant.group &&
-      live.project === grant.project
-    );
-  };
-  if (!valid()) throw Error('Dot grant unavailable.');
+export async function connectBridgeService(
+  paths: Pick<Paths, 'spool' | 'port'>,
+  grant: Grant,
+  serviceKey: string,
+) {
+  // A mode or enrollment change invalidates this bridge even if the key was reused.
+  const valid = () => isDeepStrictEqual(activeGrant(paths.spool), grant);
+  if (grant.tokenHash !== digest(serviceKey) || !valid()) throw Error('Dot grant unavailable.');
   const call = localCall(paths.port, serviceKey);
-  let artifacts: true | undefined;
   // At login systemd can start both services before the dashboard starts listening.
   // Retry only the read-only readiness probe, never a submission or decision.
   for (let n = 0; ; n++) {
     try {
       const check = await call({ op: 'check', project: grant.project });
-      if (check.artifacts === true) artifacts = true;
-      break;
+      if (check.mode !== grant.mode || !valid()) throw Error('Dot grant unavailable.');
+      return { call, valid };
     } catch (error) {
       if (
         n >= 4 ||
@@ -174,6 +169,11 @@ export async function openBridge(paths: Paths, grant: Grant, serviceKey: string,
       await delay(250 * 2 ** n);
     }
   }
+}
+
+export async function openBridge(paths: Paths, grant: Grant, serviceKey: string, send?: Post) {
+  const state = paths.spool + '.dot';
+  const { call, valid } = await connectBridgeService(paths, grant, serviceKey);
   const source = new StatusSource(paths.dashboard, grant.group, grant.project, grant, paths.spool);
   if (!source.position()) throw Error('Coordinator unavailable.');
   const owner = hash(grant.group, grant.project, grant.id, serviceKey);
@@ -194,7 +194,7 @@ export async function openBridge(paths: Paths, grant: Grant, serviceKey: string,
     results = watch(updates),
     sessions = source.canRequestPermissions ? watch(sessionUpdates) : undefined;
   const auth = randomBytes(32).toString('base64url');
-  const app = adapter(source, auth, events, { call, valid, updates: results, sessions, artifacts });
+  const app = adapter(source, auth, events, { call, valid, updates: results, sessions });
   const work = mkdtempSync(join(state, 'runtime-' + process.pid + '-'));
   const keyFile = join(work, 'header.key'),
     config = join(work, 'client.yaml');

@@ -4076,6 +4076,10 @@ test('Dot submits one private brief through MCP, reviewed by A with one slot, a 
       [
         'get_project_status',
         'request_session_permission',
+        'propose_attachment_handoff',
+        'begin_artifact_handoff',
+        'finalize_artifact_handoff',
+        'get_artifact_handoff_status',
         'get_project_request',
         'submit_project_task',
         'cancel_project_task',
@@ -4092,8 +4096,11 @@ test('Dot submits one private brief through MCP, reviewed by A with one slot, a 
         'mark_session_done',
       ],
     );
-    assert.equal(tools[3].annotations.readOnlyHint, false);
-    assert.equal(tools[1].annotations.readOnlyHint, false);
+    for (const name of ['submit_project_task', 'request_session_permission'])
+      assert.equal(
+        tools.find((tool: { name: string }) => tool.name === name).annotations.readOnlyHint,
+        false,
+      );
     assert.equal((await call('get_project_status', { project })).sessions, undefined);
     const sessionView = await call('get_project_status', { project, includeSessions: true });
     assert.equal(sessionView.sessions.length, 2);

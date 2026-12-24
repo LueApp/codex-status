@@ -300,7 +300,11 @@ node "$bridge" status
 
 Check for **Artifact handoff enabled with local review**. The private setting covers only this reviewed grant, machine, collector and service. It changes no session permissions. Every caller of this private connection can now propose a file. The setting gives no caller permission to approve it.
 
-The bridge discovers tools at startup. When work is idle, refresh just the existing Dot bridge with `systemctl --user restart codex-status-dot.service`, then refresh the existing connection under **Plugins** in ChatGPT. Keep the same grant and tunnel. Check for `propose_attachment_handoff`, `begin_artifact_handoff`, `finalize_artifact_handoff` and `get_artifact_handoff_status`. The dashboard and collector need no restart for this setting.
+On the current private reviewed connection, `tools/list` includes `propose_attachment_handoff`, `begin_artifact_handoff`, `finalize_artifact_handoff` and `get_artifact_handoff_status` even while transfers are off. The service checks the live policy on every call, including status. Enabling or disabling transfers requires no restart or plugin Refresh.
+
+**Upgrading from 0.50.2.** The old bridge chose its catalog at startup. Once the updated bridge is running, use **Refresh** once on the existing private connection if its cached catalog lacks these tools. Keep the same grant and tunnel.
+
+**Future schema changes.** The [MCP tools specification](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#list-changed-notification) defines `notifications/tools/list_changed` for catalog changes. This bridge handles individual HTTP requests and does not advertise `tools.listChanged` or send those notifications. Policy changes leave the catalog unchanged. For actual schema changes, plan on manual Refresh until automatic rediscovery in ChatGPT is verified.
 
 1. Propose one exact reviewed report or one explicitly selected attachment with its message ID, attachment ID and immutable receipt. Keep one retry ID. A task's current Done must follow the pinned report with only successful terminal events in between. Done alone never grants transfer permission.
 2. On the original machine, open the service's own local dashboard. Under **Overview → Manage enrollment → Enrolled participants**, select **Inspect transfer** for the worker. Verify the source, item and backing IDs, version, filename, size, SHA-256, worker, permission version, workspace and expiry. Approve that file for that worker or reject it. Use **Revoke before publication** to withdraw approval. The ten-minute window starts at proposal time.
@@ -313,7 +317,7 @@ node "$bridge" artifacts --project example --policy disable
 node "$bridge" status
 ```
 
-Check for **Artifact handoff disabled**. The service refuses subsequent transfer calls immediately, including calls from a bridge with cached tools. Refresh the bridge and plugin as above to remove the tools. Disabling does not remove published files. Re-enabling requires fresh proposals and decisions. Disconnect removes the setting.
+Check for **Artifact handoff disabled**. The service refuses all four calls immediately, even for a previously approved or staged transfer. Published files remain in place. Re-enabling requires a fresh retry ID, proposal and local approval. Disconnect removes the setting.
 
 ## Queue assignments directly from Dot
 

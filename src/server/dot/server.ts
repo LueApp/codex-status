@@ -105,7 +105,6 @@ function artifactTools(project: string) {
   });
 }
 export type Bridge = {
-  artifacts?: true;
   call: (input: DotInput) => Promise<unknown>;
   updates: Events;
   sessions?: Events;
@@ -285,6 +284,9 @@ function monitoring(watch: Events) {
 }
 export function adapter(source: StatusSource, token: string, events?: Events, bridge?: Bridge) {
   const watches = [events, bridge?.updates, bridge?.sessions].filter((w): w is Events => !!w);
+  // Discovery follows the reviewed connection. The service checks the live
+  // owner policy and approval on every handoff call, including status.
+  const reviewedProject = () => source.canRequestPermissions && source.position();
   if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw Error('Invalid adapter credential');
   const app = Fastify({ logger: false, bodyLimit: 16384, requestTimeout: 15000 });
   app.addHook('onRequest', async (req, reply) => {
@@ -356,9 +358,7 @@ export function adapter(source: StatusSource, token: string, events?: Events, br
           tools: [
             toolInfo(source.project, source.canRequestPermissions, !!bridge),
             ...(bridge && source.canRequestPermissions ? [permissionTool(source.project)] : []),
-            ...(bridge?.artifacts && source.canRequestPermissions
-              ? artifactTools(source.project)
-              : []),
+            ...(bridge && reviewedProject() ? artifactTools(source.project) : []),
             ...(bridge
               ? [
                   requestTool(source.project, false),
@@ -374,8 +374,7 @@ export function adapter(source: StatusSource, token: string, events?: Events, br
         const name = z.object({ name: z.string() }).parse(p).name;
         if (bridge && name !== tool) {
           if (Object.hasOwn(artifactArgs, name)) {
-            if (!bridge.artifacts || !source.canRequestPermissions || !source.position())
-              throw new RpcError(-32602, 'Artifact handoff unavailable.');
+            if (!reviewedProject()) throw new RpcError(-32602, 'Artifact handoff unavailable.');
             const args = artifactArgs[name as keyof typeof artifactArgs].parse(
               z.object({ arguments: z.unknown() }).parse(p).arguments,
             );
