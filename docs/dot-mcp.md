@@ -245,7 +245,7 @@ With automatic assignments enabled on a private reviewed connection, refresh the
 
 Only a live prompt linked to a single current request is eligible. The notification contains a request key and a reminder. After escalation, anyone with this private connection can read the eligible question and options and provide an answer. Treat this connection as trusted. Keep sensitive content out of questions and answers. Fields marked secret, detected sensitive text and unsupported prompts stay on the dashboard. The text checks cannot detect every sensitive value. Session permissions and execution approvals remain separate. Manual assignment review, paused projects and unrelated sessions do not use this answer path.
 
-For a missing baseline, ask for verified status only. Keep helper commands and locations on the dashboard. The following single blocking question uses the supported wording for **获取指定基线**. Ask **官方 main 是否已拉取到新隔离仓库？** with these choices in order.
+For a missing baseline, ask for verified status only. Keep helper commands and locations on the dashboard. The following single live question (blocking or nonblocking) uses the supported wording for **获取指定基线**. Ask **官方 main 是否已拉取到新隔离仓库？** with these choices in order.
 
 | Choice | Description | Project answer |
 | --- | --- | --- |
@@ -253,7 +253,7 @@ For a missing baseline, ask for verified status only. Keep helper commands and l
 | 已有本地副本 | 提供本地副本或 bundle 的位置。 | Dashboard only |
 | 暂时无法拉取 | 保留基线要求，继续离线准备。 | `2` |
 
-The shared view replaces the body and accepts only the displayed option numbers. Report Dot’s own verification with `respondent: "dot"`. If the repository or status is uncertain, leave the question open. Never infer completion or permission to act. The worker must independently verify the required commit.
+The shared view replaces the body and accepts only the displayed option numbers. Report Dot’s own verification with `respondent: "dot"`. If the repository or status is uncertain, leave the question open. Never infer completion or permission to act. The worker must independently verify the required commit. A nonblocking question may expire while the worker continues; never answer a closed question or restart its turn.
 
 If a worker **reports** a question at the end of its turn, the coordinator can resolve it and send that worker the next revision. If the decision reaches Dot, check the request before sending a linked follow-up. Never replay an unanswered notification as an assignment.
 

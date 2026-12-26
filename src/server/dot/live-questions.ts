@@ -155,6 +155,8 @@ export function standaloneQuestion(prompt: QuestionControl, redact = configuredR
 // A label alone cannot tell us what answering it would authorize. Accept only
 // this status question, with at most one literal repository path. In particular,
 // never try to strip a command or interpret the rest of a private paragraph.
+// A native status question may be nonblocking; the current turn and
+// collector acknowledgement still determine whether it can be answered.
 const baselineBody =
   /^(?:两次只读 Git fetch 均被拒绝，缺少指定基线。)?官方 main 是否已拉取到新隔离仓库(?: `(?:\/[\w-][\w.-]*){2,}`)?？$/;
 const baselineOptions = [
@@ -177,7 +179,6 @@ export function projectQuestion(prompt: QuestionControl) {
     const { options } = field;
     const text = questionParts(prompt).join('\n');
     if (
-      !prompt.blocking ||
       fields.length !== 1 ||
       field.header !== '获取指定基线' ||
       !baselineBody.test(field.question) ||

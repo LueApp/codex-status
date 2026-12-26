@@ -11,10 +11,13 @@ import { once } from 'node:events';
 import { Coordination } from '../src/server/coordination.js';
 import type { Store } from '../src/server/store.js';
 import { Executions } from '../src/server/execution.js';
+import { ActiveSessionRpc } from '../src/collector/app-server.js';
+import { RunQuestions } from '../src/collector/run-questions.js';
 import {
   messageFields,
   messageQuestionSchema,
   type QuestionAnswer,
+  type QuestionControl,
 } from '../src/shared/questions.js';
 import { agentCommand } from '../src/shared/coordination.js';
 import { adapter } from '../src/server/dot/server.js';
@@ -908,11 +911,11 @@ test('a Git constraint permits structured project choices without waiving privat
   assert.equal(privateSessionAnswer('Keep the current base'), false);
 });
 
-function baselinePrompt() {
+function baselinePrompt(blocking = true) {
   return {
     executionId: randomUUID(),
     token: randomUUID(),
-    blocking: true,
+    blocking,
     questions: [
       {
         header: '获取指定基线',
@@ -930,8 +933,8 @@ function baselinePrompt() {
   };
 }
 
-test('project baseline status requires the entire safe shape, including the hidden choice', () => {
-  const prompt = baselinePrompt();
+function checkBaselineProjection(blocking: boolean) {
+  const prompt = baselinePrompt(blocking);
   const [field] = prompt.questions;
   const view = (change: Partial<typeof field>) =>
     projectQuestion({ ...prompt, questions: [{ ...field, ...change }] });
@@ -950,7 +953,7 @@ test('project baseline status requires the entire safe shape, including the hidd
   );
   assert.doesNotMatch(JSON.stringify(safe), /canary|fixture|Git fetch|副本|bundle/);
   assert.equal(field.options.length, 3);
-  assert.equal(projectQuestion({ ...prompt, blocking: false }), undefined);
+  assert.equal(safe.blocking, blocking);
   assert.equal(projectQuestion({ ...prompt, questions: [field, field] }), undefined);
   for (const change of [
     { header: 'Other' },
@@ -984,15 +987,20 @@ test('project baseline status requires the entire safe shape, including the hidd
         undefined,
       );
   }
-});
+}
 
-test('project baseline worker review and escalation share the same permitted choices', async (t) => {
+test('blocking project baseline status requires the entire safe shape', () =>
+  checkBaselineProjection(true));
+test('nonblocking project baseline status requires the entire safe shape', () =>
+  checkBaselineProjection(false));
+
+async function checkBaselineWorker(t: TestContext, blocking: boolean) {
   const { db, group, a, w, assign } = await fixture(t);
   await assign('BASE');
   const { seq, execution } = db
     .prepare("UPDATE coord_messages SET state='running' WHERE task='BASE' RETURNING seq,execution")
     .get()!;
-  const prompt = { ...baselinePrompt(), executionId: String(execution) };
+  const prompt = { ...baselinePrompt(blocking), executionId: String(execution) };
   const record = {
     id: execution,
     turnStarted: true,
@@ -1013,6 +1021,7 @@ test('project baseline worker review and escalation share the same permitted cho
   });
   const review = live.review(group, decision)!;
   assert.deepEqual(review.questions, projectQuestion(prompt)!.questions);
+  assert.equal(review.blocking, blocking);
   assert.deepEqual(live.escalated(group, 'REQ'), []);
   for (const answers of [[{ option: 1 }], [{ text: '已拉取' }]])
     await assert.rejects(
@@ -1021,12 +1030,17 @@ test('project baseline worker review and escalation share the same permitted cho
     );
   live.resolve(group, { op: 'escalate-question', decision });
   assert.deepEqual(live.escalated(group, 'REQ'), [review]);
-});
+}
 
-test('project baseline answers use the exposed indices and exact live turn, with a confirmed Dot receipt', async (t) => {
+test('blocking project baseline worker review and escalation share the same permitted choices', (t) =>
+  checkBaselineWorker(t, true));
+test('nonblocking project baseline worker review and escalation share the same permitted choices', (t) =>
+  checkBaselineWorker(t, false));
+
+async function checkBaselineReceipt(t: TestContext, blocking: boolean) {
   const { db, group, a } = await fixture(t);
-  const prompt = baselinePrompt();
-  const { executionId: id, token } = prompt;
+  const fixturePrompt = baselinePrompt(blocking);
+  const { executionId: id } = fixturePrompt;
   const { lastInsertRowid: seq } = db
     .prepare(
       `INSERT INTO coord_messages(gid,key,kind,task,revision,sender,recipient,returnTo,payload,state,execution,enqueued)
@@ -1042,9 +1056,61 @@ test('project baseline answers use the exposed indices and exact live turn, with
     coordination: { group, sequences: [seq], role: 'coordinator' },
   };
   const sent: QuestionAnswer[] = [];
-  const pending = { prompt, finish: undefined as ((ok: boolean) => void) | undefined };
-  const questions = new Map([[token, pending]]);
-  const child = { send: ({ submission }: { submission: QuestionAnswer }) => sent.push(submission) };
+  const replies: unknown[] = [];
+  let release!: () => void;
+  let ack = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const rpc = new ActiveSessionRpc();
+  rpc.respond = async (rpcId, payload) => {
+    replies.push({ rpcId, payload });
+    await ack;
+  };
+  const questions = new Map<string, { prompt: QuestionControl; finish?: (ok: boolean) => void }>();
+  const queue = new RunQuestions(
+    rpc,
+    (s) => s,
+    (message) => {
+      if (message.type === 'question') {
+        const prompt = { executionId: id, ...message.prompt };
+        questions.set(prompt.token, { prompt });
+      } else {
+        const pending = questions.get(message.token);
+        questions.delete(message.token);
+        pending?.finish?.(message.answered);
+      }
+    },
+  );
+  const open = (rpcId: string) => {
+    const fields = fixturePrompt.questions.map((field, index) => ({
+      ...field,
+      id: 'baseline-' + index,
+    }));
+    assert.equal(
+      queue.open(
+        rpcId,
+        {
+          threadId: 'fixture-thread',
+          turnId: 'fixture-turn',
+          isBlocking: blocking,
+          questions: fields,
+        },
+        'fixture-thread',
+        'fixture-turn',
+      ),
+      true,
+    );
+    return [...questions.values()].at(-1)!.prompt;
+  };
+  const prompt = open('first');
+  const { token } = prompt;
+  let nativeDelivery: Promise<boolean> | undefined;
+  const child = {
+    send: ({ submission }: { submission: QuestionAnswer }) => {
+      sent.push(submission);
+      nativeDelivery = queue.answer(submission);
+    },
+  };
   const runs = Object.assign(Object.create(Executions.prototype), {
     controls: new Map([[id, { record, questions, child }]]),
   });
@@ -1060,16 +1126,17 @@ test('project baseline answers use the exposed indices and exact live turn, with
   assert.equal(live.route(group, token), 'dot');
   const [q] = live.escalated(group, 'REQ');
   assert.deepEqual(q.questions, projectQuestion(prompt)!.questions);
+  assert.equal(q.blocking, blocking);
   assert.equal(q.decision, 'q-' + digest(JSON.stringify(['grant', 'REQ', id, token])).slice(0, 32));
   const notices = db.prepare("SELECT payload FROM coord_messages WHERE kind='dot-live'").all();
   for (const value of [token, id, a, 'canary', 'Git fetch', '副本', 'bundle'])
     assert.ok(!JSON.stringify([q, notices]).includes(value));
-  const answer = (answers: QuestionAnswer['answers'], key = 'REQ') =>
+  const answer = (answers: QuestionAnswer['answers'], key = 'REQ', decision = q.decision) =>
     live.answer(group, {
       op: 'answer',
       project,
       key,
-      decision: q.decision,
+      decision,
       answers,
       respondent: 'dot',
     });
@@ -1089,8 +1156,15 @@ test('project baseline answers use the exposed indices and exact live turn, with
   const delivery = answer(valid);
   assert.deepEqual(sent, [{ token, answers: valid }]);
   assert.deepEqual(receipts(), []);
-  pending.finish!(true);
+  assert.deepEqual(replies, [
+    {
+      rpcId: 'first',
+      payload: { result: { answers: { 'baseline-0': { answers: ['暂时无法拉取'] } } } },
+    },
+  ]);
+  release();
   const { receipt } = await delivery;
+  assert.equal(await nativeDelivery, true);
   assert.deepEqual(
     { ...receipts()[0] },
     {
@@ -1106,15 +1180,34 @@ test('project baseline answers use the exposed indices and exact live turn, with
       answeredAt: receipt!.answeredAt,
     },
   );
-  questions.clear();
-  const next = baselinePrompt();
-  questions.set(next.token, { prompt: { ...next, executionId: id }, finish: undefined });
+  assert.equal(questions.size, 0);
+  const next = open('second');
   tick();
-  assert.notEqual(live.escalated(group, 'REQ')[0].decision, q.decision);
+  const [nextDecision] = live.escalated(group, 'REQ');
+  assert.notEqual(nextDecision.decision, q.decision);
   assert.throws(() => answer(valid), /unavailable/);
   assert.equal(sent.length, 1);
   assert.equal(receipts().length, 1);
-});
+  // A nonblocking/native question may close while its reply is in flight.
+  // No late acknowledgement may credit that closed question or another turn.
+  ack = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const late = assert.rejects(answer(valid, 'REQ', nextDecision.decision), /Answer not confirmed/);
+  assert.deepEqual(sent.at(-1), { token: next.token, answers: valid });
+  queue.clear();
+  release();
+  await late;
+  assert.equal(await nativeDelivery, false);
+  tick();
+  assert.deepEqual(live.escalated(group, 'REQ'), []);
+  assert.equal(receipts().length, 1);
+}
+
+test('blocking project baseline answers use the exact native request and receipt', (t) =>
+  checkBaselineReceipt(t, true));
+test('nonblocking project baseline answers use the exact native request and receipt', (t) =>
+  checkBaselineReceipt(t, false));
 
 test('standalone evidence and control socket restatements keep paths, secrets and operator actions local', () => {
   const question =
@@ -1208,6 +1301,7 @@ test('standalone evidence and control socket restatements keep paths, secrets an
     process.env[key] = 'canary';
     assert.equal(view({}), undefined);
     assert.equal(projectQuestion(baselinePrompt()), undefined);
+    assert.equal(projectQuestion(baselinePrompt(false)), undefined);
     process.env[key] = 'location withheld';
     assert.equal(view({}), undefined);
   } finally {
