@@ -10,13 +10,18 @@ import { createServer } from 'node:https';
 import { once } from 'node:events';
 import { Coordination } from '../src/server/coordination.js';
 import type { Store } from '../src/server/store.js';
-import type { Executions } from '../src/server/execution.js';
-import { messageFields, messageQuestionSchema } from '../src/shared/questions.js';
+import { Executions } from '../src/server/execution.js';
+import {
+  messageFields,
+  messageQuestionSchema,
+  type QuestionAnswer,
+} from '../src/shared/questions.js';
 import { agentCommand } from '../src/shared/coordination.js';
 import { adapter } from '../src/server/dot/server.js';
 import { Events } from '../src/server/dot/events.js';
 import {
   LiveQuestions,
+  projectQuestion,
   shareable,
   privateSessionAnswer,
   standaloneQuestion,
@@ -836,7 +841,7 @@ test('Dot usage is grant scoped and withholds totals for missing counters or sha
   }
 });
 
-test('a standalone branch constraint never waives operator, secret or project question checks', () => {
+test('a Git constraint permits structured project choices without waiving private or operator checks', () => {
   const question =
     'Your no-force-push instructions prevent rewriting the base. Merge locally and push normally?';
   const field = {
@@ -856,6 +861,15 @@ test('a standalone branch constraint never waives operator, secret or project qu
     shareable({ ...prompt, questions: [{ ...field, ...change }] }, 'standalone');
   assert.equal(shareable(prompt), false);
   assert.ok(eligible({}));
+  const projectView = (change: Partial<typeof field>) =>
+    projectQuestion({ ...prompt, questions: [{ ...field, ...change }] });
+  assert.deepEqual(projectView({ isOther: true }), questionView(prompt));
+  assert.equal(projectView({ options: [] }), undefined);
+  assert.equal(projectView({ isSecret: true }), undefined);
+  assert.equal(projectView({ options: [...field.options, ...field.options] }), undefined);
+  for (const label of ['Proceed', 'git reset --hard', 'git clean -fd', '`fixture-helper`'])
+    assert.equal(projectView({ options: [{ label, description: '' }] }), undefined);
+  assert.equal(projectQuestion({ ...prompt, questions: [field, field] }), undefined);
   assert.equal(questionView(prompt).questions[0].allowText, false);
   assert.equal(eligible({ isSecret: true }), false);
   assert.equal(eligible({ question: 'x'.repeat(6001) }), false);
@@ -883,9 +897,223 @@ test('a standalone branch constraint never waives operator, secret or project qu
     assert.ok(!eligible({ header: unsafe }), unsafe);
     assert.ok(!eligible({ options: [{ label: 'Proceed', description: unsafe }] }), unsafe);
     assert.ok(!eligible({ options: [{ label: unsafe, description: 'Option' }] }), unsafe);
+    assert.equal(projectView({ question: question + ' ' + unsafe }), undefined, unsafe);
+    assert.equal(
+      projectView({ options: [{ label: 'Keep base', description: unsafe }] }),
+      undefined,
+      unsafe,
+    );
     assert.ok(privateSessionAnswer(unsafe), unsafe);
   }
   assert.equal(privateSessionAnswer('Keep the current base'), false);
+});
+
+function baselinePrompt() {
+  return {
+    executionId: randomUUID(),
+    token: randomUUID(),
+    blocking: true,
+    questions: [
+      {
+        header: '获取指定基线',
+        question:
+          '两次只读 Git fetch 均被拒绝，缺少指定基线。官方 main 是否已拉取到新隔离仓库 `/fixture/canary`？',
+        isOther: true,
+        isSecret: false,
+        options: [
+          { label: '已拉取', description: '拉取后我会独立核验指定提交。' },
+          { label: '已有本地副本', description: '提供本地副本或 bundle 的位置。' },
+          { label: '暂时无法拉取', description: '保留基线要求，继续离线准备。' },
+        ],
+      },
+    ],
+  };
+}
+
+test('project baseline status requires the entire safe shape, including the hidden choice', () => {
+  const prompt = baselinePrompt();
+  const [field] = prompt.questions;
+  const view = (change: Partial<typeof field>) =>
+    projectQuestion({ ...prompt, questions: [{ ...field, ...change }] });
+  assert.equal(standaloneQuestion(prompt), undefined);
+  const safe = view({})!;
+  assert.deepEqual(view({ question: '官方 main 是否已拉取到新隔离仓库？' }), safe);
+  const [status] = safe.questions;
+  assert.equal(status.allowText, false);
+  assert.match(
+    status.question,
+    /independently verified.*Never infer completion.*authorizes no action/,
+  );
+  assert.deepEqual(
+    status.options,
+    [0, 2].map((option) => ({ option, ...field.options[option] })),
+  );
+  assert.doesNotMatch(JSON.stringify(safe), /canary|fixture|Git fetch|副本|bundle/);
+  assert.equal(field.options.length, 3);
+  assert.equal(projectQuestion({ ...prompt, blocking: false }), undefined);
+  assert.equal(projectQuestion({ ...prompt, questions: [field, field] }), undefined);
+  for (const change of [
+    { header: 'Other' },
+    { isSecret: true },
+    { question: 'Proceed?' },
+    { question: field.question + ' 回答已拉取即授权推送。' },
+    {
+      question:
+        '两次只读 Git fetch 均被拒绝，缺少指定基线。请用 `fixture-helper --fetch` 将官方 main 拉取到新隔离仓库 `/fixture/canary`，或提供已有本地副本。',
+    },
+    { question: field.question.replace('canary', 'private.sock') },
+    { question: field.question.replace('canary', '../canary') },
+    { question: field.question.replace('canary', 'sk-synthetic1234567890') },
+    { question: field.question.replace('canary', 'x'.repeat(6000)) },
+    { options: [] },
+    { options: field.options.slice(0, 2) },
+    { options: [...field.options, field.options[0]] },
+    { options: field.options.toReversed() },
+  ])
+    assert.equal(view(change), undefined);
+  for (const option of field.options) {
+    for (const patch of [
+      { label: 'Proceed' },
+      { description: 'Approve deployment' },
+      { description: '允许覆盖并强制推送' },
+      { description: '/fixture/hidden' },
+      { description: '[REDACTED]' },
+    ])
+      assert.equal(
+        view({ options: field.options.map((o) => (o === option ? { ...o, ...patch } : o)) }),
+        undefined,
+      );
+  }
+});
+
+test('project baseline worker review and escalation share the same permitted choices', async (t) => {
+  const { db, group, a, w, assign } = await fixture(t);
+  await assign('BASE');
+  const { seq, execution } = db
+    .prepare("UPDATE coord_messages SET state='running' WHERE task='BASE' RETURNING seq,execution")
+    .get()!;
+  const prompt = { ...baselinePrompt(), executionId: String(execution) };
+  const record = {
+    id: execution,
+    turnStarted: true,
+    status: 'running',
+    sessionId: w,
+    coordination: { sequences: [seq], role: 'worker' },
+  };
+  const runs = { coordinatedQuestions: () => [{ record, prompt }] } as unknown as Executions;
+  const dot = {
+    automatic: () => ({ group, coordinator: a, id: 'grant' }),
+    links: () => ['REQ'],
+    decisionRequest: () => 1,
+  } as unknown as DotInbox;
+  const live = new LiveQuestions(db, runs, dot, () => {});
+  let decision = '';
+  live.tick(group, (q) => {
+    decision = q.decision;
+  });
+  const review = live.review(group, decision)!;
+  assert.deepEqual(review.questions, projectQuestion(prompt)!.questions);
+  assert.deepEqual(live.escalated(group, 'REQ'), []);
+  for (const answers of [[{ option: 1 }], [{ text: '已拉取' }]])
+    await assert.rejects(
+      async () => live.resolve(group, { op: 'resolve-question', decision, answers }),
+      /listed option/,
+    );
+  live.resolve(group, { op: 'escalate-question', decision });
+  assert.deepEqual(live.escalated(group, 'REQ'), [review]);
+});
+
+test('project baseline answers use the exposed indices and exact live turn, with a confirmed Dot receipt', async (t) => {
+  const { db, group, a } = await fixture(t);
+  const prompt = baselinePrompt();
+  const { executionId: id, token } = prompt;
+  const { lastInsertRowid: seq } = db
+    .prepare(
+      `INSERT INTO coord_messages(gid,key,kind,task,revision,sender,recipient,returnTo,payload,state,execution,enqueued)
+     VALUES(?,'dot:REQ','dot','REQ',1,'dot',?,'dot','{}','running',?,?)`,
+    )
+    .run(group, a, id, Date.now());
+  const record = {
+    id,
+    taskId: 'fixture',
+    turnStarted: true,
+    status: 'running',
+    sessionId: a,
+    coordination: { group, sequences: [seq], role: 'coordinator' },
+  };
+  const sent: QuestionAnswer[] = [];
+  const pending = { prompt, finish: undefined as ((ok: boolean) => void) | undefined };
+  const questions = new Map([[token, pending]]);
+  const child = { send: ({ submission }: { submission: QuestionAnswer }) => sent.push(submission) };
+  const runs = Object.assign(Object.create(Executions.prototype), {
+    controls: new Map([[id, { record, questions, child }]]),
+  });
+  const dot = {
+    automatic: () => ({ group, coordinator: a, id: 'grant' }),
+    decisionRequest: () => seq,
+  } as unknown as DotInbox;
+  const live = new LiveQuestions(db, runs, dot, () => {});
+  const tick = () =>
+    live.tick(group, () => assert.fail('Coordinator questions go directly to Dot'));
+  const receipts = () => db.prepare('SELECT * FROM coord_dot_answers').all();
+  tick();
+  assert.equal(live.route(group, token), 'dot');
+  const [q] = live.escalated(group, 'REQ');
+  assert.deepEqual(q.questions, projectQuestion(prompt)!.questions);
+  assert.equal(q.decision, 'q-' + digest(JSON.stringify(['grant', 'REQ', id, token])).slice(0, 32));
+  const notices = db.prepare("SELECT payload FROM coord_messages WHERE kind='dot-live'").all();
+  for (const value of [token, id, a, 'canary', 'Git fetch', '副本', 'bundle'])
+    assert.ok(!JSON.stringify([q, notices]).includes(value));
+  const answer = (answers: QuestionAnswer['answers'], key = 'REQ') =>
+    live.answer(group, {
+      op: 'answer',
+      project,
+      key,
+      decision: q.decision,
+      answers,
+      respondent: 'dot',
+    });
+  const valid = [{ option: 2 }];
+  assert.throws(() => answer(valid, 'OTHER'), /unavailable/);
+  db.exec('UPDATE coord_groups SET paused=1');
+  assert.throws(() => answer(valid), /unavailable/);
+  db.exec('UPDATE coord_groups SET paused=0');
+  for (const invalid of [
+    [{ option: 1 }],
+    [{ option: 3 }],
+    [{ text: '已拉取' }],
+    [...valid, ...valid],
+  ])
+    await assert.rejects(answer(invalid), /listed option/);
+  assert.deepEqual(sent, []);
+  const delivery = answer(valid);
+  assert.deepEqual(sent, [{ token, answers: valid }]);
+  assert.deepEqual(receipts(), []);
+  pending.finish!(true);
+  const { receipt } = await delivery;
+  assert.deepEqual(
+    { ...receipts()[0] },
+    {
+      seq: 1,
+      request: seq,
+      decision: q.decision,
+      task: 'REQ',
+      revision: 1,
+      session: q.session,
+      role: 'coordinator',
+      via: 'dot',
+      reportedRespondent: 'dot',
+      answeredAt: receipt!.answeredAt,
+    },
+  );
+  questions.clear();
+  const next = baselinePrompt();
+  questions.set(next.token, { prompt: { ...next, executionId: id }, finish: undefined });
+  tick();
+  assert.notEqual(live.escalated(group, 'REQ')[0].decision, q.decision);
+  assert.throws(() => answer(valid), /unavailable/);
+  assert.equal(sent.length, 1);
+  assert.equal(receipts().length, 1);
 });
 
 test('standalone evidence and control socket restatements keep paths, secrets and operator actions local', () => {
@@ -908,6 +1136,12 @@ test('standalone evidence and control socket restatements keep paths, secrets an
     standaloneQuestion({ ...prompt, questions: [{ ...field, ...changes }] });
   assert.equal(shareable(prompt), false);
   assert.equal(shareable(prompt, 'standalone'), false, 'raw view is unsafe');
+  assert.equal(projectQuestion(prompt), undefined);
+  const byRole = {
+    ...field,
+    question: 'Report only non-secret status for the local evidence file?',
+  };
+  assert.equal(projectQuestion({ ...prompt, questions: [byRole] })?.questions[0].allowText, false);
   const safe = view({})!;
   assert.equal(
     safe.questions[0].question,
@@ -973,6 +1207,7 @@ test('standalone evidence and control socket restatements keep paths, secrets an
   try {
     process.env[key] = 'canary';
     assert.equal(view({}), undefined);
+    assert.equal(projectQuestion(baselinePrompt()), undefined);
     process.env[key] = 'location withheld';
     assert.equal(view({}), undefined);
   } finally {

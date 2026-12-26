@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { AgentCommand, DecisionReceipt, MessageInfo } from '../../shared/coordination.js';
-import { answerValues, type QuestionAnswer, type QuestionControl } from '../../shared/questions.js';
+import type { QuestionAnswer, QuestionControl } from '../../shared/questions.js';
 import { configuredRedactor } from '../../collector/redact.js';
 import type { Executions } from '../execution.js';
 import { digest, DotError, type DotInput, type Grant } from './binding.js';
@@ -15,7 +15,8 @@ type Live = {
   role: string;
   task: string;
   revision: number;
-  prompt: QuestionControl;
+  prompt: Pick<QuestionControl, 'executionId' | 'token'>;
+  visible: ReturnType<typeof questionView>;
 };
 type Source = Pick<
   MessageInfo,
@@ -26,7 +27,7 @@ type Review = Extract<AgentCommand, { op: 'resolve-question' | 'escalate-questio
 // Keep the runner's token on this machine. Decision IDs have no authority on
 // their own, and a replacement prompt in the same turn has a different ID.
 function view(q: Live) {
-  const { decision, key, task, role, session, revision, prompt } = q;
+  const { decision, key, task, role, session, revision, visible } = q;
   return {
     decision,
     key,
@@ -34,7 +35,7 @@ function view(q: Live) {
     session,
     task,
     revision,
-    ...questionView(prompt),
+    ...visible,
   };
 }
 export function questionView(prompt: QuestionControl) {
@@ -64,7 +65,7 @@ export function privateText(text: string, redact = configuredRedactor()) {
 }
 
 // A statement of an existing prohibition can contain "force-push". Recognize
-// only that grammatical use in a standalone question body. Never normalize
+// only that grammatical use in a question body. Never normalize
 // the data sent to Dot, options, answers, or the input to the redactor.
 const existingConstraint =
   /(?<![\w-])no[ -]force[ -]push(?= (?:instructions?|rules?|polic(?:y|ies)|constraints?) (?:still )?(?:(?:prevent|forbid|prohibit|block|disallow|remain|stay)s?|appl(?:y|ies))\b)/gi;
@@ -124,9 +125,8 @@ export function shareable(
 const resultOnly = /\bonly non[ -]?secret (results?|status|summary|output|findings?)\b/i;
 const localResource =
   /\b((?:private )?local evidence (?:path|file|directory|folder)|existing authenticated control[ -]socket(?: (?:location|path))?)(?: at| is|:)? (`?)~?\/[\w.-]+(?:\/[\w.-]+)+\2(?=$|[.,;?](?:\s|$)| (?:and|to|for|but) )/i;
-export function standaloneQuestion(prompt: QuestionControl) {
+export function standaloneQuestion(prompt: QuestionControl, redact = configuredRedactor()) {
   if (withheld(prompt)) return;
-  const redact = configuredRedactor();
   const text = questionParts(prompt).join('\n');
   if (redact(text) !== text) return;
   const questions = [];
@@ -152,6 +152,76 @@ export function standaloneQuestion(prompt: QuestionControl) {
   return shareable(projected, 'standalone', redact) ? questionView(projected) : undefined;
 }
 
+// A label alone cannot tell us what answering it would authorize. Accept only
+// this status question, with at most one literal repository path. In particular,
+// never try to strip a command or interpret the rest of a private paragraph.
+const baselineBody =
+  /^(?:两次只读 Git fetch 均被拒绝，缺少指定基线。)?官方 main 是否已拉取到新隔离仓库(?: `(?:\/[\w-][\w.-]*){2,}`)?？$/;
+const baselineOptions = [
+  ['已拉取', '拉取后我会独立核验指定提交。'],
+  ['已有本地副本', '提供本地副本或 bundle 的位置。'],
+  ['暂时无法拉取', '保留基线要求，继续离线准备。'],
+];
+
+export function projectQuestion(prompt: QuestionControl) {
+  if (!prompt.questions.length || withheld(prompt)) return;
+  const redact = configuredRedactor();
+  const fields = prompt.questions;
+  const [field] = fields;
+  // Never fall through to the ordinary view for a malformed baseline request.
+  if (
+    fields.some(
+      (q) => q.header === '获取指定基线' || q.options?.some((o) => o.label === '已有本地副本'),
+    )
+  ) {
+    const { options } = field;
+    const text = questionParts(prompt).join('\n');
+    if (
+      !prompt.blocking ||
+      fields.length !== 1 ||
+      field.header !== '获取指定基线' ||
+      !baselineBody.test(field.question) ||
+      options?.length !== baselineOptions.length ||
+      options.some(
+        (o, i) => o.label !== baselineOptions[i][0] || o.description !== baselineOptions[i][1],
+      ) ||
+      redact(text) !== text ||
+      redact(field.question) !== field.question ||
+      credential.test(text) ||
+      privateLocation.test(text) ||
+      operatorAction.test(text) ||
+      privilegedGit.some((rule) => rule.test(text))
+    )
+      return;
+    const question =
+      'Report only independently verified fetch status for official main in this request’s isolated repository. Never infer completion. This answer authorizes no action. The worker must verify the required commit.';
+    const projected = { ...prompt, questions: [{ ...field, question, isOther: false }] };
+    if (!shareable(projected, 'standalone', redact)) return;
+    const visible = questionView(projected);
+    // Number before filtering. The collector resolves indices against the original request.
+    visible.questions[0].options = visible.questions[0].options?.filter((o) => o.option !== 1);
+    return visible;
+  }
+
+  const parts = questionParts(prompt);
+  if (parts.some((p) => /\bgit (?:reset|clean|push)\b|--hard\b/i.test(p))) return;
+  if (shareable(prompt, 'project', redact))
+    return shareable(prompt, 'standalone', redact) ? questionView(prompt) : undefined;
+
+  // Only extend the standalone constraint and nonsecret-result wording to
+  // distinct structured choices. Keep its path exception standalone-only.
+  const labels = field.options?.map((o) => o.label.trim().toLowerCase());
+  if (
+    fields.length !== 1 ||
+    !labels?.length ||
+    new Set(labels).size !== labels.length ||
+    labels.some((l) => !l || /^(?:yes|no|ok|proceed|continue|allow|confirm)[.?!]*$/.test(l)) ||
+    parts.some((p) => /[\\/`]/.test(p))
+  )
+    return;
+  return standaloneQuestion({ ...prompt, questions: [{ ...field, isOther: false }] }, redact);
+}
+
 export class LiveQuestions {
   // Only count time the coordinator could spend on this queued question.
   private readonly lastBusy = new Map<string, number>();
@@ -175,13 +245,9 @@ export class LiveQuestions {
       return [];
     const items: Live[] = [];
     for (const { record, prompt } of pending) {
-      if (
-        !record.turnStarted ||
-        record.status !== 'running' ||
-        !record.sessionId ||
-        !shareable(prompt)
-      )
-        continue;
+      if (!record.turnStarted || record.status !== 'running' || !record.sessionId) continue;
+      const visible = projectQuestion(prompt);
+      if (!visible) continue;
       const rows = this.db
         .prepare(
           'SELECT seq,kind,task,revision,sender,recipient,state,accepted FROM coord_messages WHERE gid=? AND execution=? ORDER BY seq',
@@ -226,7 +292,8 @@ export class LiveQuestions {
         role,
         task: head.task,
         revision: head.revision,
-        prompt,
+        prompt: { executionId: prompt.executionId, token: prompt.token },
+        visible,
       });
     }
     return items;
@@ -419,10 +486,15 @@ export class LiveQuestions {
     via: 'dot' | 'coordinator',
     respondent?: DecisionReceipt['reportedRespondent'],
   ) {
-    const { token, executionId, questions } = q.prompt;
+    const { token, executionId } = q.prompt;
+    const { questions } = q.visible;
     if (
-      !answerValues(questions, { answers }) ||
-      answers.some((a) => 'text' in a && privateText(a.text))
+      answers.length !== questions.length ||
+      answers.some((a, i) =>
+        'option' in a
+          ? !questions[i].options?.some((o) => o.option === a.option)
+          : !questions[i].allowText || privateSessionAnswer(a.text),
+      )
     )
       throw new DotError('Choose a listed option or supply allowed non-sensitive text.', 400);
     let receipt: DecisionReceipt | undefined;
