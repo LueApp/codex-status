@@ -94,6 +94,7 @@ export class Executions {
       child: ChildProcess;
       record: ExecutionRecord;
       turnId?: string;
+      stoppingTurn?: string;
       questions: Map<string, { prompt: QuestionPrompt; finish?: (accepted: boolean) => void }>;
       steering?: string;
       steerResolve?: () => void;
@@ -110,7 +111,10 @@ export class Executions {
     return {
       stopControl: { id, stopping },
       steerControl: { id, available: !!entry.turnId && !stopping },
-      questionControl: first && !stopping ? { executionId: id, ...first.prompt } : undefined,
+      questionControl:
+        first && (!stopping || entry.stoppingTurn)
+          ? { executionId: id, ...first.prompt }
+          : undefined,
     };
   }
 
@@ -118,13 +122,7 @@ export class Executions {
   coordinatedQuestions(group: string) {
     const pending = [];
     for (const { record, questions } of this.controls.values()) {
-      if (
-        record.coordination?.group !== group ||
-        !record.taskId ||
-        record.stopRequested ||
-        !questions.size
-      )
-        continue;
+      if (record.coordination?.group !== group || !record.taskId || !questions.size) continue;
       const prompt = this.taskControls(record.taskId)?.questionControl;
       if (prompt?.executionId === record.id && questions.has(prompt.token))
         pending.push({ record, prompt });
@@ -134,7 +132,12 @@ export class Executions {
   async answer(id: string, submission: QuestionAnswer, confirmed?: () => void) {
     const entry = this.controls.get(id);
     const question = entry?.questions.get(submission.token);
-    if (!entry || entry.record.stopRequested || !question || question.finish)
+    if (
+      !entry ||
+      (entry.record.stopRequested && !entry.stoppingTurn) ||
+      !question ||
+      question.finish
+    )
       throw new Error('This question is no longer available to answer.');
     if (!answerValues(question.prompt.questions, submission))
       throw new Error('Provide a valid answer to each question.');
@@ -167,8 +170,10 @@ export class Executions {
       }
     });
   }
-  async stop(id: string) {
+  async stop(id: string, expectedTurnId?: string) {
     const entry = this.controls.get(id);
+    if (expectedTurnId && entry?.turnId !== expectedTurnId)
+      throw new Error('The selected turn is no longer live.');
     if (!entry) {
       const row = this.store.db.prepare('SELECT json FROM executions WHERE id=?').get(id) as
         { json: string } | undefined;
@@ -176,9 +181,15 @@ export class Executions {
       throw new Error('This run is no longer controlled by this service. Stop it on its machine.');
     }
     if (entry.record.stopRequested) return;
+    // For a pinned worker, an outstanding question lives until the native
+    // turn closes. The send callback only confirms delivery to the child.
     await new Promise<void>((resolve, reject) => {
-      entry.child.send({ type: 'stop' }, (error) => (error ? reject(error) : resolve()));
+      entry.child.send(
+        expectedTurnId ? { type: 'stop', expectedTurnId } : { type: 'stop' },
+        (error) => (error ? reject(error) : resolve()),
+      );
     });
+    if (expectedTurnId) entry.stoppingTurn = expectedTurnId;
     entry.record.stopRequested = true;
     this.save(entry.record);
     this.changed();
@@ -786,7 +797,9 @@ export class Executions {
           if (question && message.type === 'question-closed') {
             control.questions.delete(message.token);
             const accepted =
-              !record.stopRequested && 'answered' in message && message.answered === true;
+              (!record.stopRequested || !!control.stoppingTurn) &&
+              'answered' in message &&
+              message.answered === true;
             if (accepted && record.unconfirmedQuestions) {
               record.unconfirmedQuestions--;
               this.save(record);

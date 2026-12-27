@@ -190,6 +190,14 @@ export class Coordination {
       UPDATE coord_steers SET state='unknown' WHERE state='sending';
       COMMIT;
     `);
+    // Existing requests remain operator-only, including after an upgrade.
+    if (
+      !this.db
+        .prepare('PRAGMA table_info(coord_dot_stops)')
+        .all()
+        .some((c) => c.name === 'assignment')
+    )
+      this.db.exec('ALTER TABLE coord_dot_stops ADD COLUMN assignment INTEGER');
     const columns = this.db.prepare('PRAGMA table_info(coord_messages)').all();
     if (!columns.some((c) => c.name === 'enqueued'))
       this.db.exec('ALTER TABLE coord_messages ADD COLUMN enqueued INTEGER NOT NULL DEFAULT 0');
@@ -316,7 +324,7 @@ export class Coordination {
     const row = this.db.prepare('SELECT json FROM executions WHERE id=?').get(id);
     return row ? (JSON.parse(String(row.json)) as ExecutionRecord) : null;
   }
-  private reservation(m: Message) {
+  private reservation(m: Pick<Message, 'execution' | 'launch'>) {
     if (!m.execution) return null;
     const row = this.db.prepare('SELECT digest,json FROM executions WHERE id=?').get(m.execution);
     if (!row) return null;
@@ -1324,9 +1332,51 @@ export class Coordination {
       const liveQuestions = this.questions.escalated(group, input.key);
       return liveQuestions?.length ? { ...receipt, liveQuestions } : receipt;
     }
+    if (input.op === 'cancel') return this.cancelProjectTask(token, input);
     const result = this.transaction(() => this.dot.call(token, input));
     this.store.changed();
     return result;
+  }
+  private async cancelProjectTask(token: string, input: Extract<DotInput, { op: 'cancel' }>) {
+    const result = this.transaction(() => {
+      const receipt = this.dot.call(token, input);
+      if (!receipt || !('workerStop' in receipt)) return receipt;
+      const row = receipt.workerStop;
+      if (!this.config.enabled || this.group(row.gid)?.paused !== 0)
+        throw new DotError('An active, unpaused worker assignment is required.');
+      const run = this.reservation(row);
+      const claim = this.localRun(row.recipient);
+      const live = this.runs.liveTurn(row.recipient);
+      if (
+        !run?.taskId ||
+        run.id !== row.execution ||
+        run.sessionId !== row.recipient ||
+        !run.turnStarted ||
+        run.status !== 'running' ||
+        run.stopRequested ||
+        run.completionObserved ||
+        run.coordination?.role !== 'worker' ||
+        run.coordination.group !== row.gid ||
+        run.coordination.sequences.length !== 1 ||
+        run.coordination.sequences[0] !== row.seq ||
+        !claim?.busy ||
+        claim.uncertain ||
+        claim.task !== run.taskId ||
+        this.runs.taskControls(run.taskId)?.stopControl.id !== run.id ||
+        live?.execution !== run.id
+      )
+        throw new DotError('No matching live worker turn. Check the original request.');
+      return { interrupt: live };
+    });
+    this.store.changed();
+    if (!result || !('interrupt' in result)) return result;
+    // Commit the exact reservation before IPC. Replays only read its receipt.
+    try {
+      await this.runs.stop(result.interrupt.execution, result.interrupt.turn);
+    } catch {
+      throw new DotError('Stop delivery unconfirmed. Inspect the original worker.');
+    }
+    return this.dot.call(token, { ...input, op: 'request' });
   }
   dotPermission(input: PermissionDecision) {
     this.transaction(() => {
@@ -2208,6 +2258,9 @@ export class Coordination {
       this.store.changed();
       if (m.kind === 'dot') this.dot.finish(m, state, detail);
       if (m.kind !== 'assignment') return;
+      // An explicit worker Stop settles through the original receipt. It
+      // must not enqueue an outcome that wakes another coordinator turn.
+      if (m.execution && this.dot.finishWorkerStop(m, state)) return;
       const reported = this.db
         .prepare(
           "SELECT 1 FROM coord_messages WHERE gid=? AND task=? AND revision=? AND kind='report'",

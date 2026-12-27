@@ -72,7 +72,9 @@ export class DotInbox {
       !!m?.execution &&
       JSON.parse(m.payload).grant === b.id &&
       !terminal.includes(this.result(m)?.status ?? '') &&
-      !this.db.prepare('SELECT 1 FROM coord_dot_stops WHERE request=?').get(m.seq) &&
+      !this.db
+        .prepare('SELECT 1 FROM coord_dot_stops WHERE request=? AND assignment IS NULL')
+        .get(m.seq) &&
       m.seq
     );
   }
@@ -220,7 +222,10 @@ export class DotInbox {
         throw new DotError('This assignment belongs to a different request or has no link.');
       return;
     }
-    if (!this.decisionRequest(b, key))
+    if (
+      !this.decisionRequest(b, key) ||
+      this.db.prepare('SELECT 1 FROM coord_dot_stops WHERE request=?').get(request.seq)
+    )
       throw new DotError('Dot request is not open for delegation.');
     this.reply(group, {
       op: 'dot-result',
@@ -357,8 +362,7 @@ export class DotInbox {
           ' delegated TASK REVISION < note.txt and end the turn. Never send secrets, logs or private paths. Delivery alone is not completion.',
     ].join('\n');
   }
-  // A remote cancellation may only flag an exact, live assignment. Interruption
-  // still goes through the authenticated dashboard's normal Stop control.
+  // Only operator-mediated requests need a dashboard action.
   private stopRequests(b: Grant) {
     return this.db
       .prepare(
@@ -367,7 +371,7 @@ export class DotInbox {
        FROM coord_dot_stops s JOIN coord_messages d ON d.seq=s.request AND d.kind='dot'
        JOIN executions e ON e.id=s.execution AND json_extract(e.json,'$.status') IN ('starting','running')
        JOIN coord_messages a ON a.execution=e.id AND a.gid=d.gid AND a.kind IN ('assignment','dot')
-       WHERE d.gid=? AND ${messageField('d', 'grant')}=?`,
+       WHERE d.gid=? AND ${messageField('d', 'grant')}=? AND s.assignment IS NULL`,
       )
       .all(b.group, b.id)
       .map((row) => ({
@@ -388,19 +392,89 @@ export class DotInbox {
       throw new DotError('The request already has a final result.');
     const candidates = this.db
       .prepare(
-        `SELECT DISTINCT a.execution FROM coord_messages a JOIN executions e ON a.execution=e.id
+        `SELECT a.* FROM coord_messages a JOIN executions e ON a.execution=e.id
        WHERE a.gid=? AND json_extract(e.json,'$.status') IN ('starting','running')
        AND (a.seq=? OR (a.kind='assignment' AND a.accepted=0 AND a.seq>? AND EXISTS(
          SELECT 1 FROM coord_messages r WHERE r.gid=a.gid AND r.kind='dot-result' AND r.task=?
          AND ${messageField('r', 'task')}=a.task AND ${messageField('r', 'revision')}=a.revision)))`,
       )
-      .all(m.gid, m.seq, m.seq, m.task);
+      .all(m.gid, m.seq, m.seq, m.task) as unknown as (Row & { launch: string | null })[];
     if (candidates.length !== 1)
       throw new DotError('No single running target. Inspect the dashboard. Nothing stopped.');
+    const a = candidates[0];
+    // A key alone cannot select between revisions, even when only the
+    // newest one is still running. Never let a delayed cancel follow it.
+    const payload = JSON.parse(m.payload);
+    const worker =
+      a.kind === 'assignment' &&
+      payload.automatic === true &&
+      assignmentPolicy(this.db, this.spool, b) === 'automatic' &&
+      this.db
+        .prepare(
+          "SELECT 1 FROM coord_members WHERE gid=? AND thread=? AND role='worker' AND hash IS NOT NULL",
+        )
+        .get(b.group, a.recipient);
+    if (
+      worker &&
+      (m.recipient !== b.coordinator ||
+        payload.project !== b.project ||
+        a.sender !== b.coordinator ||
+        !['queued', 'starting', 'running'].includes(a.state) ||
+        linkedTasks(this.db, b, m.task).length !== 1 ||
+        this.links(b.group, a.task, a.revision)?.length !== 1 ||
+        this.db
+          .prepare(
+            "SELECT 1 FROM coord_messages WHERE gid=? AND kind='assignment' AND task=? AND revision>?",
+          )
+          .get(b.group, a.task, a.revision))
+    )
+      throw new DotError('Worker link changed or ambiguous. Nothing stopped.');
     this.db
-      .prepare('INSERT INTO coord_dot_stops(request,execution) VALUES(?,?)')
-      .run(m.seq, candidates[0].execution);
+      .prepare('INSERT INTO coord_dot_stops(request,execution,assignment) VALUES(?,?,?)')
+      .run(m.seq, a.execution, worker ? a.seq : null);
+    if (worker) return { workerStop: a };
     return this.receipt(b, m);
+  }
+  finishWorkerStop(a: Row, state: string) {
+    const request = this.db
+      .prepare(
+        `SELECT d.*,json_extract(e.json,'$.completionObserved') observed FROM coord_dot_stops s
+      JOIN executions e ON e.id=s.execution JOIN coord_messages d ON d.seq=s.request AND d.gid=? AND d.kind='dot'
+      WHERE s.assignment=? AND s.execution=?`,
+      )
+      .get(a.gid, a.seq, a.execution) as (Row & { observed: number }) | undefined;
+    if (!request) return false;
+    if (!request.observed) state = 'unknown';
+    if (!terminal.includes(this.result(request)?.status ?? ''))
+      this.record(request, {
+        task: a.task,
+        revision: a.revision,
+        status: state === 'ended' ? 'needs-report' : state,
+        text:
+          state === 'stopped'
+            ? 'Worker turn stopped.'
+            : state === 'ended'
+              ? 'Worker turn completed before Stop took effect. Verify the work separately.'
+              : state === 'failed'
+                ? 'Worker turn failed.'
+                : 'Worker Stop unconfirmed. Inspect the original machine.',
+      });
+    return true;
+  }
+  private stopState(b: Grant, m: Row) {
+    const worker = this.db
+      .prepare(
+        `SELECT json_extract(e.json,'$.status') state, json_extract(e.json,'$.stopRequested') sent,
+      json_extract(e.json,'$.completionObserved') observed FROM coord_dot_stops s
+      JOIN executions e ON e.id=s.execution WHERE s.request=? AND s.assignment IS NOT NULL`,
+      )
+      .get(m.seq);
+    if (!worker)
+      return this.stopRequests(b).some((s) => s.seq === m.seq)
+        ? 'awaiting-dashboard-stop'
+        : undefined;
+    if (worker.state === 'running') return worker.sent ? 'requested' : 'unconfirmed';
+    return worker.observed ? worker.state : 'unknown';
   }
   overview(): DotOverview | undefined {
     const b = this.binding();
@@ -509,9 +583,7 @@ export class DotInbox {
       result: this.result(m) ?? null,
       usage: m.execution ? requestUsage(this.db, b, m.task) : undefined,
       decisionHistory: this.decisions(b, m.seq),
-      stopRequest: this.stopRequests(b).some((s) => s.seq === m.seq)
-        ? 'awaiting-dashboard-stop'
-        : undefined,
+      stopRequest: this.stopState(b, m),
       followUpTo: JSON.parse(m.payload).followUpTo,
     };
   }

@@ -9,6 +9,7 @@ import { sessionReference } from './permissions.js';
 
 type Live = {
   request: number;
+  stopping?: boolean;
   session: string;
   decision: string;
   key: string;
@@ -287,6 +288,7 @@ export class LiveQuestions {
         'q-' + digest(JSON.stringify([b.id, key, record.id, prompt.token])).slice(0, 32);
       items.push({
         request,
+        stopping: record.stopRequested,
         session,
         decision,
         key,
@@ -380,7 +382,7 @@ export class LiveQuestions {
       )
       .all(group);
     for (const row of reviews) {
-      if (!open.some((q) => 'live:' + q.decision === row.key)) {
+      if (!open.some((q) => !q.stopping && 'live:' + q.decision === row.key)) {
         this.db
           .prepare(
             "UPDATE coord_messages SET state='cancelled' WHERE seq=? AND state='queued' AND execution IS NULL",
@@ -390,7 +392,8 @@ export class LiveQuestions {
       }
     }
     for (const q of open) {
-      if (this.sent(group, q)) continue;
+      // Keep existing answers live, but don't launch a review to stop a worker.
+      if (q.stopping || this.sent(group, q)) continue;
       if (q.role === 'coordinator') {
         this.notify(group, q);
         continue;

@@ -1002,6 +1002,15 @@ if (args[0] === 'app-server') {
         break;
       case 'turn/interrupt':
         respond(request, {});
+        if (activePrompt.startsWith('ASYNC_CHOICE_LIVE_STOP')) {
+          // A late notification for another turn is not this interrupt's outcome.
+          send({
+            method: 'turn/completed',
+            params: { threadId, turn: { id: randomUUID(), status: 'interrupted' } },
+          });
+          fs.writeFileSync(join(cwd, 'interrupt-ack'), activeTurn);
+          while (activeTurn && !fs.existsSync(join(cwd, 'release-stop'))) await delay(20);
+        }
         if (activePrompt.startsWith('WAIT_FOR_STOP_RELEASE'))
           while (!fs.existsSync(join(cwd, 'release-stop'))) await delay(20);
         clearTimeout(finishTimer);

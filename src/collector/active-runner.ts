@@ -314,6 +314,7 @@ export async function runActive(options: {
   let turnId: string | null = null;
   let stopped = false;
   let stopRequested = false;
+  let stoppingTurn: string | undefined;
   let interrupted = false;
   let resolveTurn: ((result: any) => void) | undefined;
   let askedForInput = false;
@@ -443,6 +444,7 @@ export async function runActive(options: {
       emit({ kind: 'thread', threadId });
     }
     if (method === 'turn/started' && params.threadId === threadId && (!compact || compactSent)) {
+      if (stoppingTurn) return;
       if (turnId !== params.turn?.id) finalReply = undefined;
       turnId = params.turn?.id ?? turnId;
       const firstTurn = !started;
@@ -501,6 +503,15 @@ export async function runActive(options: {
       (!turnId || !params.turn?.id || params.turn.id === turnId)
     ) {
       if (compact && !compactSent) return;
+      if (stoppingTurn) {
+        if (
+          turnId !== stoppingTurn ||
+          params.turn?.id !== stoppingTurn ||
+          !['completed', 'failed', 'interrupted'].includes(params.turn.status)
+        )
+          return;
+        stopped = params.turn.status === 'interrupted';
+      }
       if (
         turnId &&
         params.turn?.id === turnId &&
@@ -627,10 +638,19 @@ export async function runActive(options: {
         });
     }
     if (m.type === 'stop') {
-      questions.clear();
+      if (m.expectedTurnId) {
+        if (!threadId || !turnId || m.expectedTurnId !== turnId || stopRequested) return;
+        stoppingTurn = turnId;
+      } else {
+        questions.clear();
+        stopped = true;
+      }
       stopRequested = true;
-      stopped = true;
-      emit({ kind: 'notice', attention: true, text: 'Stop requested from the dashboard.' });
+      emit({
+        kind: 'notice',
+        attention: true,
+        text: stoppingTurn ? 'Worker Stop requested.' : 'Stop requested from the dashboard.',
+      });
       if (threadId && turnId && !stopPromise)
         stopPromise = rpc.request('turn/interrupt', { threadId, turnId }).then(
           () => {},

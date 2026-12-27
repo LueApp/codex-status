@@ -255,7 +255,7 @@ function cancelTool(project: string) {
   return {
     name: 'cancel_project_task',
     description:
-      'Only on explicit cancellation. Withdraw a pending brief by exact key. For one running target, request an operator Stop in Overview. Never claim it stopped before the final receipt.',
+      'Only on explicit cancellation. Use the original key to withdraw a pending brief or request Stop for its single enrolled worker under automatic assignments. Recheck get_project_request with that key. Only stopRequest stopped confirms interruption. Ended means the turn completed. For awaiting-dashboard-stop use Overview. Never act on an event alone.',
     annotations: {
       readOnlyHint: false,
       destructiveHint: true,
