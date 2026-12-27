@@ -12,7 +12,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Spool } from '../src/collector/spool.js';
 import { Coordination } from '../src/server/coordination.js';
@@ -33,7 +33,7 @@ async function until(check: () => unknown, label: string) {
   assert.fail(label);
 }
 
-test('cancel_project_task pins one enrolled worker through interrupt, completion and replay', async (t) => {
+function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'dot-worker-stop-'));
   const log = join(dir, 'calls'),
     path = join(dir, 'dashboard'),
@@ -137,7 +137,8 @@ test('cancel_project_task pins one enrolled worker through interrupt, completion
   };
   const cancel = (key: string) => call('cancel_project_task', key);
   const read = (key: string) => call('get_project_request', key);
-  const release = (thread: string) => writeFileSync(join(dir, thread, 'release-stop'), '');
+  const release = (thread: string, status: 'interrupted' | 'completed' = 'interrupted') =>
+    writeFileSync(join(dir, thread, 'release-stop'), status);
   const calls = (method: string) =>
     readFileSync(log, 'utf8')
       .trim()
@@ -160,7 +161,7 @@ test('cancel_project_task pins one enrolled worker through interrupt, completion
     }
     rmSync(dir, { recursive: true, force: true });
   });
-  const start = async (requestKey: string, task: string, thread: string) => {
+  const start = async (requestKey: string, task: string, thread: string, escalate = true) => {
     // Seed the completed lead, then use the real assignment link, runner IPC and mock App Server.
     const receipt = await call('submit_project_task', requestKey, { brief: 'Synthetic work' });
     assert.equal(receipt.state, 'queued');
@@ -220,8 +221,10 @@ test('cancel_project_task pins one enrolled worker through interrupt, completion
       if (q.key === requestKey) decision = q.decision;
     });
     assert.ok(decision);
-    await service.command(lead, () => ({ op: 'escalate-question', decision }));
-    assert.equal((await read(requestKey)).liveQuestions[0].decision, decision);
+    if (escalate) {
+      await service.command(lead, () => ({ op: 'escalate-question', decision }));
+      assert.equal((await read(requestKey)).liveQuestions[0].decision, decision);
+    }
     const answer = () =>
       call('answer_project_question', requestKey, { decision, answers: [{ option: 1 }] });
     const turn = runs.liveTurn(thread)!;
@@ -229,6 +232,164 @@ test('cancel_project_task pins one enrolled worker through interrupt, completion
     return { record, turn, decision, answer, ack };
   };
 
+  // Deliver the first Stop to the real runner but hold its IPC callback.
+  const holdStop = (id: string) => {
+    const child = runs['controls'].get(id)!.child;
+    const send = child.send.bind(child);
+    let stops = 0;
+    let resume!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    t.mock.method(
+      child,
+      'send',
+      (message: { type: string }, callback: (error: Error | null) => void) => {
+        if (message.type !== 'stop' || ++stops > 1) return send(message, callback);
+        return send(message, (error) => void gate.then(() => callback(error)));
+      },
+    );
+    return { resume, count: () => stops };
+  };
+  return {
+    start,
+    holdStop,
+    runs,
+    db,
+    call,
+    cancel,
+    read,
+    release,
+    calls,
+    service,
+    spool,
+    spoolPath,
+    source,
+    grant,
+    token,
+    worker,
+    sibling,
+    coordinator,
+    group,
+  };
+}
+
+test('cancel_project_task cannot claim a dashboard Stop awaiting delivery', async (t) => {
+  const { start, worker, runs, holdStop, cancel, db, release, read } = fixture(t);
+  const target = await start('race', 'RACE', worker);
+  const gate = holdStop(target.record.id);
+  const dashboard = runs.stop(target.record.id);
+  let competing;
+  try {
+    await until(() => existsSync(target.ack), 'dashboard interrupt');
+    competing = await cancel('race');
+  } finally {
+    gate.resume();
+    await dashboard;
+  }
+  // Preserve the dashboard's own Stop semantics without crediting the project
+  // when this native turn actually completes normally.
+  release(worker, 'completed');
+  await until(() => target.record.status === 'stopped', 'dashboard stop');
+  assert.equal((await read('race')).stopRequest, undefined);
+  assert.ok(competing.error);
+  assert.equal(gate.count(), 1);
+  assert.equal(db.prepare('SELECT 1 FROM coord_dot_stops').get(), undefined);
+});
+
+test('cancel_project_task keeps natural completion when dashboard Stop overlaps', async (t) => {
+  const { start, worker, runs, holdStop, cancel, read, calls } = fixture(t);
+  const target = await start('race', 'RACE', worker);
+  const gate = holdStop(target.record.id);
+  const project = cancel('race');
+  let dashboard;
+  try {
+    await until(() => existsSync(target.ack), 'worker interrupt');
+    const pending = await read('race');
+    assert.equal(pending.stopRequest, 'unconfirmed');
+    assert.equal(pending.liveQuestions[0].decision, target.decision);
+    dashboard = runs.stop(target.record.id);
+  } finally {
+    gate.resume();
+  }
+  await dashboard;
+  assert.equal(gate.count(), 1);
+  assert.equal((await project).stopRequest, 'requested');
+  assert.equal((await target.answer()).answered, true);
+  await until(() => target.record.status === 'ended', 'completion won');
+  assert.equal((await read('race')).stopRequest, 'ended');
+  assert.equal(calls('turn/interrupt').length, 1);
+});
+
+test('cancel_project_task during launch preparation defers live question review', async (t) => {
+  const { start, worker, coordinator, spool, service, runs, db, cancel, release, holdStop, group } =
+    fixture(t);
+  const target = await start('review', 'REVIEW', worker, false);
+  const task = spool.attach(coordinator, {
+    kind: 'created',
+    title: 'lead',
+    machine: 'fixture',
+    project: 'dot-workflow-test',
+    objective: 'review',
+    demo: false,
+  });
+  spool.finish(task);
+  const gate = holdStop(target.record.id);
+  let status: string | undefined;
+  let eligible: boolean | undefined;
+  const launch = t.mock.method(
+    runs,
+    'launch',
+    async (...[, options]: Parameters<Executions['launch']>) => {
+      const pending = cancel('review');
+      try {
+        await until(() => existsSync(target.ack), 'interrupt during preparation');
+        eligible = !!service['questions'].review(group, target.decision);
+      } finally {
+        gate.resume();
+      }
+      status = (await pending).stopRequest;
+      options!.guard();
+    },
+  );
+  await service.tick();
+  assert.equal(launch.mock.callCount(), 1);
+  assert.equal(status, 'requested');
+  const review = () =>
+    db
+      .prepare('SELECT execution, launch, state FROM coord_messages WHERE key=?')
+      .get('live:' + target.decision)!;
+  assert.equal(review().execution, null);
+  assert.equal(review().launch, null);
+  assert.equal(eligible, false);
+  await service.tick();
+  assert.equal(review().state, 'cancelled');
+  assert.equal(launch.mock.callCount(), 1);
+  release(worker);
+  await until(() => target.record.status === 'stopped', 'exact worker interrupted');
+});
+
+test('cancel_project_task pins one enrolled worker through interrupt, completion and replay', async (t) => {
+  const {
+    start,
+    runs,
+    db,
+    call,
+    cancel,
+    read,
+    release,
+    calls,
+    service,
+    spool,
+    spoolPath,
+    source,
+    grant,
+    token,
+    worker,
+    sibling,
+    coordinator,
+    group,
+  } = fixture(t);
   const req = 'LAB-008-routing-v0504-r1';
   assert.equal(
     (await call('submit_project_task', 'pending', { brief: 'Withdraw' })).state,

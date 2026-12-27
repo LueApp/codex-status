@@ -1016,9 +1016,12 @@ if (args[0] === 'app-server') {
         clearTimeout(finishTimer);
         clearInterval(keepAlive);
         if (activeTurn) {
+          const status = activePrompt.startsWith('ASYNC_CHOICE_LIVE_STOP')
+            ? fs.readFileSync(join(cwd, 'release-stop'), 'utf8')
+            : 'interrupted';
           send({
             method: 'turn/completed',
-            params: { threadId, turn: { id: activeTurn, status: 'interrupted', error: null } },
+            params: { threadId, turn: { id: activeTurn, status, error: null } },
           });
           activeTurn = null;
         }

@@ -94,6 +94,7 @@ export class Executions {
       child: ChildProcess;
       record: ExecutionRecord;
       turnId?: string;
+      pendingStop?: Promise<void>;
       stoppingTurn?: string;
       questions: Map<string, { prompt: QuestionPrompt; finish?: (accepted: boolean) => void }>;
       steering?: string;
@@ -121,11 +122,11 @@ export class Executions {
   // Only advertise the same head question available on the dashboard.
   coordinatedQuestions(group: string) {
     const pending = [];
-    for (const { record, questions } of this.controls.values()) {
+    for (const { record, questions, pendingStop } of this.controls.values()) {
       if (record.coordination?.group !== group || !record.taskId || !questions.size) continue;
       const prompt = this.taskControls(record.taskId)?.questionControl;
       if (prompt?.executionId === record.id && questions.has(prompt.token))
-        pending.push({ record, prompt });
+        pending.push({ record, prompt, pendingStop: !!pendingStop });
     }
     return pending;
   }
@@ -172,7 +173,10 @@ export class Executions {
   }
   async stop(id: string, expectedTurnId?: string) {
     const entry = this.controls.get(id);
-    if (expectedTurnId && entry?.turnId !== expectedTurnId)
+    if (
+      expectedTurnId &&
+      (entry?.turnId !== expectedTurnId || entry.pendingStop || entry.record.stopRequested)
+    )
       throw new Error('The selected turn is no longer live.');
     if (!entry) {
       const row = this.store.db.prepare('SELECT json FROM executions WHERE id=?').get(id) as
@@ -180,23 +184,32 @@ export class Executions {
       if (row && (JSON.parse(row.json) as ExecutionRecord).stopRequested) return;
       throw new Error('This run is no longer controlled by this service. Stop it on its machine.');
     }
+    if (entry.pendingStop) return entry.pendingStop;
     if (entry.record.stopRequested) return;
-    // For a pinned worker, an outstanding question lives until the native
-    // turn closes. The send callback only confirms delivery to the child.
-    await new Promise<void>((resolve, reject) => {
+    // Reserve before IPC. Dashboard retries share delivery, while a project
+    // cancel must never claim an unpinned Stop as its own.
+    let confirm!: (error: Error | null) => void;
+    entry.pendingStop = new Promise<void>((resolve, reject) => {
+      confirm = (error) => (error ? reject(error) : resolve());
+    });
+    try {
       entry.child.send(
         expectedTurnId ? { type: 'stop', expectedTurnId } : { type: 'stop' },
-        (error) => (error ? reject(error) : resolve()),
+        confirm,
       );
-    });
-    if (expectedTurnId) entry.stoppingTurn = expectedTurnId;
-    entry.record.stopRequested = true;
-    this.save(entry.record);
-    this.changed();
+      await entry.pendingStop;
+      if (expectedTurnId) entry.stoppingTurn = expectedTurnId;
+      entry.record.stopRequested = true;
+      this.save(entry.record);
+      this.changed();
+    } finally {
+      delete entry.pendingStop;
+    }
   }
   liveTurn(session: string) {
     const entry = [...this.controls.values()].find(
-      (e) => e.record.sessionId === session && e.turnId && !e.record.stopRequested,
+      (e) =>
+        e.record.sessionId === session && e.turnId && !e.pendingStop && !e.record.stopRequested,
     );
     return entry?.turnId ? { execution: entry.record.id, turn: entry.turnId } : undefined;
   }

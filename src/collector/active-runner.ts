@@ -637,9 +637,9 @@ export async function runActive(options: {
             process.send?.({ type: 'answer-error', token: parsed.data.token, taskId }, () => {});
         });
     }
-    if (m.type === 'stop') {
+    if (m.type === 'stop' && !stopRequested) {
       if (m.expectedTurnId) {
-        if (!threadId || !turnId || m.expectedTurnId !== turnId || stopRequested) return;
+        if (!threadId || !turnId || m.expectedTurnId !== turnId) return;
         stoppingTurn = turnId;
       } else {
         questions.clear();

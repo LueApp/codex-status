@@ -246,7 +246,7 @@ export class LiveQuestions {
     )
       return [];
     const items: Live[] = [];
-    for (const { record, prompt } of pending) {
+    for (const { record, prompt, pendingStop } of pending) {
       if (!record.turnStarted || record.status !== 'running' || !record.sessionId) continue;
       const visible = projectQuestion(prompt);
       if (!visible) continue;
@@ -288,7 +288,7 @@ export class LiveQuestions {
         'q-' + digest(JSON.stringify([b.id, key, record.id, prompt.token])).slice(0, 32);
       items.push({
         request,
-        stopping: record.stopRequested,
+        stopping: pendingStop || record.stopRequested,
         session,
         decision,
         key,
@@ -428,7 +428,7 @@ export class LiveQuestions {
   }
   review(group: string, decision: string) {
     const q = this.current(group).find((v) => v.decision === decision && v.role !== 'coordinator');
-    return q && !this.sent(group, q) ? view(q) : undefined;
+    return q && !q.stopping && !this.sent(group, q) ? view(q) : undefined;
   }
   escalated(group: string, key: string) {
     return this.current(group)
