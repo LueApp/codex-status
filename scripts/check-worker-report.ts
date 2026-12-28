@@ -17,6 +17,8 @@ mkdirSync(cwd);
 const rpc = new ActiveSessionRpc(),
   leadRpc = new ActiveSessionRpc();
 const seen: any[] = [];
+const key = 'boundary-1';
+const queued = { seq: 5, task: key, revision: 1, state: 'queued', execution: null, accepted: 0 };
 const target = { task: 'FAKE', revision: 2 };
 const tool = reportTool(join(root, 'spool'), JSON.stringify(target));
 const lead = reportTool(join(root, 'spool'), JSON.stringify({ role: 'coordinator' }));
@@ -27,8 +29,11 @@ const server = createServer(async (req, res) => {
     res.writeHead(403).end();
     return;
   }
-  seen.push(JSON.parse(Buffer.concat(chunks).toString()));
-  res.writeHead(200, { 'content-type': 'application/json' }).end('{"seq":4}');
+  const body = JSON.parse(Buffer.concat(chunks).toString());
+  seen.push(body);
+  res
+    .writeHead(200, { 'content-type': 'application/json' })
+    .end(JSON.stringify(body.op === 'compact' ? queued : { seq: 4 }));
 });
 try {
   server.listen(0, '127.0.0.1');
@@ -70,6 +75,7 @@ try {
     });
   assert.equal(response.sandbox.networkAccess, false);
   await tool.bind(rpc, join(dir, 'coordinate'));
+  assert.equal((await call('compact_self', { key })).isError, true);
   const report = {
     status: 'result',
     behavior: 'fixture',
@@ -125,6 +131,16 @@ try {
   await leadCall('submit', submit);
   await leadCall('dot_result', resultNote);
   await leadCall('accept', { task: 'CHECK', revision: 1 });
+  for (const args of [
+    {},
+    { key: 'bad key' },
+    { key: 'x'.repeat(65) },
+    { key, to: threadId },
+    { key, threadId },
+  ])
+    assert.equal((await leadCall('compact_self', args)).isError, true);
+  const compact = await leadCall('compact_self', { key });
+  assert.deepEqual(JSON.parse(compact.content[0].text), queued);
   assert.deepEqual(seen.slice(2), [
     { op: 'probe' },
     { op: 'resolve-question', decision, answers },
@@ -133,9 +149,10 @@ try {
     { op: 'submit', ...submit, reporting: 'substantial' },
     { op: 'dot-result', ...resultNote },
     { op: 'accept', task: 'CHECK', revision: 1 },
+    { op: 'compact', to: leadId, key },
   ]);
   console.log(
-    'Verified native scoped lead question answers, escalation, inspect, submit, link and accept against the mock service.',
+    'Verified scoped lead answers, escalation, inspect, submit, link, accept and self-compaction queuing against the mock service.',
   );
   console.log(
     'Verified native workspace-write, network off, probe and bound report, cleanup. Zero model turns.',

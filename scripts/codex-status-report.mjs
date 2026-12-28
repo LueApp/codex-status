@@ -3,6 +3,7 @@
 // the enrolled capability on each call, including calls after revocation.
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { basename, dirname, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { z } from 'zod';
@@ -80,6 +81,20 @@ if (lead) {
     { offset: z.int().nonnegative().optional() },
     true,
     (a) => [['inspect', String(a.offset ?? 0)]],
+  );
+  tool(
+    'compact_self',
+    'Queue native compaction of this coordinator for the next idle boundary. Call only on explicit request. Reuse the same key on retry. Completion is confirmed separately.',
+    { key: requestKey },
+    false,
+    (a, b) => {
+      // reportTool.bind pins this run to <thread>/<group>/access.json.
+      if (!isAbsolute(b.config) || basename(b.config) !== 'access.json') throw Error();
+      const groupDir = dirname(b.config);
+      z.uuid().parse(basename(groupDir));
+      const thread = z.uuid().parse(basename(dirname(groupDir)));
+      return [['compact', thread, a.key]];
+    },
   );
   const requires = z.array(z.strictObject(ref)).min(1).max(8).optional();
   tool('profiles', 'List approved profiles. Creation requires autoBase.', {}, true, () => [
